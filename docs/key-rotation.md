@@ -115,3 +115,121 @@ No client behaviour changes, no header changes, no key handling changes. Each
 item above changes the trust model and needs your explicit approval, its own
 PR, and its own tests (rotation overlap, revoked-but-valid signature, unknown
 algorithm, replayed lower version). Rollback for each is described per item.
+
+---
+
+## Design decisions for the three open questions
+
+Still design only - no code. Each answer states its limits, because the limits
+are what the implementation must not paper over.
+
+### A. How does a revocation reach an old client?
+
+There is no push channel. Once a client is installed, the only things that can
+change its behaviour are (a) a new client release, or (b) data it fetches and
+verifies itself. So revocation is designed as **two independent paths**, and
+the residual gap is stated rather than hidden.
+
+**A1. Release path (authoritative).** The client ships a pinned set of keys and
+a `revoked_key_ids` list. A leaked key is revoked for every client that
+updates. This is the path that actually works when the catalog host itself is
+compromised, because it does not ask the compromised host for permission.
+
+**A2. Fetched revocation manifest (best effort).** The catalog serves a signed
+manifest:
+
+    { "schema": 1, "list_version": 41, "issued_at": "2026-12-03T00:00:00Z",
+      "revoked": ["k-2026-11"], "transition": [{"key_id": "k-2026-08",
+      "not_after": "2027-03-01T00:00:00Z", "max_catalog_version": 812}] }
+
+- It is signed by a **separate, offline authority key** - not by the online
+  installer key. Otherwise a stolen installer key could revoke every other key
+  and take installs down (a denial of service dressed as a security control).
+- Clients verify it against the pinned authority key, cache it at
+  `~/.usb/trust/revocation.json` (0600), and refuse a `list_version` lower than
+  the cached one, so the manifest itself cannot be rolled back.
+- TTL: 7 days. Within TTL the cache is used even if the host is unreachable.
+
+**Failure modes, explicitly:**
+- manifest unreachable but cache fresh -> proceed with the cached list;
+- manifest unreachable and cache stale -> **fail closed** for keys that are not
+  in the client's pinned active set; pinned active keys still install (this
+  keeps a CDN outage from stopping every install);
+- client that never updates and never fetches -> **not protected**. This design
+  cannot reach it, and no design can. The advisory and the release are still
+  the only real remedy; the manifest only shortens the window for clients that
+  are online.
+
+### B. How is a persistent version floor protected against catalog rollback?
+
+Three layers, deliberately of different natures so that defeating one does not
+defeat the rest:
+
+1. **Compiled floor (primary).** Each client release carries
+   `MIN_CATALOG_VERSION` per channel (`stable`, `beta`). It lives in the signed
+   binary, so it cannot be lowered by anything the server does, and it survives
+   a wiped home directory.
+2. **Signed monotonic counter (transport).** The installer manifest carries
+   `catalog_version`, a uint that the catalog increments on every publish. The
+   manifest is signed, so a replay of an old installer keeps an old counter;
+   clients refuse anything below the floor. Counter, not timestamp: clock skew
+   and timezone games do not matter.
+3. **Local high-water mark (defence in depth).** After a verified install the
+   client records `{host, channel} -> catalog_version` in `~/.usb/state.json`
+   (0600). A later install of a lower counter is refused. It is deliberately
+   *not* the only control: a new machine, a container or a deleted file has no
+   mark, which is exactly why layer 1 exists. Resetting it is an explicit
+   command that names the host (`usb trust reset --host <host>`), not a flag
+   buried in a script.
+
+**Why not TOFU-only (trust on first use)?** Because "first use" is the moment an
+attacker benefits most: a fresh CI container has no memory. The compiled floor
+is the only control with no memory requirement.
+
+**Edge cases:** channels are separated (a beta build cannot lower a stable
+floor); mirrors and CDNs cannot lower anything because the counter is signed;
+a rollback of the *floor itself* requires shipping a client release, which is
+visible and reviewable.
+
+### C. Transition window, and how far retired keys can still reach
+
+A retired key is not "still valid"; it is **valid for a shrinking subset of
+content**:
+
+- **Time bound**: the transition entry carries `not_after` (proposed: 90 days
+  from rotation, embedded in the client release as well). After that date a
+  signature from the retired key fails closed even if cryptographically valid.
+- **Version ceiling**: `max_catalog_version` recorded at rotation. A retired
+  key may only verify manifests at or below that counter, so a leaked old key
+  cannot sign *new* content forever - it can only re-sign what it already
+  could.
+- **Purpose separation**: the retired key never signs revocation or rotation
+  manifests. Those need the authority key, so a stolen installer key cannot
+  rewrite the trust policy.
+- **Continuity proof**: a rotation manifest must be signed by **both** the old
+  and the new key. A compromised server cannot swap in its own key by editing
+  a header; the client checks that the old key it already trusts endorsed the
+  new one.
+
+| Key | Signs installers | Signs rotation/revocation | Lifetime |
+|---|---|---|---|
+| online installer key | yes | no | rotates yearly or on suspicion |
+| authority key | no | yes | offline, rotates rarely, its compromise is a full trust reset |
+| retired installer key | only `catalog_version <= ceiling` and before `not_after` | no | 90-day sunset window |
+
+### What needs your sign-off before any of this is coded
+
+1. Two keys (online installer + offline authority) instead of one - accepting
+   that the authority key is the new crown jewel and must live offline.
+2. Fail-closed behaviour when the revocation cache is stale and the key is not
+   pinned active (an availability decision, not a security one).
+3. The 90-day sunset window and the `max_catalog_version` ceiling as the
+   default policy.
+4. `usb trust reset --host <host>` as the only way to clear a local high-water
+   mark.
+
+Each becomes its own PR with tests written first: rotation overlap (old+new
+signatures), revoked-but-valid signature, replayed lower counter, retired key
+past `not_after`, retired key above its ceiling, and manifest rollback
+(`list_version` decreasing).
+
