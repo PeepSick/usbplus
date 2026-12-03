@@ -118,7 +118,13 @@ is installed).
 
 Self-hosting a catalog that does not sign installers? Pass
 `installerPublicKey` to pin your own key, or `allowUnsignedInstaller: true` to
-accept unsigned scripts explicitly — the default is refusal.
+accept unsigned scripts explicitly — the default is refusal. Because that flag
+turns off the only check a compromised catalog host cannot bypass, it is
+guarded twice: the constructor logs a loud warning, and in a process with
+`NODE_ENV=production` it throws unless `USB_ALLOW_UNSIGNED_INSTALLER=1` is also
+set. A repository check (`scripts/check-unsigned-installer-usage.mjs`) rejects
+the flag anywhere outside the SDK's own source, docs and tests, so it cannot be
+copy-pasted into an application config unnoticed.
 
 Verification establishes **who** wrote the installer; it is not a sandbox.
 A signed installer can still do anything its signer chose, so run installs in a
