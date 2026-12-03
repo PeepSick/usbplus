@@ -153,6 +153,55 @@ async function main() {
   await runCase("invalid pinned key refused", { mode: "signed", baseUrl, key: "zz" },
     (r, ran) => r.ok === false && !ran);
 
+  // 7) production + allowUnsignedInstaller, without the second signal -> the
+  //    registry refuses to construct at all. Copy-pasting the opt-out into a
+  //    production config must not silently disable signature verification.
+  const withEnv = (vars, fn) => {
+    const saved = {};
+    for (const key of Object.keys(vars)) {
+      saved[key] = process.env[key];
+      if (vars[key] === undefined) delete process.env[key];
+      else process.env[key] = vars[key];
+    }
+    try {
+      return fn();
+    } finally {
+      for (const key of Object.keys(saved)) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
+  };
+
+  const refused = withEnv(
+    { NODE_ENV: "production", USB_ALLOW_UNSIGNED_INSTALLER: undefined },
+    () => {
+      try {
+        new SDK.SkillRegistry({ baseUrl, allowUnsignedInstaller: true });
+        return null;
+      } catch (error) {
+        return error;
+      }
+    },
+  );
+  check("production refuses allowUnsignedInstaller",
+    refused instanceof Error && /production/.test(refused.message),
+    refused ? refused.message : "constructor did not throw");
+
+  const escaped = withEnv(
+    { NODE_ENV: "production", USB_ALLOW_UNSIGNED_INSTALLER: "1" },
+    () => {
+      try {
+        new SDK.SkillRegistry({ baseUrl, allowUnsignedInstaller: true });
+        return "constructed";
+      } catch (error) {
+        return error.message;
+      }
+    },
+  );
+  check("production accepts it only with the explicit second signal",
+    escaped === "constructed", escaped);
+
   server.close();
   return failures.length ? 1 : 0;
 }

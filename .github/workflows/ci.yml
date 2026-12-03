@@ -87,6 +87,9 @@ jobs:
       - name: SDK installer trust chain (pinned Ed25519, fail-closed)
         run: node scripts/check-sdk-installer.mjs
 
+      - name: Unsigned-installer opt-out stays out of application configs
+        run: node scripts/check-unsigned-installer-usage.mjs
+
       - name: Published engines are current and signed
         # public/engines/* must be byte copies of packages/cli/bin/*.py with a
         # valid signature; after touching an engine, re-run

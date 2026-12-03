@@ -133,6 +133,25 @@ export class SkillRegistry {
     this.installDir = options.installDir ?? `${process.env.HOME ?? "/tmp"}/.ai-skills`;
     this.installerPublicKey = options.installerPublicKey ?? USB_CATALOG_PUBKEY_DEFAULT;
     this.allowUnsignedInstaller = options.allowUnsignedInstaller ?? false;
+    if (this.allowUnsignedInstaller) {
+      // Turning this on disables the only check that survives a compromised
+      // catalog host. It is legitimate for a self-hosted catalog that signs
+      // nothing and catastrophic when it leaks into a production config by
+      // copy-paste, so production needs a second, deliberate signal.
+      if (process.env.NODE_ENV === "production"
+          && process.env.USB_ALLOW_UNSIGNED_INSTALLER !== "1") {
+        throw new Error(
+          "allowUnsignedInstaller is enabled in a production process - refusing to start. "
+          + "An unsigned installer is indistinguishable from one injected in transit; "
+          + "pin installerPublicKey instead. If this is deliberate (a self-hosted catalog "
+          + "that signs nothing), set USB_ALLOW_UNSIGNED_INSTALLER=1 as well.",
+        );
+      }
+      console.warn(
+        "[usb-sdk] UNSIGNED installer mode: signature verification is skipped. "
+        + "Pin installerPublicKey instead unless this catalog cannot sign at all.",
+      );
+    }
   }
 
   /** Fetch the full catalog manifest. */
