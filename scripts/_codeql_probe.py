@@ -2,15 +2,15 @@
 reported on a pull request. Never merged."""
 
 import os
-import sys
+from http.server import BaseHTTPRequestHandler
 
 
-def main() -> str:
-    user_path = sys.argv[1]
-    target = os.path.join("/srv/reports", user_path)
-    with open(target, encoding="utf-8") as handle:
-        return handle.read()
-
-
-if __name__ == "__main__":
-    print(main())
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        name = self.path.lstrip("/")
+        path = os.path.join("/srv/reports", name)
+        with open(path, encoding="utf-8") as handle:
+            body = handle.read().encode("utf-8")
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
