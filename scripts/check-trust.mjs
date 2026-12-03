@@ -256,6 +256,55 @@ windowCase("channel floor needs a catalog version", {
   catalogVersion: null, expect: 1,
 });
 
+// --- D4: local high-water mark ---------------------------------------------
+const stateFile = path.join(tmp, "state", "trust.json");
+
+function stateRun(args) {
+  return run(args);
+}
+
+const record = (host, channel, version) => stateRun(["trust-state-record",
+  "--state", stateFile, "--host", host, "--channel", channel,
+  "--catalog-version", String(version)]);
+const stateCheck = (host, channel, version) => stateRun(["trust-state-check",
+  "--state", stateFile, "--host", host, "--channel", channel,
+  "--catalog-version", String(version)]);
+
+check("state: recording a version succeeds", record("a.example", "stable", 700).status === 0);
+check("state: an equal version passes", stateCheck("a.example", "stable", 700).status === 0);
+check("state: a higher version passes", stateCheck("a.example", "stable", 701).status === 0);
+check("state: a lower version is refused", stateCheck("a.example", "stable", 699).status === 1);
+check("state: recording a lower version is refused", record("a.example", "stable", 699).status === 1);
+
+record("b.example", "stable", 700);
+record("b.example", "beta", 900);
+check("state: channels are isolated",
+  stateRun(["trust-state-reset", "--state", stateFile, "--host", "b.example",
+    "--channel", "stable"]).status === 0
+    && stateCheck("b.example", "beta", 850).status === 1
+    && stateCheck("b.example", "stable", 700).status === 0,
+  "beta mark was lost or the stable reset leaked");
+
+check("state: resetting one host leaves the other intact",
+  record("c.example", "stable", 500).status === 0
+    && stateRun(["trust-state-reset", "--state", stateFile, "--host", "c.example"]).status === 0
+    && stateCheck("a.example", "stable", 700).status === 0
+    && stateCheck("c.example", "stable", 400).status === 0,
+  "host isolation failed");
+
+check("state: reset needs an explicit host",
+  stateRun(["trust-state-reset", "--state", stateFile]).status === 2);
+
+fs.writeFileSync(stateFile, "{not json", "utf8");
+check("state: a corrupt file is a refusal, not a reset",
+  stateCheck("a.example", "stable", 700).status === 2);
+
+if (process.platform !== "win32") {
+  record("d.example", "stable", 600);
+  const mode = fs.statSync(stateFile).mode & 0o777;
+  check("state: file is 0600", mode === 0o600, `mode=${mode.toString(8)}`);
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log();

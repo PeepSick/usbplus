@@ -2061,6 +2061,50 @@ for p in d["packs"]:
 # --- dispatcher --------------------------------------------------------------
 [ $# -eq 0 ] && { cmd_interactive; exit 0; }
 
+# --- trust state --------------------------------------------------------------
+# D4 of the key-rotation design. The high-water mark is a local fact, so this
+# only reads and resets it; `--host` is mandatory and there is deliberately no
+# "--all": one host's reset must not clear another catalog's protection.
+cmd_trust() {
+  local sub="${1:-status}" state host="" channel=""
+  [ $# -gt 0 ] && shift
+  state="${USB_TRUST_STATE:-${HOME:-}/.usb/trust-state.json}"
+  local eng
+  eng=$(secscan_to_native_path "$USB_INTEGRITY_ENGINE")
+  case "$sub" in
+    status)
+      python3 "$eng" trust-state-show --state "$(secscan_to_native_path "$state")"
+      ;;
+    reset)
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --host=*)    host="${1#--host=}"; shift ;;
+          --host)      host="${2:-}"; shift; shift 2>/dev/null || shift ;;
+          --channel=*) channel="${1#--channel=}"; shift ;;
+          --channel)   channel="${2:-}"; shift; shift 2>/dev/null || shift ;;
+          *) err "usage: usb trust reset --host HOST [--channel CHANNEL]"; exit 2 ;;
+        esac
+      done
+      if [ -z "$host" ]; then
+        err "usb trust reset needs --host HOST"
+        err "(there is no --all: a reset is scoped to one host and channel)"
+        exit 2
+      fi
+      if [ -n "$channel" ]; then
+        python3 "$eng" trust-state-reset --state "$(secscan_to_native_path "$state")" \
+          --host "$host" --channel "$channel"
+      else
+        python3 "$eng" trust-state-reset --state "$(secscan_to_native_path "$state")" \
+          --host "$host"
+      fi
+      ;;
+    *)
+      err "usage: usb trust [status | reset --host HOST [--channel CHANNEL]]"
+      exit 2
+      ;;
+  esac
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2125,6 +2169,9 @@ case "${1:-}" in
       exit 2
     fi
     python3 "$(secscan_to_native_path "$MCP_DIR")/usb-mcp.py" "$@" ;;
+  trust)
+    shift
+    cmd_trust "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)
