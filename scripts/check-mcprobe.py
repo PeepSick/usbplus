@@ -11,6 +11,7 @@ Locks docs/mcprobe.md section 8:
 Run: python3 scripts/check-mcprobe.py
 """
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -347,10 +348,45 @@ def main():
               and len(unit.get("tools", [])) == 3
               and unit["observation"]["complete"] is True,
               f"rc={r.returncode} tools={unit.get('tools')}")
+
+        # E4) the dry plan is printed BEFORE consent, so it must not leak the
+        #     config it describes: query strings carry tokens, headers carry
+        #     bearer credentials.
+        make_handler.sse = False
+        write_remote_config(rootE, url, "http",
+                            {"Authorization": "Bearer sk-abc99987654321"})
+        r = run([str(rootE)], stdin_text="")
+        plan = r.stdout + r.stderr
+        check("dry plan: query stripped, no secret values printed",
+              r.returncode == 2 and "topsecret123" not in plan
+              and "sk-abc99987654321" not in plan
+              and "?key=" not in plan,
+              plan[:300])
         server.shutdown()
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
+
+    # F) structural redaction: masking follows the KEY a value is filed under,
+    #    so a credential with no recognisable prefix is still masked, nested
+    #    containers are walked, and observation facts (booleans) survive.
+    spec = importlib.util.spec_from_file_location("usb_mcprobe", PROBE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    doc = {
+        "a": {"access_token": "no-prefix-credential"},
+        "b": [{"password": "hunter2"}],
+        "c": {"session_id_present": True, "note": "configured"},
+        "d": "sk-live-abcdefghijkl",
+    }
+    out = mod.redact_document(doc, [("TOKEN", "supersecretvalue")])
+    check("redaction: key-driven, nested, facts preserved",
+          out["a"]["access_token"] == "<redacted>"
+          and out["b"][0]["password"] == "<redacted>"
+          and out["c"]["session_id_present"] is True
+          and out["c"]["note"] == "configured"
+          and out["d"] == "<redacted>",
+          json.dumps(out))
 
     print()
     if failures:

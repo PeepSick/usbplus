@@ -50,6 +50,17 @@ ENV_ALLOWLIST = ("PATH", "HOME", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP",
 
 SECRET_PATTERN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
 
+# Structural redaction: a value is masked because of the NAME it is filed
+# under, not because it looks random. Regex-only masking misses credentials
+# that carry no recognisable prefix (a bare bearer token, a database password,
+# a 32-char hex key), so known secret-bearing keys are masked by position.
+SECRET_KEY_RE = re.compile(
+    r"(passw|passphrase|secret|token|api[_-]?key|apikey|authorization|"
+    r"auth[_-]?token|credential|cookie|private[_-]?key|access[_-]?key|"
+    r"client[_-]?secret|bearer)",
+    re.IGNORECASE)
+REDACTED = "<redacted>"
+
 
 def _load_engine():
     path = Path(__file__).resolve().parent / "usb-secscan.py"
@@ -68,6 +79,46 @@ def redact(text: str, secrets: list[tuple[str, str]]) -> str:
         if value and len(value) > 3:
             out = out.replace(value, f"${{{key}}}")
     return SECRET_PATTERN_RE.sub("<redacted>", out)
+
+
+def entry_secrets(entry: dict) -> list[tuple[str, str]]:
+    """Every configured value that must never reach stdout or stderr."""
+    out = []
+    env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+    out.extend((str(k), str(v)) for k, v in env.items())
+    hdrs = entry.get("headers") if isinstance(entry.get("headers"), dict) \
+        else {}
+    out.extend((str(k), str(v)) for k, v in hdrs.items())
+    return out
+
+
+def redact_document(obj, secrets: list[tuple[str, str]]):
+    """Recursively mask a report before it is printed.
+
+    Two independent rules, so neither has to be complete on its own:
+      - by key: a string filed under token/password/authorization/... is
+        replaced outright, whatever it looks like;
+      - by value: every configured secret value and every sk- style token is
+        replaced wherever it appears, including server-echoed text.
+
+    Booleans and numbers under secret-looking names (session_id_present) are
+    left alone: they carry no credential, and masking them would make the
+    report lie about what was observed.
+    """
+    if isinstance(obj, dict):
+        masked = {}
+        for key, value in obj.items():
+            if isinstance(key, str) and isinstance(value, str) \
+                    and SECRET_KEY_RE.search(key):
+                masked[key] = REDACTED
+            else:
+                masked[key] = redact_document(value, secrets)
+        return masked
+    if isinstance(obj, list):
+        return [redact_document(v, secrets) for v in obj]
+    if isinstance(obj, str):
+        return redact(obj, secrets)
+    return obj
 
 
 def strip_query(url: str) -> str:
@@ -307,8 +358,8 @@ def _paginate(channel, deadline: float, secrets: list[tuple[str, str]]):
         if "error" in resp:
             err = resp["error"]
             raise ProbeError("tools_list", "protocol_error",
-                             f"server returned JSON-RPC error: "
-                             f"{err.get('message', '')}"[:200])
+                             redact(f"server returned JSON-RPC error: "
+                                    f"{err.get('message', '')}", secrets)[:200])
         payload = resp.get("result") or {}
         page_tools = payload.get("tools")
         if not isinstance(page_tools, list):
@@ -402,7 +453,7 @@ def probe_stdio(target: dict, timeout: float) -> dict:
     declared_env = entry.get("env") if isinstance(entry.get("env"), dict) \
         else {}
     env.update({str(k): str(v) for k, v in declared_env.items()})
-    secrets = [(str(k), str(v)) for k, v in declared_env.items()]
+    secrets = entry_secrets(entry)
 
     # docs/mcprobe.md: spawn(command, args, env) # cwd: config dir.
     # The child resolves its OWN relative args (scripts, data files, .env)
@@ -440,7 +491,10 @@ def probe_stdio(target: dict, timeout: float) -> dict:
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=env, cwd=cwd)
     except OSError as exc:
-        report["handshake"]["initialize"] = f"spawn_error: {exc}"
+        # The exception text can quote the command line, which may carry a
+        # credential passed as an argv element.
+        report["handshake"]["initialize"] = \
+            f"spawn_error: {redact(str(exc), secrets)}"
         return report
 
     channel = StdioChannel(proc, timeout)
@@ -471,8 +525,9 @@ def probe_stdio(target: dict, timeout: float) -> dict:
         report["observation"] = obs
         report["handshake"]["tools_list"] = "ok"
     except ProbeError as exc:
+        # Server-supplied text can echo a header or query value back at us.
         report["handshake"][exc.phase] = (
-            f"{exc.kind}: {exc.message}"[:300])
+            f"{exc.kind}: {redact(exc.message, secrets)}"[:300])
         report["observation"] = {"complete": False, "reason": exc.kind}
     finally:
         try:
@@ -494,13 +549,10 @@ def probe_remote(target: dict, timeout: float) -> dict:
     headers = {}
     hdrs = entry.get("headers") if isinstance(entry.get("headers"), dict) \
         else {}
-    secrets = [("headers", str(v)) for v in hdrs.values()]
+    secrets = entry_secrets(entry)
     for k, v in hdrs.items():
         if isinstance(v, str):
             headers[k] = v
-            secrets.append((str(k), v))
-    denv = entry.get("env") if isinstance(entry.get("env"), dict) else {}
-    secrets.extend((str(k), str(v)) for k, v in denv.items())
 
     report = {
         "locator": target["locator"],
@@ -540,16 +592,17 @@ def probe_remote(target: dict, timeout: float) -> dict:
         report["handshake"]["tools_list"] = "ok"
     except ProbeError as exc:
         phase = exc.phase
+        detail = redact(exc.message, secrets)
         if phase == "handshake":
-            report["handshake"]["handshake"] = f"{exc.kind}: {exc.message}"
+            report["handshake"]["handshake"] = f"{exc.kind}: {detail}"
             report["handshake"]["connect"] = report["handshake"].get(
                 "connect", "ok")
             if "connect" not in report["handshake"]:
                 report["handshake"]["connect"] = "skipped"
         elif phase == "connect":
-            report["handshake"]["connect"] = f"{exc.kind}: {exc.message}"
+            report["handshake"]["connect"] = f"{exc.kind}: {detail}"
         elif phase == "tools_list":
-            report["handshake"]["tools_list"] = f"{exc.kind}: {exc.message}"
+            report["handshake"]["tools_list"] = f"{exc.kind}: {detail}"
         report["observation"] = {"complete": False, "reason": exc.kind}
     finally:
         channel.close_session()
@@ -581,12 +634,21 @@ def main(argv=None) -> int:
         contact, transport = transports_for(t["entry"])
         return transport or "?"
 
-    plan_lines = [
-        f"targets: {len(targets)}",
-        *[f"  would contact {klass(t)} -> {t['locator']} "
-          f"({t['entry'].get('command', t['entry'].get('url', ''))})"
-          for t in targets],
-    ]
+    all_secrets = [pair for t in targets for pair in entry_secrets(t["entry"])]
+
+    def plan_entry(t):
+        entry = t["entry"]
+        # The dry plan is printed before any consent, so it is the one place
+        # where config values reach a terminal unasked. Remote targets get
+        # their query string dropped (tokens live there) and every known
+        # secret value is masked.
+        shown = strip_query(str(entry["url"])) if entry.get("url") \
+            else str(entry.get("command", ""))
+        return (f"  would contact {klass(t)} -> {t['locator']} "
+                f"({redact(shown, all_secrets)})")
+
+    plan_lines = [f"targets: {len(targets)}",
+                  *[plan_entry(t) for t in targets]]
     if not args.yes:
         print("mcprobe plan (dry):")
         print("\n".join(plan_lines))
@@ -644,6 +706,9 @@ def main(argv=None) -> int:
                                   in ("ok",)),
                     "failed": failures},
     }
+    # Last line of defence: whatever the individual probes built, the document
+    # that leaves this process is masked structurally before serialisation.
+    doc = redact_document(doc, all_secrets)
     print(json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True))
     return 1 if failures else 0
 
