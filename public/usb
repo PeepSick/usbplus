@@ -473,6 +473,23 @@ usb_fetch_installer() { # usb_fetch_installer <url> <outfile>
     err "verifying installer signatures needs python3 - refusing to run an unverified installer"
     return 1
   fi
+  # Self-hosted catalogs that pin a key explicitly (USB_CATALOG_PUBKEY) keep
+  # the legacy single-key check: they have no bundle to publish, and the pin is
+  # already the operator's explicit trust decision. The default catalog never
+  # takes this path - it has no such override set.
+  if [ -n "${USB_CATALOG_PUBKEY:-}" ] && [ -z "${USB_TRUST_BUNDLE:-}" ]; then
+    local legacysig
+    legacysig=$(mktemp) || return 1
+    printf '%s\n' "$sig" > "$legacysig"
+    if usb_engine_py verify "$(secscan_to_native_path "$out")" \
+         "$(secscan_to_native_path "$legacysig")" "$USB_CATALOG_PUBKEY" 2>/dev/null; then
+      rm -f "$legacysig"; USB_LAST_SIG="verified"; return 0
+    fi
+    rm -f "$legacysig"
+    err "installer signature is INVALID - refusing to use it"
+    err "(pinned self-host key ${USB_CATALOG_PUBKEY:0:16}...)"
+    return 1
+  fi
   if [ -z "$keyid" ]; then
     err "installer is signed but carries no X-USB-Key-Id - refusing"
     return 1
