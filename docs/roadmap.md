@@ -55,3 +55,13 @@ GUARDIAN integration is a **separate adapter**, never folded into the scanner:
 - New detection rules, plugin packaging, marketplace submissions, and agent
   adapters are separate pieces of work, each with its own tests and rollback.
 - This document records the order and the boundary; it does not start that work.
+
+## Merge history note
+
+During the trust-chain rollout, **#29** (D2, revocation ordering) was closed by GitHub
+automatically when its base branch was deleted after #28 merged, and GitHub refused
+to reopen it. The same commit was rebased onto the new main and merged as **#35**
+in the same position. Content, tests and review are identical; #35 is the record of
+record for D2, and #29 stays closed as a duplicate-by-accident rather than a
+rejected change.
+
