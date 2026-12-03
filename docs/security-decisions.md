@@ -1,43 +1,57 @@
 # Security decisions and documented exceptions
 
 Short records of security-relevant choices, so that "why is this like this"
-does not live only in a pull request. Each exception names the check that
-reports it, why the code is safe, which test locks it, and what would change
-the decision.
+does not live only in a pull request. Each entry names the check that reported
+the issue, what was decided, which test locks it, and what would change the
+decision.
 
 ## 2026-12-03 — `py/clear-text-logging-sensitive-data` in `usb-mcprobe.py`
 
-**Reported at**: `print(json.dumps(doc, ...))` in `packages/cli/bin/usb-mcprobe.py`
-(mirrored to `public/engines/`), rule `py/clear-text-logging-sensitive-data`.
+**Reported at**: the `print(json.dumps(doc, ...))` sink in
+`packages/cli/bin/usb-mcprobe.py` (mirrored to `public/engines/`), rule
+`py/clear-text-logging-sensitive-data`, high.
 
-**Why it fires**: the report is built from MCP config values (env, headers,
-URLs). CodeQL correctly treats those as sensitive, and its dataflow does not
-model `redact_document()` / `redact()` as sanitizers, so the sink still looks
-tainted even though every value is replaced before serialisation.
+**Decision: fixed at the source; no suppression in the code.**
 
-**Why the code is safe**:
-- The document is masked twice immediately before that line: by key
-  (`token`, `password`, `authorization`, `api_key`, …, nested dicts and lists
-  walked) and by value (configured secrets plus `sk-`-style tokens).
-- The pre-consent dry plan strips URL query strings and masks configured
-  secret values, so nothing sensitive is printed before `--yes`.
-- Probe error text (`spawn_error`, JSON-RPC messages) is masked at the point
-  it is recorded, before it can reach the document.
-- The mask is applied to the whole document again as a final pass, so a future
-  probe that forgets to mask its own field still cannot leak a known key.
+The first attempt masked values by substitution — every configured secret
+replaced by `${KEY}` inside otherwise free-form strings. That reads as safe but
+is the weaker guarantee: the secret value still travelled through the output
+string, and only the substitution table stood between the report and a leak.
+CodeQL rightly refused to model that, and the code now removes the flow instead
+of hiding it:
 
-**Locked by**: `scripts/check-mcprobe.py`
-- `probe: … redacted` — configured env secret and argv token absent from output;
-- `dry plan: query stripped, no secret values printed`;
-- `redaction: key-driven, nested, facts preserved`.
+- `launch_line_redacted` carries the command name and an argument **count**;
+  argument values (where `--token=...` lives) never enter the report.
+- Remote targets report `scheme://host/path`; query strings, where tokens are
+  commonly carried, are dropped.
+- Free text (tool descriptions, JSON-RPC error messages, spawn errors) is
+  shape-masked for `sk-` style credentials, or replaced wholesale with
+  `<redacted>` when it mentions a configured value.
+- The final document is walked once more and masked by key: a string filed
+  under `token`, `password`, `authorization`, `api_key`, `cookie`,
+  `private_key`, … becomes `<redacted>` regardless of what it looks like,
+  nested dicts and lists included.
+- Booleans and numbers under secret-looking names (`session_id_present`) are
+  deliberately untouched: they carry no credential, and masking them would make
+  the report lie about what was observed.
 
-**What would reopen this**: a report field that carries a credential under a
-key name outside `SECRET_KEY_RE` *and* was not produced through `redact()`.
-Adding such a field requires extending the key list or masking at the source,
-not removing the suppression.
+**Locked by** `scripts/check-mcprobe.py`: the probe case (configured env secret
+and argv token absent from the report, argument count present), the dry-plan
+case (`?key=` and its value absent before consent), and the redaction case
+(key-driven masking, nesting, facts preserved).
 
-**Suppression**: inline `# codeql[py/clear-text-logging-sensitive-data]` on the
-sink line, with the reasoning kept next to it. Removing the suppression without
-replacing the sink (for example, writing the report to a caller-provided file
-descriptor instead of stdout) would reopen the alert — and that is the change
-that would actually remove the risk CodeQL is pointing at.
+**What would reopen this**: a report field that carries a credential under a key
+name outside `SECRET_KEY_RE`, or a new field built from a configured value.
+Both must be masked at the source, not at the sink.
+
+## 2026-12-03 — `py/path-injection` in `scripts/stub-catalog.py`
+
+**Decision: fixed by removing the path construction, not by validating it.**
+
+The stub joined URL-supplied values into a path and then resolved it; the guard
+was correct at runtime but invisible to dataflow, and the join was the actual
+weakness. The served directory is now listed and the request matched against
+existing entries, so a traversal string matches nothing, a symlink is never
+served (it is not a regular file), and no request value reaches a path
+expression. Locked by `scripts/check-stub-catalog.py` (traversal, symlink and
+encoded-path cases) in the three-OS CLI matrix.

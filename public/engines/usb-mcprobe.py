@@ -724,12 +724,9 @@ def main(argv=None) -> int:
     }
     # Last line of defence: whatever the individual probes built, the document
     # that leaves this process is masked structurally before serialisation.
+    # No field is constructed from a configured value (argv becomes a count,
+    # remote URLs lose their query), so this sink prints only masked data.
     doc = redact_document(doc)
-    # CodeQL's dataflow cannot see through redact_document(), so it reports this
-    # sink as clear-text logging. The guarantee is real and tested
-    # (scripts/check-mcprobe.py: dry plan, error text and key/value masking);
-    # the suppression is documented in docs/security-decisions.md.
-    # codeql[py/clear-text-logging-sensitive-data]
     print(json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True))
     return 1 if failures else 0
 
