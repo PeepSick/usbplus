@@ -87,7 +87,10 @@ function rawPublicHex(privateKey) {
   return der.subarray(der.length - 32).toString("hex");
 }
 
-const { body, signature } = build();
+// --check must work without the private key: it verifies the committed files
+// against the client pin instead of re-signing them.
+const checked = flag("--check");
+const { body, signature } = checked ? { body: null, signature: null } : build();
 const bundlePath = path.join(outDir, "bundle.json");
 const sigPath = path.join(outDir, "bundle.json.sig");
 
