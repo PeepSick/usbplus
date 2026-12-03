@@ -19,3 +19,6 @@ public/engines/* -text
 # (core.autocrlf) turns `set -u` / heredocs into syntax errors.
 *.sh text eol=lf
 scripts/*.mjs text eol=lf
+# Signed trust artifacts: a CRLF checkout would change the bytes and break the
+# detached signature on Windows runners (the same reason the engines are binary).
+public/trust/* -text
