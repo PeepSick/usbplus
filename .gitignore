@@ -73,3 +73,6 @@ __pycache__/
 
 # local benchmark playground (not release-gated)
 /bench/
+
+# scratch files from the trust rollout
+.d4sha
