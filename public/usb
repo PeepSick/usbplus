@@ -2232,6 +2232,40 @@ cmd_trust() {
   esac
 }
 
+# --- repository scanner -------------------------------------------------------
+# One engine, many surfaces: this command only locates the shared scanner and
+# runs its CLI. It never re-implements a rule. In a source checkout the package
+# sits next to the CLI; until the scanner ships inside the curl installer, a
+# missing package is a clear failure rather than a silent "clean" result.
+usb_scanner_entry() {
+  if [ -n "${USB_SCANNER_BIN:-}" ]; then
+    [ -f "$USB_SCANNER_BIN" ] || { err "USB_SCANNER_BIN points at a missing file"; return 1; }
+    printf '%s' "$USB_SCANNER_BIN"
+    return 0
+  fi
+  local candidate="$USB_SELF_DIR/../../scanner/bin/usb-scan.mjs"
+  if [ -f "$candidate" ]; then
+    printf '%s' "$candidate"
+    return 0
+  fi
+  return 1
+}
+
+cmd_scan() {
+  if ! command -v node >/dev/null 2>&1; then
+    err "usb scan needs node on PATH (the scanner core is the shared TypeScript engine)"
+    exit 2
+  fi
+  local entry
+  if ! entry=$(usb_scanner_entry); then
+    err "the Repository Scanner package is not installed next to this CLI"
+    err "  (expected packages/scanner/bin/usb-scan.mjs; set USB_SCANNER_BIN to override)"
+    err "a scan that cannot run is reported as a failure, never as a clean result"
+    exit 2
+  fi
+  node "$entry" "$@"
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2299,6 +2333,9 @@ case "${1:-}" in
   trust)
     shift
     cmd_trust "$@" ;;
+  repo-scan)
+    shift
+    cmd_scan "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)
