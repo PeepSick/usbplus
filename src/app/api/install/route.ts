@@ -38,6 +38,9 @@ export async function GET(request: Request) {
       headers: {
         "Content-Type": "text/x-shellscript; charset=utf-8",
         "Cache-Control": "no-store",
+        // The client pins a minimum catalog version per channel; the header is
+        // what lets it refuse a replayed, older installer that is still signed.
+        "X-USB-Catalog-Version": process.env.USB_CATALOG_VERSION ?? "1",
         ...signatureHeaders(script),
       },
     });
