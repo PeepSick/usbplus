@@ -84,9 +84,10 @@ function verifyCase(name, { keyId = "k-2026-01", signer = k1, body = installerBo
 // 1. the happy path still works
 verifyCase("active key verifies its own installer", { expect: 0 });
 
-// 2. a retired key still verifies signatures (its window is D3, not D1)
-verifyCase("retired key verifies until a window is introduced",
-  { keyId: "k-2025-08", signer: k2, expect: 0 });
+// 2. a retired key is not trusted on its signature alone: D2 requires
+//    revocation data for it. Its time/version window is D3.
+verifyCase("retired key without revocation data is refused",
+  { keyId: "k-2025-08", signer: k2, expect: 1 });
 
 // 3. an id the bundle does not know is a refusal, not a fallback
 verifyCase("unknown key id is refused",
@@ -144,11 +145,70 @@ manifestCase("bundle signed by another key is refused",
 manifestCase("bundle declaring a different authority is refused",
   { declare: rawPubHex(rogue.publicKey), expect: 1 });
 
+// --- D2: revocation state ---------------------------------------------------
+//
+// Invariant under test: compiled revocation, then fetched revocation, then the
+// key's own status. A stale cache may not resurrect a revoked key, and an
+// unverifiable cache is a refusal rather than "no data".
+function revocation({ revoked = [], listVersion = 3, issuedAt = new Date(),
+  signer = authority, tamper = false } = {}) {
+  const body = JSON.stringify({
+    schema: 1,
+    list_version: listVersion,
+    issued_at: issuedAt.toISOString(),
+    revoked,
+  }, null, 2);
+  const file = write(`revocation-${crypto.randomUUID()}.json`, body);
+  const signedBytes = tamper ? Buffer.from(body + " ") : Buffer.from(body);
+  const sigFile = write(`revocation-${crypto.randomUUID()}.sig`,
+    crypto.sign(null, signedBytes, signer.privateKey).toString("base64") + "\n");
+  return { file, sigFile };
+}
+
+const authorityHex = rawPubHex(authority.publicKey);
+const staleDate = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+
+function revocationCase(name, { keyId = "k-2026-01", signer = k1, b = bundle(),
+  rev = null, expect } = {}) {
+  const extra = [];
+  if (rev) {
+    extra.push("--revocation-cache", rev.file, "--revocation-sig", rev.sigFile,
+      "--authority", authorityHex);
+  }
+  return verifyCase(name, { keyId, signer, b, expect, extra });
+}
+
+revocationCase("compiled revocation refuses an active key", {
+  b: bundle({ revoked: ["k-2026-01"] }), expect: 1,
+});
+revocationCase("fresh revocation list refuses an active key",
+  { rev: revocation({ revoked: ["k-2026-01"] }), expect: 1 });
+revocationCase("revocation outranks staleness (stale list still refuses)", {
+  rev: revocation({ revoked: ["k-2026-01"], issuedAt: staleDate }), expect: 1,
+});
+revocationCase("a rolled-back revocation list is refused", {
+  b: bundle({ revocation_floor: 5 }),
+  rev: revocation({ listVersion: 3 }), expect: 1,
+});
+revocationCase("a revocation list signed by another key is refused", {
+  rev: revocation({ signer: rogue }), expect: 1,
+});
+revocationCase("no revocation data still allows an active key", { expect: 0 });
+revocationCase("no revocation data refuses a retired key",
+  { keyId: "k-2025-08", signer: k2, expect: 1 });
+revocationCase("stale revocation data still allows an active key",
+  { rev: revocation({ issuedAt: staleDate }), expect: 0 });
+revocationCase("stale revocation data refuses a retired key",
+  { keyId: "k-2025-08", signer: k2, rev: revocation({ issuedAt: staleDate }),
+    expect: 1 });
+revocationCase("a cache whose bytes do not match its signature is refused",
+  { rev: revocation({ tamper: true }), expect: 1 });
+
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log();
 if (failures.length) {
-  console.log(`trust D1 checks FAILED (${failures.length}): ${failures.join(", ")}`);
+  console.log(`trust checks FAILED (${failures.length}): ${failures.join(", ")}`);
   process.exit(1);
 }
-console.log("trust D1 checks passed");
+console.log("trust checks passed");

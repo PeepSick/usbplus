@@ -1666,17 +1666,74 @@ def _read_signature(path):
         return base64.b64decode(handle.read().strip())
 
 
+
+TRUST_REVOCATION_TTL_SECONDS = 7 * 24 * 3600
+
+
+def _parse_time(value):
+    if not value:
+        return datetime.now(timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _load_revocation(path, signature_path, authority_hex):
+    """Return (revoked_ids, list_version, issued_at, error).
+
+    Anything unreadable, unsigned or malformed is an error rather than "no
+    data": a revocation file that cannot be verified must not be silently
+    downgraded to the permissive branch.
+    """
+    try:
+        raw = open(path, "rb").read()
+        signature = _read_signature(signature_path)
+    except (OSError, ValueError) as exc:
+        return None, None, None, f"revocation data could not be read: {exc}"
+    try:
+        authority = bytes.fromhex(authority_hex)
+    except ValueError:
+        return None, None, None, "revocation authority key is not hex"
+    if not _ed25519_verify(authority, raw, signature):
+        return None, None, None, \
+            "revocation data is not signed by the pinned authority key"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        return None, None, None, f"revocation data is not JSON: {exc}"
+    if not isinstance(data, dict) or not isinstance(data.get("list_version"), int):
+        return None, None, None, "revocation data has no integer list_version"
+    revoked = data.get("revoked")
+    if not isinstance(revoked, list) or not all(isinstance(x, str) for x in revoked):
+        return None, None, None, "revocation data has a malformed revoked list"
+    issued = _parse_time(data.get("issued_at"))
+    if issued is None:
+        return None, None, None, "revocation data has a malformed issued_at"
+    return set(revoked), data["list_version"], issued, None
+
+
+def _refuse(reason):
+    print(reason, file=sys.stderr)
+    return 1
+
+
 def cmd_trust_verify(args):
-    """Verify an installer against the key named by X-USB-Key-Id."""
+    """Verify an installer against the key named by X-USB-Key-Id, then the
+    revocation state. Order is the invariant: compiled revocation, fetched
+    revocation, then the key's own status.
+    """
     bundle, reason = load_trust_bundle(args.bundle)
     if bundle is None:
         print(reason, file=sys.stderr)
         return 2
     key = find_trust_key(bundle, args.key_id)
     if key is None:
-        print(f"installer key id {args.key_id!r} is not in the trust bundle",
-              file=sys.stderr)
-        return 1
+        return _refuse(f"installer key id {args.key_id!r} is not in the trust bundle")
+
     try:
         message = open(args.file, "rb").read()
         signature = _read_signature(args.signature_file)
@@ -1684,12 +1741,59 @@ def cmd_trust_verify(args):
         print(f"could not read installer or signature: {exc}", file=sys.stderr)
         return 2
     if not _ed25519_verify(bytes.fromhex(key["pubkey"]), message, signature):
-        print(f"signature does not verify against key {args.key_id}",
-              file=sys.stderr)
-        return 1
+        return _refuse(f"signature does not verify against key {args.key_id}")
+
+    compiled = {x for x in (bundle.get("revoked") or []) if isinstance(x, str)}
+    if args.key_id in compiled:
+        return _refuse(f"key {args.key_id} is revoked by the trust bundle")
+
+    now = _parse_time(args.now)
+    if now is None:
+        print("--now is not an ISO-8601 timestamp", file=sys.stderr)
+        return 2
+
+    state = "absent"
+    fresh = None
+    list_version = None
+    if args.revocation_cache:
+        if not args.authority:
+            print("--revocation-cache needs --authority", file=sys.stderr)
+            return 2
+        try:
+            exists = os.path.exists(args.revocation_cache)
+        except OSError:
+            exists = False
+        if exists:
+            revoked, list_version, issued, error = _load_revocation(
+                args.revocation_cache, args.revocation_sig, args.authority)
+            if error:
+                return _refuse(error)
+            floor = bundle.get("revocation_floor", 0)
+            if isinstance(floor, int) and list_version < floor:
+                return _refuse(
+                    f"revocation list_version {list_version} is older than the bundle floor {floor}")
+            if args.key_id in revoked:
+                return _refuse(f"key {args.key_id} is revoked by the current revocation list")
+            fresh = (now - issued).total_seconds() <= TRUST_REVOCATION_TTL_SECONDS
+            state = "fresh" if fresh else "stale"
+
+    active = key.get("status") == "active"
+    if state == "absent" and not active:
+        return _refuse(
+            f"key {args.key_id} is not active and no revocation data is available")
+    if state == "stale" and not active:
+        return _refuse(
+            f"key {args.key_id} is not active and the revocation data is stale")
+
     if args.json:
-        print(json.dumps({"verified": True, "key_id": args.key_id,
-                          "status": key["status"]}, sort_keys=True))
+        print(json.dumps({
+            "verified": True,
+            "key_id": args.key_id,
+            "status": key["status"],
+            "revocation": state,
+            "list_version": list_version,
+            "offline": bool(args.offline),
+        }, sort_keys=True))
     return 0
 
 
@@ -1821,6 +1925,15 @@ def main(argv=None):
     p.add_argument("--file", required=True)
     p.add_argument("--signature-file", required=True)
     p.add_argument("--key-id", required=True)
+    p.add_argument("--revocation-cache",
+                   help="signed revocation list fetched from the catalog")
+    p.add_argument("--revocation-sig",
+                   help="detached signature over the revocation list")
+    p.add_argument("--authority",
+                   help="pinned authority public key (hex) for the revocation list")
+    p.add_argument("--offline", action="store_true",
+                   help="never expect fetched revocation data (air-gapped mode)")
+    p.add_argument("--now", help="ISO-8601 timestamp for deterministic checks")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_trust_verify)
 
