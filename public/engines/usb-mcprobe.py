@@ -713,7 +713,8 @@ def main(argv=None) -> int:
     # sink as clear-text logging. The guarantee is real and tested
     # (scripts/check-mcprobe.py: dry plan, error text and key/value masking);
     # the suppression is documented in docs/security-decisions.md.
-    print(json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True))  # codeql[py/clear-text-logging-sensitive-data]
+    # codeql[py/clear-text-logging-sensitive-data]
+    print(json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True))
     return 1 if failures else 0
 
 
