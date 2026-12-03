@@ -93,6 +93,9 @@ jobs:
       - name: Production build enforces the same guard
         run: node scripts/check-sdk-production-guard.mjs
 
+      - name: Installer trust bundle (key ids, authority pin, fail-closed)
+        run: node scripts/check-trust.mjs
+
       - name: Published engines are current and signed
         # public/engines/* must be byte copies of packages/cli/bin/*.py with a
         # valid signature; after touching an engine, re-run
