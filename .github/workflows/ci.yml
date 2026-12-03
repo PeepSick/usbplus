@@ -81,6 +81,9 @@ jobs:
       - name: usb uninstall safety suite (offline, sandboxed HOME)
         run: bash scripts/check-uninstall.sh
 
+      - name: stub catalog path-safety suite (traversal, symlinks)
+        run: python3 scripts/check-stub-catalog.py
+
       - name: Published engines are current and signed
         # public/engines/* must be byte copies of packages/cli/bin/*.py with a
         # valid signature; after touching an engine, re-run

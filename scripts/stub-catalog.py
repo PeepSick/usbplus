@@ -11,6 +11,7 @@ Usage: python3 stub-catalog.py SCRIPT_DIR [ENGINES_DIR]
 """
 import json
 import os
+import re
 import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,33 @@ from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = Path(sys.argv[1])
 ENGINES_DIR = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+
+# Everything this stub puts on disk comes from a URL (query string or path),
+# so no request value may ever be joined into a filesystem path. The directory
+# is listed instead, and the request is matched against entries that already
+# exist: a traversal string matches nothing, a symlink is never served because
+# it is not a regular file, and no joined path can escape the root.
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def safe_child(root, name):
+    """Return the regular file named `name` inside `root`, or None.
+
+    Deliberately never builds a path from the request: that construction is
+    what made a forged /api/install?target=../../.. serve any readable file.
+    """
+    if not isinstance(name, str) or not SAFE_NAME.match(name):
+        return None
+    try:
+        for entry in root.iterdir():
+            if entry.name != name:
+                continue
+            if entry.is_symlink() or not entry.is_file():
+                return None
+            return entry
+    except OSError:
+        return None
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -37,8 +65,8 @@ class Handler(BaseHTTPRequestHandler):
             slug = q.get("slug", [None])[0]
             name = f"install-{target}-{slug}.sh" if slug \
                 else f"install-{target}-full.sh"
-            path = SCRIPT_DIR / name
-            if not path.is_file():
+            path = safe_child(SCRIPT_DIR, name)
+            if path is None:
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -56,8 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path.startswith("/engines/") and ENGINES_DIR is not None:
             name = url.path[len("/engines/"):]
-            path = ENGINES_DIR / name
-            if "/" not in name and path.is_file():
+            path = safe_child(ENGINES_DIR, name)
+            if path is not None:
                 body = path.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
