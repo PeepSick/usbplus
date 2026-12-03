@@ -105,6 +105,9 @@ jobs:
       - name: Repository scanner core (read-only, adversarial fixtures)
         run: node scripts/check-scanner.mjs
 
+      - name: Repository scanner CLI surface (delegation + exit codes)
+        run: node scripts/check-scanner-cli.mjs
+
       - name: usb install uses the trust chain (end to end)
         run: bash scripts/check-install-trust.sh
 
