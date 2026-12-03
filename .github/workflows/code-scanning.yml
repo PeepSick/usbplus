@@ -1,0 +1,74 @@
+name: Code scanning
+
+# usb secscan already runs in CI over its offline fixture suite, but a fixture
+# suite only proves the engine still behaves — it never puts a finding in the
+# Security tab, so nobody sees drift in what we actually ship.
+#
+# This workflow scans the distributable agent packages in the repository and
+# uploads the SARIF report to GitHub code scanning. Fixture trees
+# (contracts/fixtures/**) are deliberately NOT scanned: their findings are
+# intentional, and uploading them would bury real alerts under test noise.
+# An empty result set is a valid, useful outcome — it keeps the analysis
+# fresh and starts reporting the moment packages/community gains a skill.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, Monday 05:43 UTC — independent of any push.
+    - cron: "43 5 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  sarif:
+    name: secscan SARIF
+    runs-on: ubuntu-latest
+    # Fork PRs get a read-only token, so the upload would fail there. Code
+    # scanning on pull requests is left to the fork's own CI (if any); the
+    # main-branch and scheduled runs below keep the Security tab current.
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CLI Python dependencies
+        run: python3 -m pip install -r packages/cli/requirements.txt
+
+      - name: Scan distributable agent packages (SARIF)
+        # secscan exits 1 when it has blocking findings. The report is the
+        # point here, not the exit code: code scanning is where a finding is
+        # triaged, and a failing job on every run would only train people to
+        # ignore it.
+        run: |
+          python3 packages/cli/bin/usb-secscan.py \
+            --path local:packages/community \
+            --sarif secscan.sarif
+        continue-on-error: true
+
+      - name: Upload SARIF to code scanning
+        if: always() && hashFiles('secscan.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: secscan.sarif
+          category: usb-secscan
+
+      - name: Keep the SARIF report as an artifact
+        if: always() && hashFiles('secscan.sarif') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: secscan-sarif
+          path: secscan.sarif
+          if-no-files-found: warn
