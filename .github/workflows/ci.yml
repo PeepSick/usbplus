@@ -102,6 +102,9 @@ jobs:
       - name: Authority key backup/restore works
         run: bash scripts/check-authority-restore.sh
 
+      - name: Repository scanner core (read-only, adversarial fixtures)
+        run: node scripts/check-scanner.mjs
+
       - name: usb install uses the trust chain (end to end)
         run: bash scripts/check-install-trust.sh
 
