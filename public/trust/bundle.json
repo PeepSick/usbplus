@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "bundle_version": 1,
+  "issued_at": "2026-12-04T00:00:00Z",
+  "authority_pubkey": "1e6279bd78191371645896d7cdbea0a05ffe130737d5a752682ae1f0307ce6ce",
+  "keys": [
+    {
+      "key_id": "ad31ec19aff5ac68",
+      "pubkey": "ad31ec19aff5ac68a5241192273dc9f56df8e018a4e0840c9ee9a16c3d825ac5",
+      "status": "active"
+    }
+  ],
+  "revoked": [],
+  "revocation_floor": 1,
+  "channels": {
+    "stable": {
+      "min_catalog_version": 1
+    },
+    "beta": {
+      "min_catalog_version": 1
+    }
+  }
+}
