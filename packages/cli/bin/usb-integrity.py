@@ -1721,6 +1721,131 @@ def _refuse(reason):
     return 1
 
 
+# --- trust state: local high-water mark (D4) ---------------------------------
+#
+# `catalog_version` seen per (host, channel). It is defence in depth, not the
+# security boundary: a caller who can delete the file loses the mark and falls
+# back to the version floor compiled into the client. Deletion cannot be
+# prevented locally, so it is documented rather than pretended away. What the
+# file does guarantee is that a *lower* version cannot be recorded or accepted
+# silently, and that one host's reset cannot touch another's.
+
+TRUST_STATE_SCHEMA = 1
+
+
+def _load_trust_state(path):
+    if not os.path.exists(path):
+        return {"schema": TRUST_STATE_SCHEMA, "hosts": {}}, None
+    if os.path.islink(path):
+        return None, "trust state is a symlink; refusing to read it"
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return None, f"trust state could not be read: {exc}"
+    if not isinstance(data, dict) or data.get("schema") != TRUST_STATE_SCHEMA:
+        return None, "trust state has an unsupported schema"
+    hosts = data.get("hosts")
+    if not isinstance(hosts, dict):
+        return None, "trust state has a malformed hosts map"
+    for host, channels in hosts.items():
+        if not isinstance(channels, dict):
+            return None, f"trust state entry for {host} is malformed"
+        for channel, version in channels.items():
+            if not isinstance(version, int) or isinstance(version, bool):
+                return None, f"trust state entry {host}/{channel} is not a number"
+    return data, None
+
+
+def _write_trust_state(path, data):
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(target.parent, 0o700)
+    except OSError:
+        pass
+    tmp = target.with_name(target.name + f".tmp{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def cmd_trust_state_show(args):
+    state, reason = _load_trust_state(args.state)
+    if state is None:
+        print(reason, file=sys.stderr)
+        return 2
+    print(json.dumps(state, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_trust_state_check(args):
+    state, reason = _load_trust_state(args.state)
+    if state is None:
+        print(reason, file=sys.stderr)
+        return 2
+    recorded = state["hosts"].get(args.host, {}).get(args.channel)
+    if recorded is not None and args.catalog_version < recorded:
+        print(
+            f"catalog version {args.catalog_version} is below the recorded "
+            f"{recorded} for {args.host}/{args.channel} - refusing to go backwards",
+            file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_trust_state_record(args):
+    state, reason = _load_trust_state(args.state)
+    if state is None:
+        print(reason, file=sys.stderr)
+        return 2
+    channels = state["hosts"].setdefault(args.host, {})
+    recorded = channels.get(args.channel)
+    if recorded is not None and args.catalog_version < recorded:
+        print(
+            f"refusing to record {args.catalog_version}: "
+            f"{args.host}/{args.channel} is already at {recorded}",
+            file=sys.stderr, )
+        return 1
+    channels[args.channel] = args.catalog_version
+    _write_trust_state(args.state, state)
+    return 0
+
+
+def cmd_trust_state_reset(args):
+    state, reason = _load_trust_state(args.state)
+    if state is None:
+        print(reason, file=sys.stderr)
+        return 2
+    channels = state["hosts"].get(args.host)
+    if channels is None:
+        print(f"nothing recorded for {args.host}", file=sys.stderr)
+        return 0
+    if args.channel:
+        if args.channel not in channels:
+            print(f"nothing recorded for {args.host}/{args.channel}",
+                  file=sys.stderr)
+            return 0
+        del channels[args.channel]
+        if not channels:
+            del state["hosts"][args.host]
+    else:
+        del state["hosts"][args.host]
+    _write_trust_state(args.state, state)
+    scope = args.host + (f"/{args.channel}" if args.channel else "")
+    print(f"reset trust state for {scope}", file=sys.stderr)
+    return 0
+
+
 def cmd_trust_verify(args):
     """Verify an installer against the key named by X-USB-Key-Id, then the
     revocation state. Order is the invariant: compiled revocation, fetched
@@ -1983,6 +2108,36 @@ def main(argv=None):
     p.add_argument("--signature-file", required=True)
     p.add_argument("--authority", required=True)
     p.set_defaults(fn=cmd_trust_manifest)
+
+    p = sub.add_parser("trust-state-show", help="print the local trust state")
+    p.add_argument("--state", required=True)
+    p.set_defaults(fn=cmd_trust_state_show)
+
+    p = sub.add_parser(
+        "trust-state-check",
+        help="refuse a catalog version below the recorded one")
+    p.add_argument("--state", required=True)
+    p.add_argument("--host", required=True)
+    p.add_argument("--channel", required=True)
+    p.add_argument("--catalog-version", type=int, required=True)
+    p.set_defaults(fn=cmd_trust_state_check)
+
+    p = sub.add_parser(
+        "trust-state-record",
+        help="record the highest verified catalog version for host/channel")
+    p.add_argument("--state", required=True)
+    p.add_argument("--host", required=True)
+    p.add_argument("--channel", required=True)
+    p.add_argument("--catalog-version", type=int, required=True)
+    p.set_defaults(fn=cmd_trust_state_record)
+
+    p = sub.add_parser(
+        "trust-state-reset",
+        help="forget one host (and optionally one channel) - no global reset")
+    p.add_argument("--state", required=True)
+    p.add_argument("--host", required=True)
+    p.add_argument("--channel")
+    p.set_defaults(fn=cmd_trust_state_reset)
 
     args = parser.parse_args(argv)
     return args.fn(args)
