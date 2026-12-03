@@ -45,6 +45,6 @@
   },
   "devDependencies": {
     "typescript": "*",
-    "@types/node": "22.19.15"
+    "@types/node": "26.6.11"
   }
 }
