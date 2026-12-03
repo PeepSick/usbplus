@@ -1,0 +1,73 @@
+name: macOS runner probe
+
+# Answers one question, cheaply: is `macos-14` a better pinned image than
+# `macos-latest` for the CLI matrix? Recent runs show macos-latest jobs being
+# cancelled in the runner queue after 15 minutes with no runner assigned, which
+# stalls merges because `cli (macos-latest)` is a required check.
+#
+# This workflow is deliberately NOT part of ci.yml and NOT a required check:
+# it runs the same CLI suite on macos-14 on demand (and weekly), so the two
+# images can be compared on duration and reliability before anything about the
+# required check changes. Promoting macos-14 later means renaming that matrix
+# entry - a change to branch protection semantics, which needs explicit
+# approval, not a side effect of this probe.
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    # Weekly, Tuesday 04:29 UTC - offset from the other schedules on purpose.
+    - cron: "29 4 * * 2"
+
+permissions:
+  contents: read
+
+jobs:
+  cli-macos14:
+    name: cli (macos-14 probe)
+    runs-on: macos-14
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Runner facts
+        # Recorded so a queue cancellation can be told apart from a slow image.
+        run: |
+          sw_vers
+          uname -m
+          python3 --version
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Served CLI copies match packages/cli/bin/usb.sh
+        run: node scripts/sync-cli.mjs --check
+
+      - name: usb uninstall safety suite (offline, sandboxed HOME)
+        run: bash scripts/check-uninstall.sh
+
+      - name: stub catalog path-safety suite (traversal, symlinks)
+        run: python3 scripts/check-stub-catalog.py
+
+      - name: SDK installer trust chain (pinned Ed25519, fail-closed)
+        run: node scripts/check-sdk-installer.mjs
+
+      - name: Published engines are current and signed
+        run: node scripts/sign-engines.mjs --check
+
+      - name: usb verify/lock/diff/repair/hook/sarif/engines suite (offline, sandboxed HOME)
+        run: bash scripts/check-integrity.sh
