@@ -1,0 +1,31 @@
+{
+  "name": "@peepsick/usb-scanner",
+  "version": "0.1.0",
+  "description": "USB Plus Repository Scanner core: one read-only engine, shared by the CLI, SDK, MCP server and plugins.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "license": "MIT",
+  "author": "PeepSick Labs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeepSick/usbplus.git",
+    "directory": "packages/scanner"
+  },
+  "devDependencies": {
+    "typescript": "*",
+    "@types/node": "22.19.15"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
