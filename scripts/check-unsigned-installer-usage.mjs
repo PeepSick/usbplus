@@ -52,7 +52,10 @@ function walk(dir) {
     }
     if (!EXTENSIONS.has(path.extname(entry.name))) continue;
     const rel = path.relative(root, full).split(path.sep).join("/");
-    if (ALLOWED.has(rel)) continue;
+    // Documentation is allowed to discuss the flag: the point of the guard is
+    // to catch it in executable configuration, not to censor the analysis that
+    // explains why it is dangerous.
+    if (ALLOWED.has(rel) || rel.startsWith("docs/")) continue;
     let text;
     try {
       text = fs.readFileSync(full, "utf8");

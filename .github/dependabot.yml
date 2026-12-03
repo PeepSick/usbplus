@@ -72,3 +72,11 @@ updates:
       cli-python-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # mcp 2.x removed the low-level Server decorators (`@server.list_tools()`,
+      # `@server.call_tool()`) that usb-mcp.py is built on; verifying this is
+      # what the usb mcp version guard exists for. A major bump needs a code
+      # migration, not a requirements edit, so it must not be proposed as a
+      # routine dependency update. Remove this entry when the migration lands.
+      - dependency-name: "mcp"
+        update-types: ["version-update:semver-major"]
