@@ -46,8 +46,18 @@ function bundle(overrides = {}) {
     authority_pubkey: rawPubHex(authority.publicKey),
     keys: [
       { key_id: "k-2026-01", pubkey: rawPubHex(k1.publicKey), status: "active" },
-      { key_id: "k-2025-08", pubkey: rawPubHex(k2.publicKey), status: "retired" },
+      {
+        key_id: "k-2025-08",
+        pubkey: rawPubHex(k2.publicKey),
+        status: "retired",
+        not_after: "2027-06-01T00:00:00Z",
+        max_catalog_version: 812,
+      },
     ],
+    channels: {
+      stable: { min_catalog_version: 700 },
+      beta: { min_catalog_version: 800 },
+    },
     ...overrides,
   };
 }
@@ -203,6 +213,48 @@ revocationCase("stale revocation data refuses a retired key",
     expect: 1 });
 revocationCase("a cache whose bytes do not match its signature is refused",
   { rev: revocation({ tamper: true }), expect: 1 });
+
+// --- D3: transition window, version ceiling and channel floor --------------
+function windowCase(name, { keyId = "k-2026-01", signer = k1, b = bundle(),
+  rev = null, channel = "stable", catalogVersion = 700, now,
+  expect } = {}) {
+  const extra = [];
+  if (rev) {
+    extra.push("--revocation-cache", rev.file, "--revocation-sig", rev.sigFile,
+      "--authority", authorityHex);
+  }
+  if (channel !== null) extra.push("--channel", channel);
+  if (catalogVersion !== null) extra.push("--catalog-version", String(catalogVersion));
+  if (now) extra.push("--now", now);
+  return verifyCase(name, { keyId, signer, b, expect, extra });
+}
+
+windowCase("retired key inside its window and ceiling verifies", {
+  keyId: "k-2025-08", signer: k2, rev: revocation(), catalogVersion: 812,
+  expect: 0,
+});
+windowCase("retired key above its version ceiling is refused", {
+  keyId: "k-2025-08", signer: k2, rev: revocation(), catalogVersion: 813,
+  expect: 1,
+});
+windowCase("retired key past not_after is refused", {
+  keyId: "k-2025-08", signer: k2, rev: revocation(), catalogVersion: 700,
+  now: "2027-07-01T00:00:00Z", expect: 1,
+});
+windowCase("retired key without a catalog version is refused", {
+  keyId: "k-2025-08", signer: k2, rev: revocation(), catalogVersion: null,
+  expect: 1,
+});
+windowCase("catalog below the channel floor is refused", {
+  catalogVersion: 699, expect: 1,
+});
+windowCase("catalog at the channel floor is accepted", {
+  catalogVersion: 700, expect: 0,
+});
+windowCase("unknown channel is refused", { channel: "nightly", expect: 1 });
+windowCase("channel floor needs a catalog version", {
+  catalogVersion: null, expect: 1,
+});
 
 fs.rmSync(tmp, { recursive: true, force: true });
 

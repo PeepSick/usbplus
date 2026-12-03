@@ -1777,6 +1777,41 @@ def cmd_trust_verify(args):
             fresh = (now - issued).total_seconds() <= TRUST_REVOCATION_TTL_SECONDS
             state = "fresh" if fresh else "stale"
 
+    catalog_version = args.catalog_version
+    if args.channel:
+        channels = bundle.get("channels")
+        channel = channels.get(args.channel) if isinstance(channels, dict) else None
+        if not isinstance(channel, dict):
+            return _refuse(f"channel {args.channel!r} is not in the trust bundle")
+        floor = channel.get("min_catalog_version")
+        if not isinstance(floor, int):
+            return _refuse(f"channel {args.channel!r} has no minimum catalog version")
+        if catalog_version is None:
+            return _refuse(
+                f"channel {args.channel!r} needs --catalog-version to check its floor")
+        if catalog_version < floor:
+            return _refuse(
+                f"catalog version {catalog_version} is below the {args.channel} floor {floor}")
+
+    if key.get("status") == "retired":
+        not_after = _parse_time(key.get("not_after"))
+        if not_after is None:
+            return _refuse(
+                f"retired key {args.key_id} has no usable not_after; refusing")
+        if now > not_after:
+            return _refuse(
+                f"retired key {args.key_id} passed its not_after {key.get('not_after')}")
+        ceiling = key.get("max_catalog_version")
+        if not isinstance(ceiling, int):
+            return _refuse(
+                f"retired key {args.key_id} has no max_catalog_version; refusing")
+        if catalog_version is None:
+            return _refuse(
+                f"retired key {args.key_id} needs --catalog-version to check its ceiling")
+        if catalog_version > ceiling:
+            return _refuse(
+                f"catalog version {catalog_version} is above the retired key ceiling {ceiling}")
+
     active = key.get("status") == "active"
     if state == "absent" and not active:
         return _refuse(
@@ -1933,6 +1968,10 @@ def main(argv=None):
                    help="pinned authority public key (hex) for the revocation list")
     p.add_argument("--offline", action="store_true",
                    help="never expect fetched revocation data (air-gapped mode)")
+    p.add_argument("--channel",
+                   help="catalog channel whose minimum version applies (stable, beta)")
+    p.add_argument("--catalog-version", type=int,
+                   help="catalog_version the installer was generated for")
     p.add_argument("--now", help="ISO-8601 timestamp for deterministic checks")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_trust_verify)
