@@ -98,12 +98,31 @@ class Agent {
 }
 ```
 
-`install(filter)` fetches the install script, verifies its SHA-256 against
-`installScriptSha256(filter)` for the same filter expression, and only then
-executes it through a local `bash`. POSIX-only by design — it needs `bash` on
-PATH (macOS, Linux, or WSL). The advertised hash exists to catch truncation,
-proxy/cache corruption and broken deploys, not to defend against a compromised
-registry.
+`install(filter)` executes a catalog installer, and the checks are ordered so
+that nothing runs on trust it has not earned:
+
+1. **SHA-256** against `installScriptSha256(filter)` for the same filter
+   expression. This catches truncation, proxy/cache corruption and broken
+   deploys. A same-origin hash cannot vouch for an honest registry.
+2. **Ed25519 signature** over the exact script bytes, verified against a key
+   pinned inside this SDK (`USB_CATALOG_PUBKEY_DEFAULT`, the same anchor the
+   CLI embeds). This is the check that survives a compromised catalog server:
+   the signing key is not on it. An installer that is unsigned, signed by
+   another key, or shipped with a malformed signature is refused — fail closed.
+3. **File execution**, not string execution: the script is written to a
+   private temp file and handed to `bash` as a file argument, never `bash -c`.
+
+POSIX-only by design — it needs `bash` (macOS, Linux, or Git Bash on Windows;
+the WSL stub in `System32` cannot see `C:/` paths and is skipped when Git Bash
+is installed).
+
+Self-hosting a catalog that does not sign installers? Pass
+`installerPublicKey` to pin your own key, or `allowUnsignedInstaller: true` to
+accept unsigned scripts explicitly — the default is refusal.
+
+Verification establishes **who** wrote the installer; it is not a sandbox.
+A signed installer can still do anything its signer chose, so run installs in a
+throwaway container or VM when the catalog is not fully trusted.
 
 ## License
 
