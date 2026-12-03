@@ -104,7 +104,7 @@ const revocation = {
   revoked: [],
 };
 const revocationBody = JSON.stringify(revocation, null, 2) + "\n";
-const revocationSig = crypto.sign(null, Buffer.from(revocationBody, "utf8"),
+const revocationSig = checked ? null : crypto.sign(null, Buffer.from(revocationBody, "utf8"),
   crypto.createPrivateKey(fs.readFileSync(keyFile, "utf8"))).toString("base64") + "\n";
 const revocationPath = path.join(outDir, "revocation.json");
 const revocationSigPath = path.join(outDir, "revocation.json.sig");
