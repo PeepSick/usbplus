@@ -24,6 +24,7 @@ const ALLOWED = new Set([
   "packages/sdk/src/index.ts",
   "packages/sdk/README.md",
   "scripts/check-sdk-installer.mjs",
+  "scripts/check-sdk-production-guard.mjs",
   "scripts/check-unsigned-installer-usage.mjs",
 ]);
 

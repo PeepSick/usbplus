@@ -90,6 +90,9 @@ jobs:
       - name: Unsigned-installer opt-out stays out of application configs
         run: node scripts/check-unsigned-installer-usage.mjs
 
+      - name: Production build enforces the same guard
+        run: node scripts/check-sdk-production-guard.mjs
+
       - name: Published engines are current and signed
         # public/engines/* must be byte copies of packages/cli/bin/*.py with a
         # valid signature; after touching an engine, re-run
