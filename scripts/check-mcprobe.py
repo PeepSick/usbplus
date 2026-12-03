@@ -106,7 +106,7 @@ def main():
                 "stub_tool_1", "stub_tool_2", "stub_tool_3"]
         blob = json.dumps(rep)
         ok = ok and "sk-abcdef1234567890secret" not in blob \
-            and "${SECRET_TOKEN}" in blob
+            and "<2 args>" in blob
         ok = ok and rep["deterministic"] is False \
             and rep["schema"] == "usb-mcprobe-report/v1"
         check("probe: handshake+tools_list ok, sorted, redacted, "
@@ -379,7 +379,7 @@ def main():
         "c": {"session_id_present": True, "note": "configured"},
         "d": "sk-live-abcdefghijkl",
     }
-    out = mod.redact_document(doc, [("TOKEN", "supersecretvalue")])
+    out = mod.redact_document(doc)
     check("redaction: key-driven, nested, facts preserved",
           out["a"]["access_token"] == "<redacted>"
           and out["b"][0]["password"] == "<redacted>"

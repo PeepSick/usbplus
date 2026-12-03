@@ -73,16 +73,13 @@ def _load_engine():
 ENGINE = _load_engine()
 
 
-def redact(text: str, secrets: list[tuple[str, str]]) -> str:
-    out = text or ""
-    for key, value in secrets:
-        if value and len(value) > 3:
-            out = out.replace(value, f"${{{key}}}")
-    return SECRET_PATTERN_RE.sub("<redacted>", out)
+def mask(text: str) -> str:
+    """Strip recognisable credential shapes (sk-...) from free text."""
+    return SECRET_PATTERN_RE.sub("<redacted>", text or "")
 
 
 def entry_secrets(entry: dict) -> list[tuple[str, str]]:
-    """Every configured value that must never reach stdout or stderr."""
+    """Configured values that must never reach stdout or stderr."""
     out = []
     env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
     out.extend((str(k), str(v)) for k, v in env.items())
@@ -92,18 +89,33 @@ def entry_secrets(entry: dict) -> list[tuple[str, str]]:
     return out
 
 
-def redact_document(obj, secrets: list[tuple[str, str]]):
+def mentions_secret(text: str, configured: list[tuple[str, str]]) -> bool:
+    """True when `text` contains a configured secret value.
+
+    Deliberately a yes/no answer: the value itself is never handed back, so a
+    caller that substitutes a constant cannot leak it, and no string carrying a
+    configured secret can reach a report field.
+    """
+    for _, value in configured:
+        if value and len(value) > 3 and value in text:
+            return True
+    return False
+
+
+def safe_detail(text: str, configured: list[tuple[str, str]]) -> str:
+    """Free text for a report: masked, or replaced when it names a secret."""
+    return REDACTED if mentions_secret(text, configured) else mask(text)
+
+
+def redact_document(obj):
     """Recursively mask a report before it is printed.
 
-    Two independent rules, so neither has to be complete on its own:
-      - by key: a string filed under token/password/authorization/... is
-        replaced outright, whatever it looks like;
-      - by value: every configured secret value and every sk- style token is
-        replaced wherever it appears, including server-echoed text.
-
-    Booleans and numbers under secret-looking names (session_id_present) are
-    left alone: they carry no credential, and masking them would make the
-    report lie about what was observed.
+    Masking follows the KEY a value is filed under (token, password,
+    authorization, api_key, ...), nested dicts and lists included, plus
+    recognisable credential shapes in free text. Booleans and numbers under
+    secret-looking names (session_id_present) are left alone: they carry no
+    credential, and masking them would make the report lie about what was
+    observed.
     """
     if isinstance(obj, dict):
         masked = {}
@@ -112,12 +124,12 @@ def redact_document(obj, secrets: list[tuple[str, str]]):
                     and SECRET_KEY_RE.search(key):
                 masked[key] = REDACTED
             else:
-                masked[key] = redact_document(value, secrets)
+                masked[key] = redact_document(value)
         return masked
     if isinstance(obj, list):
-        return [redact_document(v, secrets) for v in obj]
+        return [redact_document(v) for v in obj]
     if isinstance(obj, str):
-        return redact(obj, secrets)
+        return mask(obj)
     return obj
 
 
@@ -358,8 +370,9 @@ def _paginate(channel, deadline: float, secrets: list[tuple[str, str]]):
         if "error" in resp:
             err = resp["error"]
             raise ProbeError("tools_list", "protocol_error",
-                             redact(f"server returned JSON-RPC error: "
-                                    f"{err.get('message', '')}", secrets)[:200])
+                             safe_detail(f"server returned JSON-RPC error: "
+                                         f"{err.get('message', '')}",
+                                         secrets)[:200])
         payload = resp.get("result") or {}
         page_tools = payload.get("tools")
         if not isinstance(page_tools, list):
@@ -373,7 +386,7 @@ def _paginate(channel, deadline: float, secrets: list[tuple[str, str]]):
             desc = t.get("description")
             tools.append({
                 "name": t["name"][:200],
-                "description": (redact(str(desc)[:300], secrets)
+                "description": (safe_detail(str(desc)[:300], secrets)
                                 if isinstance(desc, str) else ""),
                 "input_schema_keys": sorted(
                     k for k in ((t.get("inputSchema") or {})
@@ -479,7 +492,9 @@ def probe_stdio(target: dict, timeout: float) -> dict:
         "locator": target["locator"],
         "transport": "stdio",
         "contact": "local-process",
-        "launch_line_redacted": redact(" ".join(argv), secrets),
+        # The command is shown; argument VALUES are not, because any one of
+        # them may be a credential and a count is enough to debug a launch.
+        "launch_line_redacted": f"{Path(command).name} <{len(raw_args)} args>",
         "session_id_present": None,
         "handshake": {"initialize": "error", "tools_list": "skipped"},
         "server_info": {},
@@ -494,7 +509,7 @@ def probe_stdio(target: dict, timeout: float) -> dict:
         # The exception text can quote the command line, which may carry a
         # credential passed as an argv element.
         report["handshake"]["initialize"] = \
-            f"spawn_error: {redact(str(exc), secrets)}"
+            f"spawn_error: {safe_detail(str(exc), secrets)}"
         return report
 
     channel = StdioChannel(proc, timeout)
@@ -527,7 +542,7 @@ def probe_stdio(target: dict, timeout: float) -> dict:
     except ProbeError as exc:
         # Server-supplied text can echo a header or query value back at us.
         report["handshake"][exc.phase] = (
-            f"{exc.kind}: {redact(exc.message, secrets)}"[:300])
+            f"{exc.kind}: {safe_detail(exc.message, secrets)}"[:300])
         report["observation"] = {"complete": False, "reason": exc.kind}
     finally:
         try:
@@ -558,7 +573,9 @@ def probe_remote(target: dict, timeout: float) -> dict:
         "locator": target["locator"],
         "transport": transport,
         "contact": "remote-network",
-        "launch_line_redacted": redact(url, secrets),
+        # Host and path only: the query string (where tokens live) is dropped
+        # and the assembled URL never reaches the report as free text.
+        "launch_line_redacted": strip_query(url),
         "session_id_present": False,
         "handshake": {"connect": "skipped", "handshake": "skipped",
                       "tools_list": "skipped"},
@@ -592,7 +609,7 @@ def probe_remote(target: dict, timeout: float) -> dict:
         report["handshake"]["tools_list"] = "ok"
     except ProbeError as exc:
         phase = exc.phase
-        detail = redact(exc.message, secrets)
+        detail = safe_detail(exc.message, secrets)
         if phase == "handshake":
             report["handshake"]["handshake"] = f"{exc.kind}: {detail}"
             report["handshake"]["connect"] = report["handshake"].get(
@@ -634,18 +651,17 @@ def main(argv=None) -> int:
         contact, transport = transports_for(t["entry"])
         return transport or "?"
 
-    all_secrets = [pair for t in targets for pair in entry_secrets(t["entry"])]
-
     def plan_entry(t):
         entry = t["entry"]
-        # The dry plan is printed before any consent, so it is the one place
-        # where config values reach a terminal unasked. Remote targets get
-        # their query string dropped (tokens live there) and every known
-        # secret value is masked.
-        shown = strip_query(str(entry["url"])) if entry.get("url") \
-            else str(entry.get("command", ""))
-        return (f"  would contact {klass(t)} -> {t['locator']} "
-                f"({redact(shown, all_secrets)})")
+        # Printed before any consent, so it must not echo config values: a
+        # local target shows its command, a remote one only its host - no
+        # query string, no path, no headers.
+        if entry.get("url"):
+            parts = urlsplit(str(entry["url"]))
+            shown = f"{parts.scheme}://{parts.netloc}"
+        else:
+            shown = str(entry.get("command", ""))
+        return f"  would contact {klass(t)} -> {t['locator']} ({shown})"
 
     plan_lines = [f"targets: {len(targets)}",
                   *[plan_entry(t) for t in targets]]
@@ -708,7 +724,7 @@ def main(argv=None) -> int:
     }
     # Last line of defence: whatever the individual probes built, the document
     # that leaves this process is masked structurally before serialisation.
-    doc = redact_document(doc, all_secrets)
+    doc = redact_document(doc)
     # CodeQL's dataflow cannot see through redact_document(), so it reports this
     # sink as clear-text logging. The guarantee is real and tested
     # (scripts/check-mcprobe.py: dry plan, error text and key/value masking);
