@@ -99,6 +99,9 @@ jobs:
       - name: Trust bundle artifacts are current and signed
         run: node scripts/build-trust-bundle.mjs --check
 
+      - name: Authority key backup/restore works
+        run: bash scripts/check-authority-restore.sh
+
       - name: usb install uses the trust chain (end to end)
         run: bash scripts/check-install-trust.sh
 
