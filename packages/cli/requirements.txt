@@ -1,3 +1,8 @@
 # USB CLI Python dependencies
 # Required for: usb mcp (MCP stdio server)
+#
+# The 2.x line removed the low-level Server decorators this server is built on
+# (`@server.list_tools()`, `@server.call_tool()`), so usb.sh and usb-mcp.py
+# refuse to start outside this range by design. Widening it is a code
+# migration, not a dependency bump.
 mcp>=1.26.0,<2.0.0
