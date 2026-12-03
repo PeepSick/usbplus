@@ -84,6 +84,9 @@ jobs:
       - name: stub catalog path-safety suite (traversal, symlinks)
         run: python3 scripts/check-stub-catalog.py
 
+      - name: SDK installer trust chain (pinned Ed25519, fail-closed)
+        run: node scripts/check-sdk-installer.mjs
+
       - name: Published engines are current and signed
         # public/engines/* must be byte copies of packages/cli/bin/*.py with a
         # valid signature; after touching an engine, re-run
