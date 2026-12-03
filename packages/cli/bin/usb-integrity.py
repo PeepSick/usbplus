@@ -51,6 +51,7 @@ report. stdout is UTF-8 pinned; colors only on a TTY with NO_COLOR unset.
 from __future__ import annotations
 
 import argparse
+import base64
 import difflib
 import hashlib
 import importlib.util
@@ -1525,6 +1526,200 @@ def cmd_sbom(args):
     return EXIT_OK
 
 
+# --- trust bundle: the installer key registry (D1) ---------------------------
+#
+# Key-rotation design D1: the client stops treating "the one pinned key" as the
+# whole trust model. A bundle names every installer key it will accept, each
+# with an id, and the authority key that may sign the bundle itself. Every
+# decision here is fail-closed: an unknown id or a malformed bundle is a
+# refusal, never a fallback to "the old key still works".
+#
+# The authority public key is a client pin, passed in explicitly; the
+# authoritative copy is never read out of the bundle being verified, because a
+# compromised server controls that file.
+
+TRUST_SCHEMA = 1
+TRUST_KEY_STATUSES = ("active", "retired")
+
+
+def _ed25519_verify(pub, msg, sig):
+    """Pure-python Ed25519 verify (same construction usb.sh embeds)."""
+    p = 2**255 - 19
+    d = -121665 * pow(121666, p - 2, p) % p
+    q = 2**252 + 27742317777372353535851937790883648493
+
+    def inv(x):
+        return pow(x, p - 2, p)
+
+    def recover_x(y, sign_bit):
+        if y >= p:
+            return None
+        x2 = (y * y - 1) * inv(d * y * y + 1) % p
+        if x2 == 0:
+            return None if sign_bit else 0
+        x = pow(x2, (p + 3) // 8, p)
+        if (x * x - x2) % p != 0:
+            x = x * pow(2, (p - 1) // 4, p) % p
+        if (x * x - x2) % p != 0:
+            return None
+        if (x & 1) != sign_bit:
+            x = p - x
+        return x
+
+    gy = 4 * inv(5) % p
+    gx = recover_x(gy, 0)
+    g = (gx, gy, 1, gx * gy % p)
+
+    def padd(p1, p2):
+        a = (p1[1] - p1[0]) * (p2[1] - p2[0]) % p
+        b = (p1[1] + p1[0]) * (p2[1] + p2[0]) % p
+        c = 2 * p1[3] * p2[3] * d % p
+        dd = 2 * p1[2] * p2[2] % p
+        e, f, g_, h = b - a, dd - c, dd + c, b + a
+        return (e * f % p, g_ * h % p, f * g_ % p, e * h % p)
+
+    def pmul(s, pt):
+        out = (0, 1, 1, 0)
+        while s > 0:
+            if s & 1:
+                out = padd(out, pt)
+            pt = padd(pt, pt)
+            s >>= 1
+        return out
+
+    def peq(p1, p2):
+        return ((p1[0] * p2[2] - p2[0] * p1[2]) % p == 0
+                and (p1[1] * p2[2] - p2[1] * p1[2]) % p == 0)
+
+    def decompress(raw):
+        y = int.from_bytes(raw, "little")
+        sign_bit = y >> 255
+        y &= (1 << 255) - 1
+        x = recover_x(y, sign_bit)
+        return None if x is None else (x, y, 1, x * y % p)
+
+    if len(pub) != 32 or len(sig) != 64:
+        return False
+    point_a = decompress(pub)
+    point_r = decompress(sig[:32])
+    if point_a is None or point_r is None:
+        return False
+    s = int.from_bytes(sig[32:], "little")
+    if s >= q:
+        return False
+    h = int.from_bytes(hashlib.sha512(sig[:32] + pub + msg).digest(),
+                       "little") % q
+    return peq(pmul(s, g), padd(point_r, pmul(h, point_a)))
+
+
+def load_trust_bundle(path):
+    """Return (bundle, None) or (None, reason). All-or-nothing."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return None, f"trust bundle could not be read: {exc}"
+    if not isinstance(data, dict) or data.get("schema") != TRUST_SCHEMA:
+        return None, "trust bundle has an unsupported schema"
+    keys = data.get("keys")
+    if not isinstance(keys, list) or not keys:
+        return None, "trust bundle carries no keys"
+    seen = set()
+    for entry in keys:
+        if not isinstance(entry, dict):
+            return None, "trust bundle has a malformed key entry"
+        key_id = entry.get("key_id")
+        pubkey = entry.get("pubkey")
+        if not isinstance(key_id, str) or not key_id.strip():
+            return None, "trust bundle has a key without an id"
+        if not isinstance(pubkey, str) or len(pubkey) != 64:
+            return None, f"key {key_id} has a malformed public key"
+        try:
+            bytes.fromhex(pubkey)
+        except ValueError:
+            return None, f"key {key_id} has a non-hex public key"
+        if key_id in seen:
+            return None, f"trust bundle lists key id {key_id} twice"
+        seen.add(key_id)
+        if entry.get("status") not in TRUST_KEY_STATUSES:
+            return None, f"key {key_id} has an unknown status"
+    authority = data.get("authority_pubkey")
+    if authority is not None:
+        if not isinstance(authority, str) or len(authority) != 64:
+            return None, "trust bundle has a malformed authority_pubkey"
+        try:
+            bytes.fromhex(authority)
+        except ValueError:
+            return None, "trust bundle authority_pubkey is not hex"
+    return data, None
+
+
+def find_trust_key(bundle, key_id):
+    for entry in bundle["keys"]:
+        if entry["key_id"] == key_id:
+            return entry
+    return None
+
+
+def _read_signature(path):
+    with open(path, "rb") as handle:
+        return base64.b64decode(handle.read().strip())
+
+
+def cmd_trust_verify(args):
+    """Verify an installer against the key named by X-USB-Key-Id."""
+    bundle, reason = load_trust_bundle(args.bundle)
+    if bundle is None:
+        print(reason, file=sys.stderr)
+        return 2
+    key = find_trust_key(bundle, args.key_id)
+    if key is None:
+        print(f"installer key id {args.key_id!r} is not in the trust bundle",
+              file=sys.stderr)
+        return 1
+    try:
+        message = open(args.file, "rb").read()
+        signature = _read_signature(args.signature_file)
+    except (OSError, ValueError) as exc:
+        print(f"could not read installer or signature: {exc}", file=sys.stderr)
+        return 2
+    if not _ed25519_verify(bytes.fromhex(key["pubkey"]), message, signature):
+        print(f"signature does not verify against key {args.key_id}",
+              file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({"verified": True, "key_id": args.key_id,
+                          "status": key["status"]}, sort_keys=True))
+    return 0
+
+
+def cmd_trust_manifest(args):
+    """Verify a trust bundle was signed by the pinned authority key."""
+    try:
+        message = open(args.bundle, "rb").read()
+        signature = _read_signature(args.signature_file)
+        authority = bytes.fromhex(args.authority)
+    except (OSError, ValueError) as exc:
+        print(f"could not read manifest inputs: {exc}", file=sys.stderr)
+        return 2
+    if not _ed25519_verify(authority, message, signature):
+        print("trust bundle is not signed by the pinned authority key",
+              file=sys.stderr)
+        return 1
+    bundle, reason = load_trust_bundle(args.bundle)
+    if bundle is None:
+        print(reason, file=sys.stderr)
+        return 2
+    declared = bundle.get("authority_pubkey")
+    if declared is not None and declared.lower() != args.authority.lower():
+        # A validly signed bundle that names a different authority is either a
+        # mistaken rotation or an attempt to move the anchor; both refuse.
+        print("trust bundle declares a different authority key than the pin",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -1618,6 +1813,24 @@ def main(argv=None):
     p.add_argument("--no-analysis", action="store_true",
                    help="skip the secscan capability analysis (hashes only)")
     p.set_defaults(fn=cmd_sbom)
+
+    p = sub.add_parser(
+        "trust-verify",
+        help="verify an installer against a named key in a trust bundle")
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--file", required=True)
+    p.add_argument("--signature-file", required=True)
+    p.add_argument("--key-id", required=True)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_trust_verify)
+
+    p = sub.add_parser(
+        "trust-manifest",
+        help="verify a trust bundle against the pinned authority key")
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--signature-file", required=True)
+    p.add_argument("--authority", required=True)
+    p.set_defaults(fn=cmd_trust_manifest)
 
     args = parser.parse_args(argv)
     return args.fn(args)
