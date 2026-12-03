@@ -7,7 +7,7 @@ stdout, then serves until killed. Never touches the real catalog.
 
 Optionally serves /engines/<file> from ENGINES_DIR (signed engine bootstrap).
 
-Usage: python3 stub-catalog.py SCRIPT_DIR [ENGINES_DIR]
+Usage: python3 stub-catalog.py SCRIPT_DIR [ENGINES_DIR] [TRUST_DIR]
 """
 import json
 import os
@@ -20,6 +20,11 @@ from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = Path(sys.argv[1])
 ENGINES_DIR = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+TRUST_DIR = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+# Stand-ins for what the real catalog emits: the key id the signature was made
+# with, and the monotonic catalog version the client checks for rollback.
+KEY_ID = os.environ.get("STUB_KEY_ID", "")
+CATALOG_VERSION = os.environ.get("STUB_CATALOG_VERSION", "900")
 
 # Everything this stub puts on disk comes from a URL (query string or path),
 # so no request value may ever be joined into a filesystem path. The directory
@@ -79,9 +84,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/x-shellscript")
             if sig:
                 self.send_header("X-USB-Signature", sig)
+                if KEY_ID:
+                    self.send_header("X-USB-Key-Id", KEY_ID)
+            self.send_header("X-USB-Catalog-Version", CATALOG_VERSION)
             self.end_headers()
             self.wfile.write(body)
             return
+        if url.path.startswith("/trust/") and TRUST_DIR is not None:
+            name = url.path[len("/trust/"):]
+            path = safe_child(TRUST_DIR, name)
+            if path is not None:
+                body = path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.end_headers()
+                self.wfile.write(body)
+                return
         if url.path.startswith("/engines/") and ENGINES_DIR is not None:
             name = url.path[len("/engines/"):]
             path = safe_child(ENGINES_DIR, name)

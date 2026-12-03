@@ -244,6 +244,9 @@ USB_SIGNING_PUBKEY_DEFAULT="e3745914bda4d27a1eda573dc58b2b2a02eb398be828ade515f3
 # Public key of the catalog server that signs generated installers (the
 # private half lives on that server, separate from the engine key above).
 USB_CATALOG_PUBKEY_DEFAULT="ad31ec19aff5ac68a5241192273dc9f56df8e018a4e0840c9ee9a16c3d825ac5"
+# Authority key that signs /trust/bundle.json and /trust/revocation.json. It is a
+# client pin: the bundle never vouches for itself.
+USB_TRUST_AUTHORITY_PUBKEY_DEFAULT="1e6279bd78191371645896d7cdbea0a05ffe130737d5a752682ae1f0307ce6ce"
 USB_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 USB_SECSCAN_ENGINE="$USB_SELF_DIR/usb-secscan.py"
 USB_INTEGRITY_ENGINE="$USB_SELF_DIR/usb-integrity.py"
@@ -356,8 +359,97 @@ except Exception:
     sys.exit(1)' "$(secscan_to_native_path "$pol")"
 }
 
+# --- trust bundle -------------------------------------------------------------
+# Installers are verified against a signed bundle that names every accepted key
+# by id. The bundle is fetched once, verified against the authority pin and
+# cached; a failed download never turns the check off - it either falls back to
+# the cached copy or refuses.
+usb_trust_authority() {
+  printf '%s' "${USB_TRUST_AUTHORITY_PUBKEY:-$USB_TRUST_AUTHORITY_PUBKEY_DEFAULT}"
+}
+
+usb_trust_dir() {
+  printf '%s' "${USB_TRUST_DIR:-${AI_SKILL_HOME:-${HOME:-}/.ai-skills}/trust}"
+}
+
+usb_trust_verify_bundle() { # <bundle> <sig>
+  usb_engines_ensure >/dev/null 2>&1 || true
+  python3 "$(secscan_to_native_path "$USB_INTEGRITY_ENGINE")" trust-manifest \
+    --bundle "$(secscan_to_native_path "$1")" \
+    --signature-file "$(secscan_to_native_path "$2")" \
+    --authority "$(usb_trust_authority)"
+}
+
+usb_trust_bundle_version() { # <bundle>
+  python3 -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get("bundle_version", ""))
+except Exception:
+    raise SystemExit(1)' "$(secscan_to_native_path "$1")"
+}
+
+usb_trust_ensure_bundle() { # prints the usable bundle path
+  local dir bundle sig cached_ver new_ver tmp
+  dir=$(usb_trust_dir); bundle="$dir/bundle.json"; sig="$dir/bundle.json.sig"
+  if [ -n "${USB_TRUST_BUNDLE:-}" ]; then
+    [ -f "$USB_TRUST_BUNDLE" ] || { err "USB_TRUST_BUNDLE is set but unreadable"; return 1; }
+    usb_trust_verify_bundle "$USB_TRUST_BUNDLE" "${USB_TRUST_BUNDLE}.sig" || {
+      err "trust bundle signature is INVALID - refusing"; return 1; }
+    printf '%s' "$USB_TRUST_BUNDLE"; return 0
+  fi
+  cached_ver=""
+  if [ -f "$bundle" ] && [ -f "$sig" ]; then
+    if usb_trust_verify_bundle "$bundle" "$sig"; then
+      cached_ver=$(usb_trust_bundle_version "$bundle" 2>/dev/null || true)
+    else
+      warn "cached trust bundle no longer verifies - ignoring it"
+      rm -f "$bundle" "$sig"
+    fi
+  fi
+  mkdir -p "$dir" 2>/dev/null || true
+  tmp=$(mktemp -d) || { err "could not create a temp dir"; return 1; }
+  if curl -fsSL "$USB_BASE_URL/trust/bundle.json" -o "$tmp/bundle.json" 2>/dev/null \
+     && curl -fsSL "$USB_BASE_URL/trust/bundle.json.sig" -o "$tmp/bundle.json.sig" 2>/dev/null; then
+    if ! usb_trust_verify_bundle "$tmp/bundle.json" "$tmp/bundle.json.sig"; then
+      rm -rf "$tmp"
+      err "downloaded trust bundle is not signed by the pinned authority - refusing"
+      return 1
+    fi
+    new_ver=$(usb_trust_bundle_version "$tmp/bundle.json" 2>/dev/null || true)
+    case "$new_ver" in
+      ''|*[!0-9]*) rm -rf "$tmp"; err "downloaded trust bundle has no bundle_version - refusing"; return 1 ;;
+    esac
+    if [ -n "$cached_ver" ] && [ "$new_ver" -lt "$cached_ver" ]; then
+      rm -rf "$tmp"
+      err "downloaded trust bundle v$new_ver is older than the cached v$cached_ver - refusing"
+      return 1
+    fi
+    mv "$tmp/bundle.json" "$bundle"
+    mv "$tmp/bundle.json.sig" "$sig"
+    # Revocation data is best effort: its absence is handled by trust-verify,
+    # but a present-and-invalid file is refused there rather than ignored.
+    if curl -fsSL "$USB_BASE_URL/trust/revocation.json" -o "$tmp/revocation.json" 2>/dev/null \
+       && curl -fsSL "$USB_BASE_URL/trust/revocation.json.sig" -o "$tmp/revocation.json.sig" 2>/dev/null; then
+      mv "$tmp/revocation.json" "$dir/revocation.json"
+      mv "$tmp/revocation.json.sig" "$dir/revocation.json.sig"
+    fi
+    rm -rf "$tmp"
+    [ -z "$cached_ver" ] || [ "$new_ver" -eq "$cached_ver" ] || info "trust bundle updated to v$new_ver" >&2
+    printf '%s' "$bundle"
+    return 0
+  fi
+  rm -rf "$tmp"
+  if [ -n "$cached_ver" ]; then
+    warn "could not refresh the trust bundle; using cached v$cached_ver"
+    printf '%s' "$bundle"
+    return 0
+  fi
+  err "no trust bundle available (download failed and nothing cached) - refusing"
+  return 1
+}
+
 usb_fetch_installer() { # usb_fetch_installer <url> <outfile>
-  local url="$1" out="$2" hdr sig pub="${USB_CATALOG_PUBKEY:-$USB_CATALOG_PUBKEY_DEFAULT}"
+  local url="$1" out="$2" hdr sig keyid catver bundle dir
   USB_LAST_SIG="unsigned"
   hdr=$(mktemp) || { err "Could not create a temp file"; return 1; }
   if ! curl -fsSL -D "$hdr" "$url" -o "$out"; then
@@ -365,7 +457,10 @@ usb_fetch_installer() { # usb_fetch_installer <url> <outfile>
     return 1
   fi
   sig=$(grep -i '^x-usb-signature:' "$hdr" | tail -1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
+  keyid=$(grep -i '^x-usb-key-id:' "$hdr" | tail -1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
+  catver=$(grep -i '^x-usb-catalog-version:' "$hdr" | tail -1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
   rm -f "$hdr"
+
   if [ -z "$sig" ]; then
     if usb_signature_required; then
       err "the catalog did not sign this installer, but a signature is required"
@@ -375,21 +470,53 @@ usb_fetch_installer() { # usb_fetch_installer <url> <outfile>
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    if usb_signature_required; then err "verifying installer signatures needs python3"; return 1; fi
-    warn "installer is signed but python3 is missing - signature not checked"
-    return 0
+    err "verifying installer signatures needs python3 - refusing to run an unverified installer"
+    return 1
   fi
-  local sigfile; sigfile=$(mktemp) || return 1
+  # Self-hosted catalogs that pin a key explicitly (USB_CATALOG_PUBKEY) keep
+  # the legacy single-key check: they have no bundle to publish, and the pin is
+  # already the operator's explicit trust decision. The default catalog never
+  # takes this path - it has no such override set.
+  if [ -n "${USB_CATALOG_PUBKEY:-}" ] && [ -z "${USB_TRUST_BUNDLE:-}" ]; then
+    local legacysig
+    legacysig=$(mktemp) || return 1
+    printf '%s\n' "$sig" > "$legacysig"
+    if usb_engine_py verify "$(secscan_to_native_path "$out")" \
+         "$(secscan_to_native_path "$legacysig")" "$USB_CATALOG_PUBKEY" 2>/dev/null; then
+      rm -f "$legacysig"; USB_LAST_SIG="verified"; return 0
+    fi
+    rm -f "$legacysig"
+    err "installer signature is INVALID - refusing to use it"
+    err "(pinned self-host key ${USB_CATALOG_PUBKEY:0:16}...)"
+    return 1
+  fi
+  if [ -z "$keyid" ]; then
+    err "installer is signed but carries no X-USB-Key-Id - refusing"
+    return 1
+  fi
+  bundle=$(usb_trust_ensure_bundle) || return 1
+  dir=$(usb_trust_dir)
+  local sigfile revargs=()
+  sigfile=$(mktemp) || return 1
   printf '%s\n' "$sig" > "$sigfile"
-  if usb_engine_py verify "$(secscan_to_native_path "$out")" \
-       "$(secscan_to_native_path "$sigfile")" "$pub"; then
+  local verify_args=(trust-verify --bundle "$(secscan_to_native_path "$bundle")" \
+    --file "$(secscan_to_native_path "$out")" \
+    --signature-file "$(secscan_to_native_path "$sigfile")" \
+    --key-id "$keyid" --channel "${USB_CATALOG_CHANNEL:-stable}")
+  if [ -n "$catver" ]; then verify_args+=(--catalog-version "$catver"); fi
+  if [ -f "$dir/revocation.json" ] && [ -f "$dir/revocation.json.sig" ]; then
+    revargs=(--revocation-cache "$(secscan_to_native_path "$dir/revocation.json")" \
+      --revocation-sig "$(secscan_to_native_path "$dir/revocation.json.sig")" \
+      --authority "$(usb_trust_authority)")
+  fi
+  if python3 "$(secscan_to_native_path "$USB_INTEGRITY_ENGINE")" "${verify_args[@]}" ${revargs[@]+"${revargs[@]}"}; then
     rm -f "$sigfile"
     USB_LAST_SIG="verified"
     return 0
   fi
   rm -f "$sigfile"
-  err "installer signature is INVALID - refusing to use it"
-  err "(downloaded from $url; expected a signature by key ${pub:0:16}...)"
+  err "installer did not pass the trust chain - refusing to run it"
+  err "(key id ${keyid}; catalog version ${catver:-unknown})"
   return 1
 }
 

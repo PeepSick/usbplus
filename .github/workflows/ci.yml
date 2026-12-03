@@ -96,6 +96,15 @@ jobs:
       - name: Installer trust bundle (key ids, authority pin, fail-closed)
         run: node scripts/check-trust.mjs
 
+      - name: Trust bundle artifacts are current and signed
+        run: node scripts/build-trust-bundle.mjs --check
+
+      - name: Authority key backup/restore works
+        run: bash scripts/check-authority-restore.sh
+
+      - name: usb install uses the trust chain (end to end)
+        run: bash scripts/check-install-trust.sh
+
       - name: Published engines are current and signed
         # public/engines/* must be byte copies of packages/cli/bin/*.py with a
         # valid signature; after touching an engine, re-run
