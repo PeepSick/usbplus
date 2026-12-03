@@ -3,7 +3,7 @@
   "version": "1.2.0",
   "files": {
     "usb-secscan.py": "ea35eff834f1dbaa74c3f294c254d128e236cae7d90df2744c9087c905f2d56a",
-    "usb-integrity.py": "7db574e56e67e499ea8ac70105a9286e1504ca6bf211db8a061e1040f07f12cf",
+    "usb-integrity.py": "92e519c5dec4f23f76c5b6b6d8a1a387a92fe1e8af3ff4b41479d74d62336097",
     "usb-mcprobe.py": "51c12abe3fb502182036b9a6ac77afbecd568f1f28f1a801ab7445ff2ee7b873",
     "usb-mcp.py": "96889c8f4ee25ddb3f77df4e2337b7babc7b41d8df90843c8a5be46cc03a7979"
   }
