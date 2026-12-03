@@ -1,16 +1,20 @@
 name: macOS runner probe
 
-# Answers one question, cheaply: is `macos-14` a better pinned image than
-# `macos-latest` for the CLI matrix? Recent runs show macos-latest jobs being
-# cancelled in the runner queue after 15 minutes with no runner assigned, which
-# stalls merges because `cli (macos-latest)` is a required check.
+# Answers one question, cheaply: which macOS image should the CLI matrix pin?
+# `cli (macos-latest)` has twice been cancelled in the runner queue after 15
+# minutes with no runner assigned, which stalls merges because it is a required
+# check.
 #
-# This workflow is deliberately NOT part of ci.yml and NOT a required check:
-# it runs the same CLI suite on macos-14 on demand (and weekly), so the two
-# images can be compared on duration and reliability before anything about the
-# required check changes. Promoting macos-14 later means renaming that matrix
-# entry - a change to branch protection semantics, which needs explicit
-# approval, not a side effect of this probe.
+# `macos-14` is NOT tried here: dispatching it produced
+# "The configuration 'macos-14-arm64-us-default' is not supported", so that
+# label cannot be used on this repository today. This probe measures the labels
+# that can actually be allocated - macos-15 and macos-13 - against the same CLI
+# suite, on demand and weekly.
+#
+# Deliberately NOT part of ci.yml and NOT a required check: these jobs observe,
+# they do not gate. Promoting a label later means renaming the matrix entry in
+# ci.yml and updating required_status_checks in the same change - a protection
+# change that needs explicit approval, not a side effect of a probe.
 
 on:
   workflow_dispatch: {}
@@ -22,10 +26,14 @@ permissions:
   contents: read
 
 jobs:
-  cli-macos14:
-    name: cli (macos-14 probe)
-    runs-on: macos-14
+  cli:
+    name: cli (${{ matrix.os }} probe)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-13]
     defaults:
       run:
         shell: bash
@@ -49,7 +57,6 @@ jobs:
         run: |
           sw_vers
           uname -m
-          python3 --version
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
