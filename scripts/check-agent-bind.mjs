@@ -230,6 +230,9 @@ async function main() {
     fs.mkdirSync(outside, { recursive: true });
     fs.writeFileSync(path.join(outside, "config.json"), '{"mcpServers":{}}');
     try {
+      // A nested config needs its parent to exist before the file symlink can be
+      // created — otherwise this case silently SKIPs for the wrong reason.
+      fs.mkdirSync(path.dirname(configFile(six)), { recursive: true });
       fs.symlinkSync(path.join(outside, "config.json"), configFile(six), "file");
       const symlinked = bind(six);
       check(`${tag(agent)} 6/12 symlinked config is refused`,
