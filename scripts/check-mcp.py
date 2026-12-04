@@ -2,7 +2,7 @@
 """MCP server conformance: tool list, usb_scan, usb_mcprobe consent contract.
 
 Tests:
-  1. MCP initialize + tools/list returns 2 tools
+  1. MCP initialize + tools/list returns the existing and repo-scan tools
   2. usb_scan on a fixture returns structured results
   3. usb_mcprobe consent=false returns error, nothing launched
   4. usb_mcprobe consent=true reaches probe execution
@@ -195,10 +195,16 @@ def test_initialize_and_list_tools():
 
     if tools_response:
         tools = tools_response.get("result", {}).get("tools", [])
-        check("exactly 2 tools", len(tools) == 2, f"got {len(tools)}")
+        check("exactly 6 tools", len(tools) == 6, f"got {len(tools)}")
         names = sorted(t["name"] for t in tools)
-        check("tools are usb_scan and usb_mcprobe",
-              names == ["usb_mcprobe", "usb_scan"], f"got {names}")
+        # usb_scan and usb_mcprobe are the original surface; the four
+        # usb_repo_scan* tools were added on top of them.
+        check("the original tools are still advertised",
+              {"usb_mcprobe", "usb_scan"} <= set(names), f"got {names}")
+        check("the repository scanner tools are advertised",
+              {"usb_repo_scan", "usb_repo_scan_findings",
+               "usb_repo_scan_profiles", "usb_repo_scan_report"} <= set(names),
+              f"got {names}")
 
         # Validate schemas
         for tool in tools:
