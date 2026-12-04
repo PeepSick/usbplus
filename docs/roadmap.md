@@ -36,7 +36,7 @@ Delivery order:
 | 2 | TypeScript SDK | #38 |
 | 3 | MCP Server | #40 |
 | 4 | Plugin | #41, #42 |
-| 5 | agent integrations | in progress — Claude Code + Cursor binding (design: #44, first adapter: #45) |
+| 5 | agent integrations | in progress — Claude Code + Cursor + VS Code binding (design: #44, adapters: #45, #46) |
 | 6 | marketplace distribution | not started |
 
 **Plugin lifecycle is complete.** `usb plugin install|verify|remove|list` shipped

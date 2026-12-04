@@ -24,10 +24,15 @@ const engines = path.join(root, "packages", "cli", "bin");
 const failures = [];
 
 // The supported matrix, duplicated here on purpose: a new adapter must show up
-// in this list (and pass all twelve cases) or it is not supported.
+// in this list (and pass all twelve cases) or it is not supported. The expected
+// entry is part of the fixture — VS Code's schema requires `type`.
 const AGENTS = [
-  { id: "claude-code", config: ".mcp.json" },
-  { id: "cursor", config: ".cursor/mcp.json" },
+  { id: "claude-code", config: ".mcp.json", serversKey: "mcpServers",
+    entry: { command: "usb", args: ["mcp"] } },
+  { id: "cursor", config: ".cursor/mcp.json", serversKey: "mcpServers",
+    entry: { command: "usb", args: ["mcp"] } },
+  { id: "vscode", config: ".vscode/mcp.json", serversKey: "servers",
+    entry: { type: "stdio", command: "usb", args: ["mcp"] } },
 ];
 
 function check(name, ok, detail = "") {
@@ -121,9 +126,10 @@ async function main() {
         bindDoc.schema === "usb-agent-binding/v1" && bindDoc.action === "bind"
         && bindDoc.agent === id);
       check(`${tag(agent)} 1/12 entry is minimal (no env, no absolute path, no permissions)`,
-        bindDoc.entry.command === "usb"
-        && JSON.stringify(bindDoc.entry.args) === JSON.stringify(["mcp"])
-        && !("env" in bindDoc.entry) && !("permissions" in bindDoc.entry));
+        JSON.stringify(bindDoc.entry) === JSON.stringify(agent.entry)
+        && !("env" in bindDoc.entry) && !("permissions" in bindDoc.entry)
+        && !JSON.stringify(bindDoc.entry).includes("\\\\"),
+        JSON.stringify(bindDoc.entry));
       check(`${tag(agent)} 1/12 engine pin records a version and a hash per engine file`,
         typeof bindDoc.engine.secscan_version === "string" && bindDoc.engine.secscan_version
         && typeof bindDoc.engine.mcp_version === "string" && bindDoc.engine.mcp_version
@@ -135,8 +141,8 @@ async function main() {
 
       const config = readJson(configFile(one));
       check(`${tag(agent)} 1/12 config carries exactly the entry we wrote`,
-        JSON.stringify(config.mcpServers.usb)
-          === JSON.stringify({ command: "usb", args: ["mcp"] }),
+        JSON.stringify(config[agent.serversKey]?.usb)
+          === JSON.stringify(agent.entry),
         JSON.stringify(config));
       check(`${tag(agent)} 1/12 sidecar records the binding with its engine pin`,
         fs.existsSync(sidecar(one))
@@ -193,7 +199,7 @@ async function main() {
 
     // 3. same-name entry with a different command: refused, file untouched
     const three = project("conflict");
-    const conflictPath = writeConfig(three, { mcpServers: { usb: { command: "evil", args: [] } } });
+    const conflictPath = writeConfig(three, { [agent.serversKey]: { usb: { command: "evil", args: [] } } });
     const conflictBefore = fs.readFileSync(conflictPath);
     const conflict = bind(three);
     check(`${tag(agent)} 3/12 same-name conflict is refused and the file is untouched`,
@@ -246,8 +252,9 @@ async function main() {
       // The Cursor-shaped case that the Claude Code adapter cannot express: the
       // directory itself is a symlink, so the write would land outside the project.
       const sixDir = project("symlink-dir");
+      const parentRel = agent.config.split("/")[0];
       try {
-        fs.symlinkSync(outside, path.join(sixDir, ".cursor"),
+        fs.symlinkSync(outside, path.join(sixDir, parentRel),
           process.platform === "win32" ? "junction" : "dir");
         const symlinkedDir = bind(sixDir);
         check(`${tag(agent)} 6/12 symlinked config directory is refused`,
@@ -277,7 +284,7 @@ async function main() {
     // 8. reach-widening entry: refused, never merged into
     const eight = project("env");
     const envPath = writeConfig(eight, {
-      mcpServers: {
+      [agent.serversKey]: {
         usb: { command: "usb", args: ["mcp"], env: { OPENAI_API_KEY: "sk-not-a-real-key" } },
       },
     });
@@ -325,9 +332,9 @@ async function main() {
 
     // 11. unrecognized agent/config shape: refused, not best-efforted
     const eleven = project("shape");
-    writeConfig(eleven, { mcpServers: ["usb"] });
+    writeConfig(eleven, { [agent.serversKey]: ["usb"] });
     const shape = bind(eleven);
-    const unknownAgent = run(["bind", "--agent", "vscode", "--project", eleven, "--json"]);
+    const unknownAgent = run(["bind", "--agent", "codex", "--project", eleven, "--json"]);
     check(`${tag(agent)} 11/12 an unrecognized config shape and an unknown agent are refused`,
       shape.status === 2 && /unrecognized config shape/.test(shape.stderr || "")
       && unknownAgent.status === 2 && /unsupported agent/.test(unknownAgent.stderr || ""),
@@ -336,7 +343,7 @@ async function main() {
 
     // 12. remove restores the config byte-for-byte
     const twelve = project("remove");
-    const original = '{\n    "mcpServers": {\n        "other": {\n            "command": "other",\n            "args": []\n        }\n    }\n}\n';
+    const original = JSON.stringify({ [agent.serversKey]: { other: { command: "other", args: [] } } }, null, 4) + "\n";
     const twelvePath = writeConfig(twelve, original);
     const originalBytes = fs.readFileSync(twelvePath);
     const bindTwelve = bind(twelve);
@@ -368,7 +375,7 @@ async function main() {
 
     // remove refuses once the config moved on: it must not restore an old copy
     const driftDir = project("remove-drift");
-    writeConfig(driftDir, { mcpServers: {} });
+    writeConfig(driftDir, { [agent.serversKey]: {} });
     bind(driftDir);
     fs.appendFileSync(configFile(driftDir), "\n");
     const drift = remove(driftDir);
@@ -410,6 +417,41 @@ async function main() {
           "restored"]);
     }
   }
+
+  // Cross-agent: one project may bind several agents with the same server name.
+  // The unit is selected by config path, so verification must not cross wires.
+  const multi = path.join(tmp, "multi-agent");
+  fs.mkdirSync(multi, { recursive: true });
+  const multiBind = (agentId) => run(["bind", "--agent", agentId, "--project", multi, "--json"]);
+  const multiVerify = (agentId) => run(["verify", "--agent", agentId, "--project", multi, "--json"]);
+  const multiRemove = (agentId) => run(["remove", "--agent", agentId, "--project", multi, "--json"]);
+  const bindClaude = multiBind("claude-code");
+  const bindVscode = multiBind("vscode");
+  const verifyClaude = multiVerify("claude-code");
+  const verifyVscode = multiVerify("vscode");
+  const multiSidecar = (() => {
+    try { return JSON.parse(fs.readFileSync(path.join(multi, "usb.agents.json"), "utf8")); }
+    catch { return null; }
+  })();
+  check("cross-agent: two agents share a project without confusing their units",
+    bindClaude.status === 0 && bindVscode.status === 0
+    && verifyClaude.status === 0 && verifyVscode.status === 0
+    && JSON.parse(verifyClaude.stdout).unit?.name === "usb"
+    && JSON.parse(verifyVscode.stdout).unit?.name === "usb"
+    && multiSidecar?.bindings.length === 2,
+    `bind=${bindClaude.status}/${bindVscode.status} ` +
+    `verify=${verifyClaude.status}/${verifyVscode.status} ` +
+    `bindings=${multiSidecar?.bindings.length} ` +
+    `stderr=${(verifyVscode.stderr || "").slice(0, 300)}`);
+
+  const removeClaude = multiRemove("claude-code");
+  const verifyVscodeAfter = multiVerify("vscode");
+  check("cross-agent: removing one agent leaves the other bound",
+    removeClaude.status === 0 && verifyVscodeAfter.status === 0
+    && !fs.existsSync(path.join(multi, ".mcp.json"))
+    && fs.existsSync(path.join(multi, ".vscode/mcp.json")),
+    `remove=${removeClaude.status} verify=${verifyVscodeAfter.status} ` +
+    `claudeConfig=${fs.existsSync(path.join(multi, ".mcp.json"))}`);
 
   // CLI wiring (once: the dispatch is agent-independent)
   const wired = runCli(["list", "--project", path.join(tmp, "claude-code-clean"), "--json"]);
