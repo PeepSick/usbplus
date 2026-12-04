@@ -31,8 +31,42 @@ remediation right.
 A plugin is distributed as `plugin.json` plus metadata. Authorization is the
 manifest itself: the installing surface (CLI, MCP, marketplace adapter) validates
 it, shows `describeAuthorization()`, and only then enables the declared
-capability. Installation wiring (`usb plugin install|verify|remove`) is the next
-small step; it will call this validator rather than re-implement it.
+capability.
+
+### Lifecycle: install, verify, remove
+
+`usb plugin install|verify|remove|list` (#42) is that installation wiring, and it
+calls this validator instead of re-implementing it:
+
+| Command | Effect |
+|---|---|
+| `install --manifest plugin.json` | validate first, then install atomically |
+| `verify <name>` | re-validate and compare the sha256 recorded at install |
+| `remove <name>` | delete only that plugin's directory |
+| `list` | names installed under the plugins root |
+
+The plugins root is `~/.ai-skills/plugins` unless `--root` says otherwise.
+`scripts/check-plugin-lifecycle.mjs` pins the properties that matter:
+
+- an invalid manifest writes nothing — validation runs before any file exists;
+- an installed plugin is never overwritten silently;
+- a tampered `plugin.json` fails `verify` (the sha256 is recorded at install);
+- the target must stay inside the plugins root, and a symlinked name or directory
+  is refused;
+- a partial install is never reported as installed (temp directory, then one
+  atomic rename).
+
+Containment is decided on the resolved *lexical* path, not the real path: on macOS
+the temp root lives under `/var/folders`, which is itself a symlink to
+`/private/var`, so comparing real paths would reject a legitimate directory.
+Refusing symlinks stays a separate check on the plugin directory itself.
+
+### Installed is not runnable
+
+An installed plugin is a validated manifest on disk — nothing more. The lifecycle
+never runs a plugin, never copies a scanner engine and never starts a
+remediation. Enabling execution or authorization for a plugin is a separate
+change behind its own approval gate, deliberately not part of this artifact.
 
 ## Example
 

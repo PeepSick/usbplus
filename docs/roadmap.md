@@ -1,8 +1,9 @@
 # USB Plus roadmap: from trust chain to Repository Security Platform
 
-Status: scope record, not a commitment of dates. The security work (D1–D4 trust
-chain, install-path wiring) ships first; Repository Scanner development starts
-only after that chain is merged and green.
+Status: scope record, not a commitment of dates. The D1–D4 trust chain and its
+install-path wiring are merged and green, so Repository Scanner development is
+under way: rows 1–4 of the table below are on `main`. Agent integrations and
+marketplace distribution are next.
 
 ## What USB Plus is
 
@@ -26,6 +27,27 @@ Delivery order:
 | 4 | **USB Plus Plugin** | installable, manageable capability (install/update/remove like a skill) | CLI + manifest |
 | 5 | **AI coding agent integrations** | Codex, Claude Code, OpenCode, Gemini CLI and others through the shared adapter contract | MCP + SDK |
 | 6 | **Marketplace distribution** | OpenAI/ChatGPT and other platform app/plugin/integration catalogs | plugin + adapters |
+
+## Delivery status
+
+| Row | Surface | Landed |
+|---|---|---|
+| 1 | scanner core, CLI | #36, #37 |
+| 2 | TypeScript SDK | #38 |
+| 3 | MCP Server | #40 |
+| 4 | Plugin | #41, #42 |
+| 5–6 | agent integrations, marketplace | not started |
+
+**Plugin lifecycle is complete.** `usb plugin install|verify|remove|list` shipped
+in **#42**, on top of the artifact validator from **#41**, with an adversarial
+conformance suite (`scripts/check-plugin-lifecycle.mjs`) covering invalid
+manifests, duplicate installs, tampering, symlink and traversal escapes, scoped
+removal and partial-install recovery.
+
+Installed is not runnable: #42 installs a validated manifest and stops there. It
+never runs a plugin, copies an engine or starts a remediation. Enabling execution
+and authorization for plugins is a separate change with its own approval gate,
+and belongs to row 5 rather than to the artifact.
 
 ## Adapter boundary: GUARDIAN
 
