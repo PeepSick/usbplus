@@ -2266,6 +2266,35 @@ cmd_scan() {
   node "$entry" "$@"
 }
 
+# --- plugins ------------------------------------------------------------------
+# Lifecycle only: install validates first, verify re-validates the installed
+# artifact, remove deletes that plugin's directory. Nothing here runs a plugin,
+# copies a scanner or starts a remediation.
+usb_plugin_entry() {
+  if [ -n "${USB_PLUGIN_BIN:-}" ]; then
+    [ -f "$USB_PLUGIN_BIN" ] || { err "USB_PLUGIN_BIN points at a missing file"; return 1; }
+    printf '%s' "$USB_PLUGIN_BIN"
+    return 0
+  fi
+  local candidate="$USB_SELF_DIR/../../plugin/bin/usb-plugin.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  return 1
+}
+
+cmd_plugin() {
+  if ! command -v node >/dev/null 2>&1; then
+    err "usb plugin needs node on PATH (the plugin lifecycle is part of the shared TypeScript SDK)"
+    exit 2
+  fi
+  local entry
+  if ! entry=$(usb_plugin_entry); then
+    err "the USB Plus plugin package is not installed next to this CLI"
+    err "  (expected packages/plugin/bin/usb-plugin.mjs; set USB_PLUGIN_BIN to override)"
+    exit 2
+  fi
+  node "$entry" "$@"
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2341,6 +2370,9 @@ case "${1:-}" in
   repo-scan)
     shift
     cmd_scan "$@" ;;
+  plugin)
+    shift
+    cmd_plugin "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)

@@ -117,6 +117,9 @@ jobs:
       - name: USB Plus plugin contract (read-only, no remediation)
         run: node scripts/check-plugin.mjs
 
+      - name: USB Plus plugin lifecycle (install/verify/remove)
+        run: node scripts/check-plugin-lifecycle.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 
