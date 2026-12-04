@@ -50,6 +50,9 @@
 #   usb engines [status|update]    Show/refresh the signed python engines a curl install
 #                                  fetches on first use (npm installs bundle them)
 #   usb mcp                        Start the MCP stdio server (for AI agents)
+#   usb agent bind|verify|remove|list
+#                                  Bind the Repository Scanner to a coding agent
+#                                  (project-scope .mcp.json; read-only, no execution)
 #   usb version                    Show USB pack version
 #   usb --help                     Show this help
 #
@@ -2295,6 +2298,35 @@ cmd_plugin() {
   node "$entry" "$@"
 }
 
+# --- agent binding -----------------------------------------------------------
+# Registers the scanner with a coding agent. Gate A only: it writes one minimal
+# MCP entry and records the engine pin. Nothing here runs a scan, launches the
+# agent or grants execution/remediation - see docs/coding-agent-binding.md.
+usb_agent_entry() {
+  if [ -n "${USB_AGENT_BIN:-}" ]; then
+    [ -f "$USB_AGENT_BIN" ] || { err "USB_AGENT_BIN points at a missing file"; return 1; }
+    printf '%s' "$USB_AGENT_BIN"
+    return 0
+  fi
+  local candidate="$USB_SELF_DIR/usb-agent-bind.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  return 1
+}
+
+cmd_agent() {
+  if ! command -v node >/dev/null 2>&1; then
+    err "usb agent needs node on PATH (the binding writer is part of the shared TypeScript SDK)"
+    exit 2
+  fi
+  local entry
+  if ! entry=$(usb_agent_entry); then
+    err "the agent binding writer is not installed next to this CLI"
+    err "  (expected packages/cli/bin/usb-agent-bind.mjs; set USB_AGENT_BIN to override)"
+    exit 2
+  fi
+  node "$entry" "$@"
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2373,6 +2405,9 @@ case "${1:-}" in
   plugin)
     shift
     cmd_plugin "$@" ;;
+  agent)
+    shift
+    cmd_agent "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)

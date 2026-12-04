@@ -36,7 +36,8 @@ Delivery order:
 | 2 | TypeScript SDK | #38 |
 | 3 | MCP Server | #40 |
 | 4 | Plugin | #41, #42 |
-| 5–6 | agent integrations, marketplace | not started |
+| 5 | agent integrations | in progress — Claude Code binding (design: #44) |
+| 6 | marketplace distribution | not started |
 
 **Plugin lifecycle is complete.** `usb plugin install|verify|remove|list` shipped
 in **#42**, on top of the artifact validator from **#41**, with an adversarial
