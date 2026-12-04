@@ -104,7 +104,7 @@ implementation PR must re-confirm the format against that agent's current docs
 |---|---|---|---|
 | Claude Code | `.mcp.json` (project), `~/.claude.json` (user) | `mcpServers.<name>`: `command`, `args`, `env` | already parsed by the scanner (`MCP_CONFIG_RELPATHS`); **bound in v1** |
 | Cursor | `.cursor/mcp.json`, `~/.cursor/mcp.json` | `mcpServers.<name>` (+ `mcpAllowlist` permissions) | already parsed; **bound in v1** |
-| VS Code | `.vscode/mcp.json` | `servers.<name>` (+ `inputs`) | already parsed — **note the key is `servers`, not `mcpServers`** |
+| VS Code | `.vscode/mcp.json` | `servers.<name>` (+ required `type`, + `inputs`) | already parsed; **bound in v1** — key is `servers`, not `mcpServers` |
 | Codex | `~/.codex/config.toml` | `[mcp_servers.<name>]` in TOML | **not parsed today** — parser gap |
 | Gemini CLI | its settings file | `mcpServers.<name>` (to confirm) | not parsed today |
 | OpenCode | `opencode.json` | `mcp.<name>`, local command form | partly parsed (agent format); `mcp` block not parsed |
@@ -186,8 +186,9 @@ unrecognized config shape* — v1 does not execute the agent to probe a version
 2. **Cursor** — `.cursor/mcp.json`, same shape, new surface. **Shipped in v1**,
    and it is what added the directory-symlink rule and the empty-directory
    cleanup to `remove`.
-3. **VS Code** — `servers`, not `mcpServers`; the one real shape difference, so it
-   gets its own adapter and fixture rather than a branch inside another.
+3. **VS Code** — `servers`, not `mcpServers`, plus a required `type: "stdio"`;
+   the one real shape difference, so it is its own adapter and fixture rather
+   than a branch inside another. **Shipped in v1.**
 4. **Codex** — TOML, so it needs a parser and a writer; second wave precisely
    because the safety net (scanner reading the result) does not exist yet.
 5. **Gemini CLI, OpenCode, others** — after their fixtures exist.
@@ -228,17 +229,23 @@ tests. **Gate B is not in that PR.**
 `usb agent bind|verify|remove|list` (`packages/cli/bin/usb-agent-bind.mjs`),
 conformance in `scripts/check-agent-bind.mjs`:
 
-- **Two adapters: Claude Code (`.mcp.json`) and Cursor (`.cursor/mcp.json`)**, both
-  project scope. They share the `mcpServers` shape and differ only in path, which
-  is what the adapter table is for. VS Code is a different shape (`servers`) and
-  gets its own adapter and fixture; Codex is absent on purpose.
-- **The entry is `{"command": "usb", "args": ["mcp"]}`** — no `env`, no absolute
-  path, no permission keys. The CLI then applies its own dependency guards, so a
-  binding cannot smuggle reach in through the entry.
-- **A nested config means a directory on the write path**, so Cursor brought its
-  own rule: a symlinked `.cursor` is refused (the write would land outside the
+- **Three adapters: Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), VS Code
+  (`.vscode/mcp.json`)**, all project scope. Claude Code and Cursor share the
+  `mcpServers` shape and differ only in path; VS Code writes `servers` and needs
+  `type: "stdio"`, which is exactly why the entry is per-agent rather than one
+  constant. Codex is absent on purpose (TOML).
+- **The entry stays minimal** — `{"command": "usb", "args": ["mcp"]}`, plus
+  `type: "stdio"` where the agent's schema demands it: no `env`, no absolute path,
+  no permission keys. The CLI then applies its own dependency guards, so a binding
+  cannot smuggle reach in through the entry.
+- **A nested config means a directory on the write path** (Cursor and VS Code), so
+  a symlinked `.cursor` / `.vscode` is refused (the write would land outside the
   project), the directory is created when missing, and `remove` deletes it again
   **only if it is empty** — anything inside it belongs to the user or another tool.
+- **Unit selection is by config path, not by key name.** The engine normalizes
+  every MCP locator to `#mcpServers/<name>` even when the file says `servers`, and
+  a project may bind several agents with the same server name — so `verify` picks
+  the unit by the config file it came from.
 - **A sidecar records what happened**: `usb.agents.json` (project-scope), with the
   entry fingerprint, the config fingerprint and the engine pin (version plus a
   SHA-256 per engine file). Verification is a comparison against that record.

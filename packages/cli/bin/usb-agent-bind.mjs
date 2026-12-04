@@ -32,18 +32,25 @@ const SIDECAR = "usb.agents.json";
 const SIDECAR_SCHEMA = "usb-agent-bindings/v1";
 const DEFAULT_SERVER = "usb";
 
-// The entry this command writes, and the only entry it will ever write. No env
-// block (a scan entry needs no credentials), no absolute paths (portable), no
-// permission keys (those are operator grants, not ours to write).
-const ENTRY = { command: "usb", args: ["mcp"] };
+// The entry this command writes, per agent. Still no `env`, no absolute path and
+// no permission keys anywhere: VS Code is the only surface that needs a shape
+// field (`type: "stdio"`) because its schema requires it. Nothing here grants
+// reach — the CLI applies its own dependency guards at run time.
+const ENTRIES = {
+  "claude-code": { command: "usb", args: ["mcp"] },
+  cursor: { command: "usb", args: ["mcp"] },
+  vscode: { type: "stdio", command: "usb", args: ["mcp"] },
+};
 
-// v1 surface matrix: project-scope configs only. Both known agents share the
-// `mcpServers` shape; only the path differs, which is the point of having an
-// adapter table instead of a special case. VS Code differs for real (`servers`)
-// and gets its own adapter and fixture; Codex is TOML and stays out with TOML.
+// v1 surface matrix: project-scope configs only. Claude Code and Cursor share the
+// `mcpServers` shape; VS Code really differs (`servers`, plus a required `type`),
+// which is why it is its own adapter rather than a branch inside another. Codex
+// is TOML and stays out until TOML has its own test surface.
 const AGENTS = {
-  "claude-code": { config: ".mcp.json", serversKey: "mcpServers" },
-  cursor: { config: ".cursor/mcp.json", serversKey: "mcpServers" },
+  "claude-code": { config: ".mcp.json", serversKey: "mcpServers",
+    entry: ENTRIES["claude-code"] },
+  cursor: { config: ".cursor/mcp.json", serversKey: "mcpServers", entry: ENTRIES.cursor },
+  vscode: { config: ".vscode/mcp.json", serversKey: "servers", entry: ENTRIES.vscode },
 };
 
 // The engines a binding depends on. Their bytes are pinned at bind time, which
@@ -217,7 +224,7 @@ function jsoncToJson(text) {
     .replace(/,(\s*[}\]])/g, "$1");
 }
 
-function readConfig(configPath, serversKey) {
+function readConfig(configPath, serversKey, snippet = null) {
   let stat = null;
   try {
     stat = fs.lstatSync(configPath);
@@ -242,8 +249,8 @@ function readConfig(configPath, serversKey) {
     if (jsonc) {
       throw new Refusal(
         `${configPath} is JSONC (comments). Refusing to rewrite it — ` +
-        "paste this entry into the mcpServers block yourself:\n" +
-        JSON.stringify({ [DEFAULT_SERVER]: ENTRY }, null, 2));
+        "paste this entry into the server block yourself:\n" +
+        JSON.stringify(snippet ?? { usb: ENTRIES["claude-code"] }, null, 2));
     }
     throw new Refusal(`${configPath} is not valid JSON; refusing to rewrite it`);
   }
@@ -320,7 +327,7 @@ function plan(options) {
   checkName(options.agent, "agent id");
 
   const { configPath, missingDirs } = safeConfigPath(root, spec);
-  const config = readConfig(configPath, spec.serversKey);
+  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
   const sidecar = readSidecar(root);
   const engine = pinEngine();
   const existing = findBinding(sidecar, options.agent, options.server);
@@ -334,7 +341,7 @@ function plan(options) {
     config: spec.config,
     config_path: configPath,
     server: options.server,
-    entry: ENTRY,
+    entry: spec.entry,
     engine,
     // What binding may grant: nothing beyond read-only scanning. Printed so the
     // contract itself states the boundary, not only the docs.
@@ -342,7 +349,7 @@ function plan(options) {
   };
 
   if (existing) {
-    if (!sameEntry(current, existing.entry ?? ENTRY)) {
+    if (!sameEntry(current, existing.entry ?? spec.entry)) {
       throw new Refusal(
         `'${options.server}' is bound but the config entry changed since bind; ` +
         `run 'usb agent remove' first, then bind again`);
@@ -352,7 +359,7 @@ function plan(options) {
   if (current) {
     const diff = {
       existing: current,
-      wanted: ENTRY,
+      wanted: spec.entry,
     };
     throw new Refusal(
       `'${options.server}' already exists in ${configPath} with a different definition; ` +
@@ -383,14 +390,14 @@ function apply(options, thePlan) {
 
   // Re-read immediately before writing: a config that changed since `plan` is a
   // concurrent edit, and silently merging into it would overwrite someone's work.
-  const config = readConfig(configPath, spec.serversKey);
+  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
   const before = config.exists ? sha256(config.text) : null;
   if (before !== thePlan.config_before_sha256) {
     throw new Refusal(
       `${spec.config} changed between planning and writing; refusing to merge into it`);
   }
   const data = { ...config.data };
-  data[spec.serversKey] = { ...config.servers, [options.server]: ENTRY };
+  data[spec.serversKey] = { ...config.servers, [options.server]: spec.entry };
   const text = `${JSON.stringify(data, null, 2)}\n`;
 
   for (const dir of missingDirs) fs.mkdirSync(dir, { recursive: true });
@@ -402,8 +409,8 @@ function apply(options, thePlan) {
     agent: options.agent,
     config: spec.config,
     server: options.server,
-    entry: ENTRY,
-    entry_sha256: sha256(JSON.stringify(ENTRY)),
+    entry: spec.entry,
+    entry_sha256: sha256(JSON.stringify(spec.entry)),
     config_sha256: sha256(text),
     created_config: !config.exists,
     // Only used to undo our own footprint on `remove`; never to delete anything
@@ -433,7 +440,7 @@ function pythonCommand() {
  * output its own reader judges excessive-authority is a bug, and this is the
  * check that notices.
  */
-function scanUnit(root, configRel, server, serversKey) {
+function scanUnit(root, configRel, server) {
   const dir = engineDir();
   const secscan = path.join(dir, "usb-secscan.py");
   const tmp = path.join(root, `.usb-contracts-${process.pid}-${Date.now()}.json`);
@@ -453,11 +460,18 @@ function scanUnit(root, configRel, server, serversKey) {
     } catch {
       throw new Refusal("the scanner engine produced no contract artifact");
     }
-    const suffix = `#${serversKey}/${server}`;
-    return doc.units.find((unit) =>
-      unit.identity?.name === server &&
-      unit.identity?.kind === "mcp-server" &&
-      String(unit.identity?.source ?? "").endsWith(suffix)) ?? null;
+    // Select the unit by the config file it came from, not by the key the file
+    // used: the engine normalizes every locator to `#mcpServers/<name>` (VS Code
+    // writes `servers`), and a project may bind several agents at once with the
+    // same server name — the config path is what tells them apart.
+    const wanted = configRel.replace(/\\/g, "/");
+    return doc.units.find((unit) => {
+      const source = String(unit.identity?.source ?? "").replace(/\\/g, "/");
+      return unit.identity?.name === server
+        && unit.identity?.kind === "mcp-server"
+        && source.includes(`/${wanted}#`)
+        && source.endsWith(`/${server}`);
+    }) ?? null;
   } finally {
     fs.rmSync(tmp, { force: true });
   }
@@ -476,7 +490,7 @@ function verify(options) {
   }
   const spec = agentSpec(options.agent);
   const { configPath } = safeConfigPath(root, spec);
-  const config = readConfig(configPath, spec.serversKey);
+  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
   const checks = [];
   const add = (id, ok, detail) => { checks.push({ id, ok, detail }); return ok; };
   let ok = true;
@@ -514,7 +528,7 @@ function verify(options) {
   // 3. declared == observed, judged by the engine itself.
   let unit = null;
   if (ok) {
-    unit = scanUnit(root, spec.config, options.server, spec.serversKey);
+    unit = scanUnit(root, spec.config, options.server);
     record("readable-by-scanner", Boolean(unit),
       unit ? `classified as ${unit.identity.kind}` : "the engine does not see the binding");
   }
@@ -585,7 +599,7 @@ function remove(options) {
   }
   const { configPath } = safeConfigPath(root, spec);
   const backupPath = `${configPath}.usb-bak`;
-  const config = readConfig(configPath, spec.serversKey);
+  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
 
   // Only restore when nobody else has touched the file since we wrote it:
   // restoring an older copy over newer edits would delete the user's work.
