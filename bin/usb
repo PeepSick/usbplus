@@ -2329,6 +2329,11 @@ case "${1:-}" in
       err "  (the project's requirements.txt carries the exact pin)"
       exit 2
     fi
+    # The scanner package is optional: export its entry so the MCP tools can
+    # report a precise error instead of pretending a scan ran.
+    if scanner=$(usb_scanner_entry 2>/dev/null); then
+      export USB_SCANNER_BIN="$scanner"
+    fi
     python3 "$(secscan_to_native_path "$MCP_DIR")/usb-mcp.py" "$@" ;;
   trust)
     shift

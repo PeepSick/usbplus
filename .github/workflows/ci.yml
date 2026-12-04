@@ -114,6 +114,9 @@ jobs:
       - name: SDK exposes the same scanner engine
         run: node scripts/check-sdk-scanner.mjs
 
+      - name: MCP repo-scan tools (existing surfaces preserved)
+        run: python3 scripts/check-mcp-repo-scan.py
+
       - name: usb install uses the trust chain (end to end)
         run: bash scripts/check-install-trust.sh
 
