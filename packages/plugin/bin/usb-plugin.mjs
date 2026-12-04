@@ -77,9 +77,14 @@ function pluginDir(root, name, { mustExist = true } = {}) {
     if (stat.isSymbolicLink()) throw new LifecycleError("plugin directory may not be a symlink");
     if (!stat.isDirectory()) throw new LifecycleError("plugin path is not a directory");
   }
-  const rootReal = fs.realpathSync(root);
+  // Compare lexical paths, not realpaths: on macOS the temp root lives under
+  // /var/folders, which is itself a symlink to /private/var, so a realpath
+  // comparison would report a legitimate plugin directory as an escape. The
+  // escape guard is the name allowlist above plus the explicit symlink refusal
+  // for the plugin directory itself.
+  const rootGiven = path.resolve(root);
   const target = path.resolve(dir);
-  const rel = path.relative(rootReal, target);
+  const rel = path.relative(rootGiven, target);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new LifecycleError("plugin path escapes the plugins root");
   }
