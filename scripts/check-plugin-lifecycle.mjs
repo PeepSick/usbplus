@@ -93,6 +93,11 @@ async function main() {
   // 2. duplicate install -> no silent overwrite
   const first = write("one/plugin.json", manifest("one"));
   const firstRun = run(["install", "--root", plugins, "--manifest", first]);
+  if (firstRun.status !== 0) {
+    check("install of a valid manifest succeeds", false,
+      `exit=${firstRun.status} stderr=${(firstRun.stderr || "").slice(0, 500)}`);
+    throw new Error("cannot continue lifecycle tests without a first install");
+  }
   const checksumBefore = fs.readFileSync(path.join(plugins, "one", ".usb-plugin.sha256"), "utf8");
   const duplicate = run(["install", "--root", plugins, "--manifest", write("one-again/plugin.json", manifest("one"))]);
   const checksumAfter = fs.readFileSync(path.join(plugins, "one", ".usb-plugin.sha256"), "utf8");
