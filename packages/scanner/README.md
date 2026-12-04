@@ -26,7 +26,22 @@ const report = await scanRepository({ root: ".", profile: "quick" });
 console.log(report.summary, highestSeverity(report));
 ```
 
+## Surfaces
+
+The same engine is reachable everywhere — there is still only one implementation:
+
+| Surface | Entry point |
+|---|---|
+| CLI | `usb repo-scan` (alias `usb scan`), `packages/scanner/bin/usb-scan.mjs` |
+| TypeScript SDK | `@peepsick/usb-sdk/scanner` re-exports this package |
+| MCP | `usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report` (stdio server) |
+| Plugin | `usb plugin install` ships it as an installable capability |
+
+A plugin never bundles a second engine: `usb-repo-scan` declares the capability and
+points at `usb repo-scan`.
+
 ## Not here yet
 
-The CLI surface, SDK re-export, MCP tools, plugin packaging and marketplace
-distribution are separate pieces of work, in that order — see `docs/roadmap.md`.
+Marketplace distribution and the GUARDIAN adapter. GUARDIAN stays a separate layer:
+scanner findings are evidence, and any remediation happens only through GUARDIAN's
+approval, policy and recovery mechanisms. See `docs/roadmap.md`.

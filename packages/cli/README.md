@@ -67,6 +67,22 @@ usb secscan --write-baseline .     # snapshot findings; then gate CI:
 usb secscan --baseline .usb-secscan-baseline.json   # only NEW findings block
 ```
 
+### Repository Scanner
+
+```bash
+usb repo-scan                     # scan the current directory (alias: usb scan)
+usb repo-scan --root ./service    # scan another directory
+usb repo-scan --json              # machine-readable report (usb-scanner-report/v1)
+usb repo-scan --format terminal   # human-readable output
+```
+
+The read-only core engine (`@peepsick/usb-scanner`): high-signal secret detection
+(AWS, GitHub, Slack, PEM keys, credential-shaped assignments), never follows
+symlinks, skips dependency/build trees, binary and oversized files, and opens files
+`r` only — nothing under the root is written. Exit codes: `0` clean, `1` findings,
+`2` the scan could not run (reported as a failure, never a clean result). Profiles
+are reported, not promised: `--profile quick` is what the engine runs today.
+
 ### Runtime Observation (MCP Probe)
 
 ```bash
@@ -122,8 +138,50 @@ are local and require `python3` (stdlib only).
 usb mcp    # start the MCP stdio server (for AI agents)
 ```
 
-Exposes `usb_scan` and `usb_mcprobe` as MCP tools. Requires `python3` and
-the `mcp` Python package.
+Exposes `usb_scan`, `usb_mcprobe`, and the Repository Scanner tools —
+`usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`,
+`usb_repo_scan_report` — as MCP tools. Requires `python3` and the `mcp` Python
+package (`mcp>=1.26.0,<2.0.0`; the 2.x line removed the server API this builds on).
+
+### Plugins
+
+```bash
+usb plugin install --manifest plugin.json   # validate first, then install atomically
+usb plugin verify usb-repo-scan             # re-validate + compare the recorded sha256
+usb plugin list
+usb plugin remove usb-repo-scan             # removes only that plugin's directory
+```
+
+A plugin is an installable capability, not an engine. Its manifest is enforced by
+the validator: `filesystem: read-only`, `network: false`, `execute: false`,
+`remediation: false`, and no bundled engine/binary. An invalid manifest writes
+nothing, an installed plugin is never overwritten silently, a tampered
+`plugin.json` fails `verify`, symlinked targets are refused, and a partial install
+is never reported as installed. **Installed is not runnable**: the lifecycle never
+runs a plugin and never starts a remediation.
+
+### Agent binding
+
+```bash
+usb agent bind   --agent claude-code    # writes .mcp.json
+usb agent bind   --agent cursor         # writes .cursor/mcp.json
+usb agent bind   --agent vscode         # writes .vscode/mcp.json
+usb agent bind   --agent claude-code --dry-run --json   # plan only, writes nothing
+usb agent verify --agent claude-code    # 12 named checks; exit 0 clean, 1 drift, 2 cannot verify
+usb agent remove --agent claude-code    # restores the config byte-for-byte
+usb agent list
+```
+
+Project scope only. The entry it writes is minimal — `{"command": "usb",
+"args": ["mcp"]}`, plus `type: "stdio"` where the agent requires it: no `env`, no
+absolute paths, no permission keys. The engine is pinned by version and per-file
+SHA-256 in `usb.agents.json`, and `verify` re-reads the written config through the
+existing MCP adapter (declared == observed, no S101/S102, no P103). Refusals are
+fail-closed: unparsable config, JSONC, same-name conflicts, symlinked config or
+config directory, reach-widening entries, unknown agents, missing engine.
+
+Binding grants no execution and no remediation — it only makes the scanner
+reachable.
 
 ### Update, policy, signed installers
 

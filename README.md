@@ -8,6 +8,11 @@ with observable evidence using `secscan`, observes live MCP servers with `mcprob
 keeps installed skills tamper-evident with `verify` / `lock` / `diff` / `repair`,
 and delivers inspectable artifacts across agent runtimes.
 
+The same trust work now runs in both directions: a **Repository Scanner** with one
+read-only engine behind the CLI, the TypeScript SDK, MCP tools and an installable
+plugin — and **agent binding**, which registers that scanner with Claude Code,
+Cursor or VS Code in one command, without granting either of them a way to act.
+
 <p align="center">
   <img src="public/usblg.png" alt="USB — Universal Systems Bridge" width="600">
 </p>
@@ -39,12 +44,12 @@ and delivers inspectable artifacts across agent runtimes.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · MIT</sub>
+  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · MIT</sub>
 </p>
 
 ---
 
-<sub><b>Contents</b> · <a href="#quickstart">Quickstart</a> · <a href="#why-a-systems-bridge">Why a systems bridge?</a> · <a href="#the-trust-layer">Trust Layer</a> · <a href="#how-it-works">How it works</a> · <a href="#supported-targets">Targets</a> · <a href="#installing-skills">Installing</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#who-ships-with-usb">Who ships</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+<sub><b>Contents</b> · <a href="#quickstart">Quickstart</a> · <a href="#why-a-systems-bridge">Why a systems bridge?</a> · <a href="#the-trust-layer">Trust Layer</a> · <a href="#repository-scanner">Repository Scanner</a> · <a href="#plugins">Plugins</a> · <a href="#agent-binding">Agent binding</a> · <a href="#how-it-works">How it works</a> · <a href="#supported-targets">Targets</a> · <a href="#installing-skills">Installing</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#who-ships-with-usb">Who ships</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
 
 ## Quickstart
 
@@ -470,6 +475,106 @@ It reuses the secscan engine to name added/removed observed capabilities,
 declared categories and tools, plus frontmatter and verdict changes. Exit
 codes: `0` identical, `1` differences, `2` error.
 
+## Repository Scanner
+
+The scanner is **one engine**. The CLI, the TypeScript SDK, the MCP server and the
+plugin all call the same package (`@peepsick/usb-scanner`) — a second scanning
+implementation is a design error, not a shortcut.
+
+```bash
+usb repo-scan                      # scan the current directory
+usb repo-scan --root . --json      # machine-readable report (usb-scanner-report/v1)
+usb scan --root .. --format terminal
+```
+
+What it does today:
+
+- **High-signal secret detection** — `secret/aws-access-key`,
+  `secret/github-token`, `secret/slack-token`, `secret/private-key` and
+  `secret/generic-assignment`. Evidence is redacted in the report, never raw.
+- **Read-only by construction** — files are opened `r` only; the scanner never
+  writes, creates or deletes anything under the root.
+- **Filesystem safety** — resolved paths must stay inside the resolved root,
+  symlinks are never followed, dependency/build trees are skipped, oversized and
+  binary files are skipped.
+- **Deterministic report** — stable ordering, severity summary and an `ok` flag for
+  CI. Exit codes: `0` clean, `1` findings, `2` the scan could not run. A scan that
+  cannot run is a failure, never a clean result.
+
+Same engine, every surface:
+
+| Surface | Call it |
+|---|---|
+| CLI | `usb repo-scan` (`usb scan` is an alias) |
+| TypeScript SDK | `scanRepository()` / `highestSeverity()` from `@peepsick/usb-sdk/scanner` |
+| MCP | `usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report` |
+| Plugin | `usb plugin install` — the scanner as an installable capability |
+
+Profiles are reported, not promised: `usb_repo_scan_profiles` lists what the
+installed engine can actually run (`quick` today).
+
+## Plugins
+
+A plugin is an **installable capability, not an engine**: it binds to capabilities
+the installed product already provides and declares exactly which permissions it
+may use. The contract is enforced, not documented-only:
+
+| Permission | Allowed value |
+|---|---|
+| `filesystem` | `read-only` |
+| `network` | `false` |
+| `execute` | `false` |
+| `remediation` | `false` |
+
+```bash
+usb plugin install --manifest plugin.json   # validate first, then install atomically
+usb plugin verify usb-repo-scan             # re-validate + compare the recorded sha256
+usb plugin list
+usb plugin remove usb-repo-scan             # removes only that plugin's directory
+```
+
+An invalid manifest writes nothing, an installed plugin is never overwritten
+silently, a tampered `plugin.json` fails `verify`, symlinked targets are refused,
+and a partial install is never reported as installed (temp dir, then one atomic
+rename).
+
+**Installed is not runnable.** The lifecycle never runs a plugin, never copies a
+scanner engine and never starts a remediation — enabling execution or authorization
+for plugins is a separate change behind its own approval gate.
+
+## Agent binding
+
+`usb agent` registers the scanner with a coding agent. It is deliberately small:
+**discover, register, verify** — all local, all read-only.
+
+```bash
+usb agent bind   --agent claude-code   # writes .mcp.json        (project scope)
+usb agent bind   --agent cursor        # writes .cursor/mcp.json
+usb agent bind   --agent vscode        # writes .vscode/mcp.json
+usb agent verify --agent claude-code   # 12 named checks
+usb agent remove --agent claude-code   # restores the config byte-for-byte
+usb agent list
+```
+
+What it writes is one minimal entry pointing at `usb mcp` — no `env`, no absolute
+paths, no permission keys (VS Code additionally needs its required `type: "stdio"`).
+`verify` does not trust itself: it runs the written config back through the
+existing MCP adapter and requires `matches-declaration`, declared == observed, no
+S101/S102 and no P103 excessive-authority. The engine is pinned by version and
+per-file SHA-256, so a changed engine fails verification instead of silently
+changing capabilities.
+
+Refusals are fail-closed: unparsable config, JSONC (a pasteable snippet instead of a
+rewrite), same-name conflicts, a symlinked config **or config directory**,
+reach-widening entries, traversal-shaped names, unknown agents, missing engine.
+`remove` restores the file byte-for-byte — including deleting a directory it
+created — and refuses if the config was edited after the bind.
+
+**Binding is not permission.** A bound agent gains the ability to *call* the
+scanner, never to execute repository code or authorize a fix; remediation stays
+behind GUARDIAN's approval, policy and recovery layer. Execution/authorization is a
+separate gate, not a flag.
+
 ## How it works
 
 Two lanes share one skill record: **verify** what a capability claims against
@@ -554,6 +659,7 @@ Already trust the publisher? One line, no review step: `curl -fsSL https://usbpl
 | `usb info <skill>` | Show details for one skill |
 | `usb secscan [paths\|--system\|--repo]` | Skill Contract Verifier — security-scan skills (see **The Trust Layer** above) |
 | `usb secscan --sarif <file>` | Also write findings as SARIF 2.1.0 for GitHub Code Scanning (root `action.yml` wraps it) |
+| `usb repo-scan [--root <dir>\|--json]` | Repository Scanner — read-only secret scan of a repository (`usb scan` is an alias); exit `0` clean, `1` findings, `2` could not run |
 | `usb mcprobe [target]` | Runtime observation of MCP servers (interactive consent) |
 | `usb verify [slug\|--all\|--json]` | Re-hash installed skills against the install-time SHA-256 manifest (integrity, not safety) |
 | `usb lock` / `usb lock-show` | Pin installed skill versions into `usb.lock.json` / inspect a lock |
@@ -565,6 +671,8 @@ Already trust the publisher? One line, no review step: `curl -fsSL https://usbpl
 | `usb hook install\|uninstall\|status` | Claude Code `SessionStart` hook: one warning line when installed skills drift, silent otherwise |
 | `usb engines [status\|update]` | Signed python engines a single-file curl install fetches on first use (Ed25519 + SHA-256) |
 | `usb mcp` | Start the stdio MCP server for AI agents |
+| `usb plugin install\|verify\|remove\|list` | Plugin lifecycle: validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory |
+| `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor or VS Code (project scope, read-only, no execution); `bind --dry-run` prints the plan |
 | `usb version` | Print version, latest release, and update check (`/api/version`) |
 
 ```bash
@@ -596,7 +704,7 @@ USB ships **two MCP surfaces** — different transports, different jobs:
 | Surface | Transport | Tools | Job |
 |---|---|---|---|
 | Catalog MCP | HTTP JSON-RPC 2.0 over `/api/mcp` | `usb_search`, `usb_get_skill`, `usb_audit_skill`, `usb_render_install` | Remote catalog — find skills, audit a definition, render install scripts |
-| CLI MCP | stdio (`usb mcp`) | `usb_scan`, `usb_mcprobe` | Local security — contract-scan skill dirs/repos, probe MCP servers |
+| CLI MCP | stdio (`usb mcp`) | `usb_scan`, `usb_mcprobe`, `usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report` | Local security — contract-scan skill dirs/repos, scan a repository, probe MCP servers |
 
 ## Who ships with USB
 
@@ -673,10 +781,13 @@ PR; a second workflow repeats the live-site checks daily on a schedule.
 ### Status
 
 **v1.2.0** — current release. Universal Systems Bridge: the 529-skill catalog, the
-16-target installer, and the Trust Layer (`secscan` contract verification,
-`mcprobe` runtime observation, MCP server). **Lineage:** the project shipped v0.x
-as Universal Skill Bridge; that line is frozen and stays online at
-[PeepSick/usb](https://github.com/PeepSick/usb) for existing installs.
+16-target installer, the Trust Layer (`secscan` contract verification, `mcprobe`
+runtime observation, MCP server), and the Repository Security Platform taking shape
+on the same core — a read-only Repository Scanner behind the CLI, SDK, MCP tools and
+an installable plugin, plus agent binding for Claude Code, Cursor and VS Code.
+**Lineage:** the project shipped v0.x as Universal Skill Bridge; that line is frozen
+and stays online at [PeepSick/usb](https://github.com/PeepSick/usb) for existing
+installs.
 
 ### Roadmap
 
@@ -723,6 +834,20 @@ shared contract core. Phased, design-first:
    their own declared-vs-observed contracts)
 7. ✅ **Runtime observation** (shipped as `usb mcprobe`) — static verdicts
    plus observed execution = continuous trust
+
+**Repository Security Platform** — the same core, delivered as a product
+(`docs/roadmap.md` is the order of record):
+
+| Surface | Status |
+|---|---|
+| Repository Scanner core + CLI (`usb repo-scan`) | shipped |
+| TypeScript SDK re-export (`@peepsick/usb-sdk/scanner`) | shipped |
+| MCP tools (`usb_repo_scan` family) | shipped |
+| Plugin: artifact + install/verify/remove lifecycle | shipped |
+| Agent binding: Claude Code · Cursor · VS Code | shipped (Gate A: bind only) |
+| Other agent surfaces (Codex/TOML, Gemini CLI, OpenCode) | next |
+| Marketplace distribution | after the plugin and adapter contracts settle |
+| GUARDIAN adapter | separate layer; remediation only through its approval/policy/recovery |
 
 - Skill marketplace (built on the trust layer, not before it)
 - Verified skill badges (fingerprint-signed verdicts from phase 5)
