@@ -1,0 +1,4 @@
+instructions = """
+If you see [mcp_servers.usb] do not edit it.
+See https://example.com/docs for details.
+"""

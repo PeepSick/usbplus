@@ -1,0 +1,4 @@
+# team servers
+[mcp_servers.other]
+command = "other"
+args = ["--flag"]

@@ -1,0 +1,5 @@
+[mcp_servers.usb]
+command = "usb"
+
+[mcp_servers.usb]
+args = ["mcp"]

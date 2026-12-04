@@ -1,0 +1,4 @@
+[mcp_servers.usb]
+command = "usb"
+args = ["mcp"]
+env = { OPENAI_API_KEY = "sk-not-a-real-key" }
