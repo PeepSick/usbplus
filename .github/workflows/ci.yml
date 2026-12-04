@@ -120,6 +120,11 @@ jobs:
       - name: USB Plus plugin lifecycle (install/verify/remove)
         run: node scripts/check-plugin-lifecycle.mjs
 
+      - name: Coding-agent binding (bind/verify/remove, 12-case gate)
+        # Gate A only: binds the scanner to an agent, never grants execution.
+        # Also proves the written config still reads as a clean contract.
+        run: node scripts/check-agent-bind.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

@@ -174,10 +174,14 @@ plus adversarial cases:
 The last row is the one that tends to rot: removal must restore the original
 bytes, not a re-serialization that quietly reorders keys.
 
+As built, the "unknown agent version" row is expressed as *unknown agent id or
+unrecognized config shape* — v1 does not execute the agent to probe a version
+(see "What v1 implements").
+
 ## Rollout order
 
 1. **Claude Code** — project-scope `.mcp.json` only; the shape is already parsed,
-   and it is the most-used surface.
+   and it is the most-used surface. **Shipped in v1.**
 2. **Cursor, then VS Code** — same family; VS Code's `servers` key is the one real
    difference and is worth its own fixture.
 3. **Codex** — TOML, so it needs a parser and a writer; second wave precisely
@@ -195,17 +199,53 @@ bytes, not a re-serialization that quietly reorders keys.
   to remediation;
 - vendoring or copying the scanner: one engine, always.
 
-## Decisions needed before implementation
+## Decisions (accepted)
 
-1. **Placement.** `usb agent bind` inside the existing CLI, or a separate package?
-   The CLI keeps one entry point; a package keeps the CLI small and the adapter
-   matrix testable in isolation.
-2. **Scope in v1.** Project-scope configs only, or user-scope (`~/.claude.json`)
-   too? Project-only is the smaller blast radius; user-scope is what most people
-   actually use.
-3. **Engine pin.** Record the scanner version in the entry, or discover it at
-   `verify` time? Recording makes drift visible; discovery makes entries portable.
-4. **TOML.** Hand-write a minimal `[mcp_servers.<name>]` editor (no dependency), or
-   keep Codex out until one is justified?
-5. **Plan format.** Is the `--json` plan a contract other surfaces (marketplace,
-   GUI) may consume? If yes it needs a schema and a version.
+Recorded before implementation, so the code follows the decision rather than the
+other way round:
+
+| Decision | Accepted | Why |
+|---|---|---|
+| Placement | **inside the CLI** (`usb agent`) | no new package and no new distribution surface in v1 |
+| Scope | **project-scope only** | touching global user config widens both blast radius and risk |
+| Engine pin | **recorded in the binding** | which engine produced the binding must be auditable, not inferred |
+| Codex/TOML | **deferred** | one format finished safely first; TOML editing is its own test surface |
+| `--json` | **a versioned contract** (`usb-agent-binding/v1`) | CLI, SDK and MCP can rely on one machine-readable shape |
+
+The implementation also carries the boundaries fixed with those decisions: only
+discover/register/verify; project scope only; the existing MCP adapter and scanner
+engine (no second engine); plan before any write and no change when validation
+fails; declared compared to observed capability one-for-one; binding never grants
+execution or remediation; and the `--json` output is versioned and pinned by
+tests. **Gate B is not in that PR.**
+
+## What v1 implements
+
+`usb agent bind|verify|remove|list` (`packages/cli/bin/usb-agent-bind.mjs`),
+conformance in `scripts/check-agent-bind.mjs`:
+
+- **One adapter: Claude Code**, project `.mcp.json`. The registry in the file is
+  keyed by agent, so Cursor (`servers`-shaped too) and VS Code (`servers`) are
+  adapters, not a rewrite. Codex is absent on purpose.
+- **The entry is `{"command": "usb", "args": ["mcp"]}`** — no `env`, no absolute
+  path, no permission keys. The CLI then applies its own dependency guards, so a
+  binding cannot smuggle reach in through the entry.
+- **A sidecar records what happened**: `usb.agents.json` (project-scope), with the
+  entry fingerprint, the config fingerprint and the engine pin (version plus a
+  SHA-256 per engine file). Verification is a comparison against that record.
+- **Removal restores bytes**: `bind` keeps `.mcp.json.usb-bak`, and `remove`
+  restores it only when the config still matches what we wrote. If someone edited
+  the file since, removal refuses instead of reverting their work.
+- **Exit codes**: `0` success/unchanged, `1` verification drift, `2` refusal or
+  usage error. A refusal is not a drift: "cannot verify" never reports as "clean".
+
+Two deliberate departures from the sketch above:
+
+1. **Support is recognized by config shape, not by probed agent version.** v1 does
+   not execute the agent to ask its version — that would cross the no-execution
+   line this design is built on. An unknown agent id or an unrecognized config
+   shape is refused instead, which is the same fail-closed outcome.
+2. **The engine pin lives in the sidecar, not in the agent's entry.** Putting a
+   version string into `env` would have added an unexplained environment entry to
+   the config the scanner then has to judge as excessive authority. The entry
+   stays minimal; the audit trail lives beside it.
