@@ -13,6 +13,7 @@ Run: python3 scripts/check-mcp-repo-scan.py
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,11 +34,27 @@ def check(name, ok, detail=""):
 
 class Client:
     def __init__(self, env):
+        # stderr goes to a file, not a pipe: a crashed server must not deadlock
+        # the reader, and its message is the only real diagnosis we get.
+        self.stderr_file = tempfile.NamedTemporaryFile(
+            mode="w+", prefix="usb-mcp-stderr-", suffix=".log", delete=False)
+        self.stderr_path = self.stderr_file.name
         self.proc = subprocess.Popen(
             [sys.executable, str(MCP)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, env=env, bufsize=1)
+            stderr=self.stderr_file, text=True, env=env, bufsize=1)
         self.next_id = 0
+
+    def stderr_tail(self, limit=2000):
+        try:
+            self.stderr_file.flush()
+            with open(self.stderr_path, encoding="utf-8", errors="replace") as handle:
+                return handle.read()[-limit:]
+        except OSError:
+            return ""
+
+    def describe(self):
+        return (f"returncode={self.proc.poll()} stderr={self.stderr_tail()!r}")
 
     def call(self, method, params=None):
         self.next_id += 1
@@ -49,7 +66,8 @@ class Client:
         while True:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError("MCP server closed its stdout")
+                raise RuntimeError(
+                    f"MCP server closed its stdout ({self.describe()})")
             try:
                 payload = json.loads(line)
             except ValueError:
@@ -70,6 +88,11 @@ class Client:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
+        finally:
+            try:
+                self.stderr_file.close()
+            except Exception:
+                pass
 
 
 def text_of(response):
@@ -82,6 +105,17 @@ def main() -> int:
     clean = tmp / "clean"
     clean.mkdir()
     (clean / "a.md").write_text("# clean\n", encoding="utf-8")
+
+    # Environment evidence before any protocol call: the CI failure was the
+    # server exiting on startup, which is invisible without these facts.
+    node = shutil.which("node")
+    check("node is on PATH", node is not None, node)
+    check("scanner entry exists", SCANNER.is_file(), str(SCANNER))
+    import_probe = subprocess.run(
+        [sys.executable, "-c", "import mcp"], capture_output=True, text=True)
+    check("the MCP python package is importable",
+          import_probe.returncode == 0,
+          (import_probe.stderr or "exit %d" % import_probe.returncode).strip()[:400])
 
     env = dict(os.environ)
     if SCANNER.is_file():
