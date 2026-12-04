@@ -37,11 +37,13 @@ const DEFAULT_SERVER = "usb";
 // permission keys (those are operator grants, not ours to write).
 const ENTRY = { command: "usb", args: ["mcp"] };
 
-// v1 surface matrix: project-scope configs only. Cursor and VS Code are already
-// parsed by the scanner and are the natural next adapters; `usb agent` refuses
-// an unknown id rather than best-efforting a config shape it cannot verify.
+// v1 surface matrix: project-scope configs only. Both known agents share the
+// `mcpServers` shape; only the path differs, which is the point of having an
+// adapter table instead of a special case. VS Code differs for real (`servers`)
+// and gets its own adapter and fixture; Codex is TOML and stays out with TOML.
 const AGENTS = {
   "claude-code": { config: ".mcp.json", serversKey: "mcpServers" },
+  cursor: { config: ".cursor/mcp.json", serversKey: "mcpServers" },
 };
 
 // The engines a binding depends on. Their bytes are pinned at bind time, which
@@ -127,6 +129,39 @@ function projectRoot(options) {
   }
   if (!stat.isDirectory()) throw new Refusal(`project is not a directory: ${root}`);
   return root;
+}
+
+/**
+ * Resolve a project-scope config and vet every directory we would write through.
+ *
+ * A nested config (.cursor/mcp.json) means creating a directory, and a symlinked
+ * `.cursor` would silently redirect the write outside the project — the same
+ * escape the scanner refuses when it reads, so the writer refuses it too.
+ */
+function safeConfigPath(root, spec) {
+  const configPath = path.join(root, spec.config);
+  const rel = path.relative(root, configPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Refusal(`config path escapes the project: ${configPath}`);
+  }
+  const missingDirs = [];
+  const parts = spec.config.split("/").slice(0, -1);
+  let current = root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      missingDirs.push(current);
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Refusal(`refusing to write through a symlinked directory: ${current}`);
+    }
+    if (!stat.isDirectory()) throw new Refusal(`not a directory: ${current}`);
+  }
+  return { configPath, missingDirs };
 }
 
 // --- engines -----------------------------------------------------------------
@@ -284,7 +319,7 @@ function plan(options) {
   checkName(options.server, "server name");
   checkName(options.agent, "agent id");
 
-  const configPath = path.join(root, spec.config);
+  const { configPath, missingDirs } = safeConfigPath(root, spec);
   const config = readConfig(configPath, spec.serversKey);
   const sidecar = readSidecar(root);
   const engine = pinEngine();
@@ -329,9 +364,10 @@ function plan(options) {
     reason: "new",
     plan_only: false,
     config_before_sha256: config.exists ? sha256(config.text) : null,
-    writes: [configPath, sidecarPath(root)],
+    writes: [configPath, ...missingDirs, sidecarPath(root)],
     backup: config.exists ? `${configPath}.usb-bak` : null,
     created_config: !config.exists,
+    created_dirs: missingDirs,
   };
 }
 
@@ -341,7 +377,9 @@ function apply(options, thePlan) {
   if (!thePlan.changed) return thePlan;
   const spec = agentSpec(options.agent);
   const root = thePlan.project;
-  const configPath = thePlan.config_path;
+  // Re-vet on the way to writing: a directory that became a symlink between
+  // planning and applying would redirect the write outside the project.
+  const { configPath, missingDirs } = safeConfigPath(root, spec);
 
   // Re-read immediately before writing: a config that changed since `plan` is a
   // concurrent edit, and silently merging into it would overwrite someone's work.
@@ -355,6 +393,7 @@ function apply(options, thePlan) {
   data[spec.serversKey] = { ...config.servers, [options.server]: ENTRY };
   const text = `${JSON.stringify(data, null, 2)}\n`;
 
+  for (const dir of missingDirs) fs.mkdirSync(dir, { recursive: true });
   if (config.exists) fs.copyFileSync(configPath, `${configPath}.usb-bak`);
   writeAtomic(configPath, text);
 
@@ -367,6 +406,9 @@ function apply(options, thePlan) {
     entry_sha256: sha256(JSON.stringify(ENTRY)),
     config_sha256: sha256(text),
     created_config: !config.exists,
+    // Only used to undo our own footprint on `remove`; never to delete anything
+    // that existed before the bind.
+    created_dirs: missingDirs,
     engine: thePlan.engine,
   });
   writeAtomic(sidecarPath(root), `${JSON.stringify(sidecar, null, 2)}\n`, 0o600);
@@ -433,7 +475,7 @@ function verify(options) {
       `(no ${SIDECAR} entry)`);
   }
   const spec = agentSpec(options.agent);
-  const configPath = path.join(root, spec.config);
+  const { configPath } = safeConfigPath(root, spec);
   const config = readConfig(configPath, spec.serversKey);
   const checks = [];
   const add = (id, ok, detail) => { checks.push({ id, ok, detail }); return ok; };
@@ -541,7 +583,7 @@ function remove(options) {
   if (!binding) {
     throw new Refusal(`'${options.server}' is not bound for ${options.agent} in ${root}`);
   }
-  const configPath = path.join(root, spec.config);
+  const { configPath } = safeConfigPath(root, spec);
   const backupPath = `${configPath}.usb-bak`;
   const config = readConfig(configPath, spec.serversKey);
 
@@ -566,6 +608,13 @@ function remove(options) {
     if (Object.keys(servers).length) data[spec.serversKey] = servers;
     else delete data[spec.serversKey];
     writeAtomic(configPath, `${JSON.stringify(data, null, 2)}\n`);
+  }
+
+  // Undo a directory we created for a nested config (.cursor) — only if it is
+  // empty. Anything inside it belongs to the user or to another tool, so a
+  // non-empty directory stays and only the config entry goes.
+  for (const dir of [...(binding.created_dirs ?? [])].reverse()) {
+    try { fs.rmdirSync(dir); } catch { /* not empty, or already gone */ }
   }
 
   sidecar.bindings = sidecar.bindings.filter(
