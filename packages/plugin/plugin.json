@@ -1,0 +1,23 @@
+{
+  "schema": "usb-plugin/v1",
+  "name": "usb-repo-scan",
+  "version": "0.1.0",
+  "kind": "plugin",
+  "description": "Repository Scanner as an installable USB Plus capability.",
+  "capabilities": ["repo-scan"],
+  "permissions": {
+    "filesystem": "read-only",
+    "network": false,
+    "execute": false,
+    "remediation": false
+  },
+  "entrypoints": {
+    "command": "usb repo-scan",
+    "mcpTools": [
+      "usb_repo_scan",
+      "usb_repo_scan_profiles",
+      "usb_repo_scan_findings",
+      "usb_repo_scan_report"
+    ]
+  }
+}

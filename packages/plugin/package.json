@@ -1,0 +1,25 @@
+{
+  "name": "@peepsick/usb-plugin",
+  "version": "0.1.0",
+  "description": "USB Plus plugin artifact and validator: installable capability with explicit, read-only permissions. Contains no scanning engine.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "license": "MIT",
+  "author": "PeepSick Labs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeepSick/usbplus.git",
+    "directory": "packages/plugin"
+  },
+  "devDependencies": {
+    "typescript": "*",
+    "@types/node": "22.19.15"
+  }
+}
