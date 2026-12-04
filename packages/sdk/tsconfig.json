@@ -9,7 +9,14 @@
     "types": ["node"],
     "declaration": true,
     "outDir": "dist",
-    "rootDir": "src"
+    "rootDir": "src",
+    "baseUrl": ".",
+    // The scanner is a sibling package in this repository and a published peer
+    // for consumers. Type resolution points at its built declarations; the
+    // emitted import stays `@peepsick/usb-scanner`, which the consumer installs.
+    "paths": {
+      "@peepsick/usb-scanner": ["../scanner/dist/index.d.ts"]
+    }
   },
   "include": ["src/**/*"]
 }

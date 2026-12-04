@@ -9,6 +9,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./scanner": {
+      "types": "./dist/scanner.d.ts",
+      "import": "./dist/scanner.js"
+    }
+  },
+  "peerDependencies": {
+    "@peepsick/usb-scanner": "^0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@peepsick/usb-scanner": {
+      "optional": true
     }
   },
   "scripts": {
