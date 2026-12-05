@@ -29,6 +29,48 @@ An adapter is a **descriptor**, not a program. It says "I know how to bind
 writer, the reader and the verifier stay in the installed CLI. That is what keeps
 "install an adapter" from becoming "run someone's code".
 
+## Security guarantees
+
+The seven boundaries this design must hold, each with the mechanism that enforces it —
+not the intention. A stage is not allowed to land if it weakens one of these.
+
+**1. Nothing unverified installs.** An entry without a valid signature over its exact
+bytes, or whose artifact hashes do not match, is refused. There is no opt-out in the
+marketplace path: the existing `USB_REQUIRE_SIGNATURE` escape hatch belongs to the
+pre-existing installer flow and does not apply here. An unsigned marketplace entry is
+not "accepted with a warning", it is not installable.
+
+**2. Provenance is recorded, not reconstructed.** Every install writes a provenance
+record (`usb.market.json`, project or home scope) holding: entry `id`, `version`,
+publisher `key_id`, the index signature that authorized it, every artifact `sha256`,
+and the installing CLI version. `usb market verify` and `usb sbom` read that record, so
+"what is installed, who signed it, and from which index" is answerable offline and
+after the fact.
+
+**3. A registry entry grants nothing.** Presence in the index is a *claim*, not a
+permission. Installing a capability, enabling it, and binding an adapter are three
+separate acts; the marketplace performs the first only. An adapter entry cannot bind
+anything, and a plugin entry cannot enable itself.
+
+**4. Fail-closed on every malformed input.** Broken manifest, unknown `kind`, unknown
+capability, unknown agent id, out-of-range `requires`, missing or mismatched hash,
+duplicate id, and Gate B fields are all refusals — each with its own error, none
+falling back to "install anyway".
+
+**5. Lifecycle verbs stay separate.** `index` (discover), `show` (inspect), `install`
+(write), `verify` (re-read), `remove` (delete) are distinct operations with distinct
+exit codes: `0` ok, `1` drift/foreign, `2` refused. No command silently performs the
+next one, and `install` never enables or binds.
+
+**6. No remediation authority.** The marketplace never grants a remediation right, and
+Gate B is not representable in the schema, so no entry can request one. Remediation
+remains GUARDIAN's, through its own approval, policy and recovery layer.
+
+**7. Agent binding stays bind-only.** An installed adapter descriptor does not
+authorize execution: binding still requires the explicit `usb agent bind`, still
+project-scope, still Gate A. The CLI remains the only writer of agent configs; the
+marketplace only delivers the descriptor.
+
 ## The three questions, answered by verification
 
 Every install answers three questions; each has a verifier, not a promise:
@@ -129,8 +171,8 @@ back to a vulnerable release.
 | Stage | Scope | Gate |
 |---|---|---|
 | 0 | schema + validator (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes |
-| 1 | signed index + `market index/show/verify` (network, verify-only) | tampered index, wrong key, revoked key, rollback all refused |
-| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install |
+| 1 | signed index + `market index/show/verify` (network, verify-only) | tampered index, wrong key, revoked key, rollback, **unsigned** all refused; provenance record written and re-verified |
+| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance survives and `market verify` detects drift |
 
 Stage 2 does not start before stage 0's schema is frozen. GUARDIAN is **not** part of
 any stage.
