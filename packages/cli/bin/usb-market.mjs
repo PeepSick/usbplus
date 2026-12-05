@@ -19,6 +19,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCHEMA = "usb-market-cli/v1";
@@ -31,6 +32,12 @@ const USAGE = `usage: usb market <command> [options]
         --manifest <manifest.json> --manifest-sig <manifest.json.sig>
                           verify one entry against the root's delegation
   verify --bundle <dir>   verify an offline bundle (root, manifests, artifacts)
+  install (--root --sig --manifest --manifest-sig) [--artifacts <dir>]
+                          verify, then install: placed bytes (agent-adapter) or the
+                          existing plugin installer; nothing else is supported
+  verify --installed      re-hash what was installed and report drift / trust state
+  remove --id <id> [--version <v>]
+                          delete only files the provenance record owns
 
   --pubkey <hex>   pinned authority key (or USB_MARKET_PUBKEY) — required
   --json           machine-readable output (schema ${SCHEMA})
@@ -38,6 +45,8 @@ const USAGE = `usage: usb market <command> [options]
   --allow-missing-artifacts
                    verify: accept a bundle whose artifact bytes are absent
                    (hashes are still checked against the manifest)
+  --force          install: replace an existing install of the same id@version
+  --plugin-root <dir>  install: plugin target root (default ~/.ai-skills/plugins)
 
 Verification only: no network, no install, no remove, no execution.`;
 
@@ -54,6 +63,12 @@ function parse(argv) {
     json: false,
     noState: false,
     allowMissingArtifacts: false,
+    installedList: false,
+    force: false,
+    pluginRoot: null,
+    artifacts: null,
+    id: null,
+    version: null,
   };
   const positional = [];
   const valueFlags = {
@@ -63,12 +78,19 @@ function parse(argv) {
     "--manifest-sig": "manifestSig",
     "--pubkey": "pubkey",
     "--bundle": "bundle",
+    "--artifacts": "artifacts",
+    "--plugin-root": "pluginRoot",
+    "--plugin-manifest": "pluginManifest",
+    "--id": "id",
+    "--version": "version",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--json") { options.json = true; continue; }
     if (arg === "--no-state") { options.noState = true; continue; }
     if (arg === "--allow-missing-artifacts") { options.allowMissingArtifacts = true; continue; }
+    if (arg === "--installed") { options.installedList = true; continue; }
+    if (arg === "--force") { options.force = true; continue; }
     if (arg in valueFlags) {
       const value = argv[++i];
       if (!value) throw new Refusal(`${arg} needs a value`);
@@ -368,6 +390,378 @@ async function commandVerify(options, market) {
   };
 }
 
+// --- stage 2: install / provenance / remove ----------------------------------
+
+const PROVENANCE_SCHEMA = "usb-market-provenance/v1";
+
+function ledgerPath() {
+  return process.env.USB_MARKET_INSTALLED
+    ?? path.join(os.homedir(), ".usb-market", "installed.json");
+}
+
+function adaptersRoot() {
+  return process.env.USB_MARKET_ADAPTERS
+    ?? path.join(os.homedir(), ".usb-market", "adapters");
+}
+
+function readLedger(file) {
+  if (!fs.existsSync(file)) return { schema: PROVENANCE_SCHEMA, installed: {} };
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new Refusal(`${file} is not valid JSON; refusing to guess what is installed`);
+  }
+  if (doc.schema !== PROVENANCE_SCHEMA) {
+    throw new Refusal(`${file} has schema '${doc.schema}', expected '${PROVENANCE_SCHEMA}'`);
+  }
+  if (typeof doc.installed !== "object" || doc.installed === null) {
+    throw new Refusal(`${file} has no installed map`);
+  }
+  return doc;
+}
+
+function writeLedger(file, doc) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
+const sha256File = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+/** Every file under `dir`, as relative POSIX paths, sorted. */
+function listFiles(dir, base = dir, out = []) {
+  for (const name of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, name);
+    if (fs.statSync(full).isDirectory()) listFiles(full, base, out);
+    else out.push(path.relative(base, full).replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+/** Verify the source artifacts named by the manifest against the bytes we hold. */
+function checkSourceArtifacts(entry, artifactsDir) {
+  if (!artifactsDir) return { ok: true, errors: [] };
+  const errors = [];
+  for (const artifact of entry.artifacts) {
+    const file = path.join(artifactsDir, artifact.path);
+    if (!fs.existsSync(file)) {
+      errors.push(`source artifact missing: ${artifact.path}`);
+      continue;
+    }
+    const actual = sha256File(file);
+    if (actual !== artifact.sha256) {
+      errors.push(`source artifact ${artifact.path} does not match the signed manifest`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+/** Poll the ledger's own record of an install, with drift computed from disk. */
+function inspectEntry(key, record) {
+  const files = [];
+  let state = "valid-now";
+  for (const file of record.output.files) {
+    const full = file.path;
+    if (!fs.existsSync(full)) {
+      files.push({ path: full, status: "missing" });
+      state = "drifted";
+      continue;
+    }
+    const actual = sha256File(full);
+    if (actual !== file.sha256) {
+      files.push({ path: full, status: "modified", expected: file.sha256, actual });
+      state = "drifted";
+      continue;
+    }
+    files.push({ path: full, status: "ok" });
+  }
+  // Unexpected files appear only inside a placed install's own directory.
+  const unexpected = [];
+  if (record.install_path === "placed" && record.output.files.length > 0) {
+    const root = record.output.root;
+    if (root && fs.existsSync(root)) {
+      const owned = new Set(record.output.files.map((f) => path.relative(root, f.path).replace(/\\/g, "/")));
+      for (const rel of listFiles(root)) {
+        if (!owned.has(rel)) {
+          unexpected.push(rel);
+          state = "drifted";
+        }
+      }
+    }
+  }
+  return { key, id: record.id, version: record.version, state, files, unexpected };
+}
+
+async function commandInstall(options, market) {
+  const pin = requirePin(options);
+  for (const flag of ["root", "sig", "manifest", "manifestSig"]) {
+    if (!options[flag]) throw new Refusal(`install needs --${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+  }
+
+  // 1. verification first: nothing is written or delegated before this passes.
+  const rootDoc = readText(options.root);
+  const rootResult = market.verifyRoot(rootDoc, readText(options.sig).trim(), {
+    authorityPubkeyHex: pin,
+  });
+  if (!rootResult.ok) return { ok: false, action: "install", exit: 2, errors: rootResult.errors };
+  const root = JSON.parse(rootDoc);
+  const manifestText = readText(options.manifest);
+  const manifestSig = readText(options.manifestSig).trim();
+
+  let accepted = null;
+  let attempts = [];
+  for (const publisher of root.publishers) {
+    const result = market.verifyEntry(manifestText, manifestSig, {
+      root,
+      publisherPubkeyHex: publisher.fingerprint,
+      publisherKeyId: publisher.key_id,
+      installed: installedVersions(),
+    });
+    if (result.ok) { accepted = publisher; break; }
+    attempts.push({ publisher: publisher.key_id, errors: result.errors });
+  }
+  if (!accepted) {
+    return { ok: false, action: "install", exit: 2, errors: ["no delegated publisher accepts this manifest"], attempts };
+  }
+  const entry = JSON.parse(manifestText);
+
+  // 2. source bytes must match the signed manifest (gate 3).
+  const source = checkSourceArtifacts(entry, options.artifacts);
+  if (!source.ok) return { ok: false, action: "install", exit: 2, errors: source.errors };
+
+  // 3. an existing install of this id must not be silently replaced (gates 6, 7).
+  const file = ledgerPath();
+  const ledger = readLedger(file);
+  const key = `${entry.id}@${entry.version}`;
+  if (ledger.installed[key] && !options.force) {
+    const current = inspectEntry(key, ledger.installed[key]);
+    return {
+      ok: false, action: "install", exit: 1,
+      errors: [`${key} is already installed (${current.state}); pass --force to replace`],
+      installed: current,
+    };
+  }
+
+  const base = {
+    id: entry.id, version: entry.version, kind: entry.kind,
+    publisher_key_id: accepted.key_id,
+    publisher_fingerprint: accepted.fingerprint,
+    root_sequence: root.sequence,
+    root_channel: root.channel,
+    root_sig_sha256: crypto.createHash("sha256").update(fs.readFileSync(options.sig)).digest("hex"),
+    manifest_sha256: crypto.createHash("sha256").update(manifestText).digest("hex"),
+    manifest_sig_sha256: crypto.createHash("sha256").update(manifestSig).digest("hex"),
+    source: { artifacts: entry.artifacts.map((a) => ({ path: a.path, sha256: a.sha256 })) },
+    installed_at: new Date().toISOString(),
+    usb_cli_version: installedVersions().usb_cli ?? "unknown",
+  };
+
+  let record;
+  if (entry.kind === "agent-adapter") {
+    // Path A — placed bytes: the descriptor's artifacts are written as-is, so the
+    // output hashes must equal the manifest's (gate 4).
+    if (!options.artifacts) {
+      return { ok: false, action: "install", exit: 2, errors: ["an agent-adapter install needs --artifacts <dir>"] };
+    }
+    const target = path.join(adaptersRoot(), `${entry.id}@${entry.version}`);
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+    const written = [];
+    for (const artifact of entry.artifacts) {
+      const dest = path.join(target, artifact.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(path.join(options.artifacts, artifact.path), dest);
+      written.push({ path: dest, sha256: sha256File(dest), size: fs.statSync(dest).size });
+    }
+    for (const file of written) {
+      const rel = path.relative(target, file.path).replace(/\\/g, "/");
+      const declared = entry.artifacts.find((a) => a.path === rel);
+      if (!declared || declared.sha256 !== file.sha256) {
+        fs.rmSync(target, { recursive: true, force: true });
+        return { ok: false, action: "install", exit: 2, errors: [`placed output ${rel} does not match the manifest`] };
+      }
+    }
+    record = { ...base, install_path: "placed", output: { root: target, files: written } };
+  } else if (entry.kind === "plugin") {
+    // Path B — delegated install: the existing plugin writer owns the placement,
+    // so its output is recorded as observed, never assumed equal to the manifest.
+    const pluginBin = process.env.USB_PLUGIN_BIN
+      ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "plugin", "bin", "usb-plugin.mjs");
+    if (!fs.existsSync(pluginBin)) {
+      return { ok: false, action: "install", exit: 2, errors: ["the plugin lifecycle is not installed next to this CLI"] };
+    }
+    const pluginRoot = options.pluginRoot ?? path.join(os.homedir(), ".ai-skills", "plugins");
+    // The marketplace manifest describes the plugin; the plugin installer consumes
+    // the plugin's own manifest, which must be one of the verified source artifacts.
+    const pluginManifest = options.pluginManifest
+      ?? (options.artifacts ? path.join(options.artifacts, "plugin.json") : null);
+    if (!pluginManifest || !fs.existsSync(pluginManifest)) {
+      return {
+        ok: false, action: "install", exit: 2,
+        errors: ["a plugin install needs the plugin's own manifest: pass --artifacts <dir> containing plugin.json"],
+      };
+    }
+    if (!entry.artifacts.some((a) => a.path === "plugin.json")) {
+      return {
+        ok: false, action: "install", exit: 2,
+        errors: ["the signed manifest does not declare plugin.json as an artifact"],
+      };
+    }
+    const target = path.join(pluginRoot, entry.id);
+    if (options.force && fs.existsSync(target)) {
+      // The plugin installer refuses an existing directory; replacing a delegated
+      // install therefore means asking the same writer to remove it first. Still
+      // one installer, still no second implementation.
+      spawnSync(process.execPath, [pluginBin, "remove", entry.id, "--root", pluginRoot],
+        { encoding: "utf8" });
+    }
+    const delegated = spawnSync(process.execPath,
+      [pluginBin, "install", "--manifest", pluginManifest, "--root", pluginRoot],
+      { encoding: "utf8" });
+    if (delegated.status !== 0) {
+      return {
+        ok: false, action: "install", exit: 2,
+        errors: [`delegated install failed: ${(delegated.stderr || "").trim().split("\n")[0]}`],
+      };
+    }
+    if (!fs.existsSync(target)) {
+      return {
+        ok: false, action: "install", exit: 2,
+        errors: ["the delegated installer reported success but wrote nothing"],
+      };
+    }
+    const files = listFiles(target).map((rel) => {
+      const full = path.join(target, rel);
+      return { path: full, sha256: sha256File(full), size: fs.statSync(full).size };
+    });
+    record = {
+      ...base, install_path: "delegated",
+      delegated_command: "usb plugin install",
+      output: { root: target, files },
+    };
+  } else {
+    // No existing secure local install path consumes these bytes (gate 8).
+    return {
+      ok: false, action: "install", exit: 2,
+      errors: [`kind '${entry.kind}' has no secure local install path in stage 2; refusing it by name rather than routing it to the catalog`],
+    };
+  }
+
+  ledger.installed[key] = record;
+  writeLedger(file, ledger);
+  return {
+    ok: true, action: "install", exit: 0, key,
+    install_path: record.install_path,
+    files: record.output.files.map((f) => f.path),
+    delegated_command: record.delegated_command,
+    ledger: file,
+  };
+}
+
+async function commandInstalled(options, market) {
+  const pin = requirePin(options);
+  if (!options.root || !options.sig) {
+    return {
+      ok: false, action: "verify-installed", exit: 2,
+      errors: ["cannot re-verify trust without --root and --sig; a recorded install is not trusted by itself"],
+    };
+  }
+  const rootDoc = readText(options.root);
+  const rootResult = market.verifyRoot(rootDoc, readText(options.sig).trim(), {
+    authorityPubkeyHex: pin,
+  });
+  if (!rootResult.ok) return { ok: false, action: "verify-installed", exit: 2, errors: rootResult.errors };
+  const root = JSON.parse(rootDoc);
+
+  const file = ledgerPath();
+  const ledger = readLedger(file);
+  const keys = Object.keys(ledger.installed).sort();
+  if (keys.length === 0) {
+    return { ok: false, action: "verify-installed", exit: 2, errors: ["no installed artifacts are recorded"] };
+  }
+
+  let worst = 0;
+  const artifacts = keys.map((key) => {
+    const record = ledger.installed[key];
+    const inspected = inspectEntry(key, record);
+    const publisher = root.publishers.find((p) => p.key_id === record.publisher_key_id);
+    let trust = "valid-now";
+    if (!publisher) trust = "historical";
+    else if (root.revoked.some((r) => r.key_id === publisher.key_id)) trust = "historical";
+    else if (Date.parse(publisher.not_after) < Date.now()) trust = "historical";
+    // drifted outranks historical (gate 24).
+    const state = inspected.state === "drifted" ? "drifted" : trust;
+    if (state === "drifted") worst = Math.max(worst, 1);
+    else if (state === "historical") worst = Math.max(worst, 1);
+    return { ...inspected, state, publisher_key_id: record.publisher_key_id, install_path: record.install_path };
+  });
+
+  return {
+    ok: worst === 0, action: "verify-installed", exit: worst,
+    ledger: file, artifacts,
+  };
+}
+
+async function commandRemove(options) {
+  if (!options.id) throw new Refusal("remove needs --id <id>");
+  const file = ledgerPath();
+  const ledger = readLedger(file);
+  const keys = Object.keys(ledger.installed).filter((key) => {
+    const [id, version] = [key.slice(0, key.lastIndexOf("@")), key.slice(key.lastIndexOf("@") + 1)];
+    return id === options.id && (!options.version || version === options.version);
+  });
+  if (keys.length === 0) throw new Refusal(`'${options.id}' is not installed`);
+
+  const blocked = [];
+  const removable = [];
+  for (const key of keys) {
+    const record = ledger.installed[key];
+    for (const entry of record.output.files) {
+      if (!fs.existsSync(entry.path)) continue;
+      if (sha256File(entry.path) !== entry.sha256) blocked.push({ key, path: entry.path, reason: "modified" });
+      else removable.push(entry.path);
+    }
+  }
+  // Gate 19: a user-modified file blocks removal and nothing is deleted.
+  if (blocked.length > 0) {
+    return { ok: false, action: "remove", exit: 1, blocked, errors: ["refusing to delete files you changed"] };
+  }
+
+  for (const target of removable) {
+    fs.rmSync(target, { force: true });
+  }
+  // Empty directories only, bottom-up, inside the recorded roots (gate 20).
+  for (const key of keys) {
+    const root = ledger.installed[key]?.output.root;
+    if (!root || !fs.existsSync(root)) continue;
+    const dirs = [];
+    for (const dir of [root, ...subdirs(root)]) dirs.push(dir);
+    dirs.sort((a, b) => b.length - a.length);
+    for (const dir of dirs) {
+      try { fs.rmdirSync(dir); } catch { /* not empty: leave it */ }
+    }
+  }
+  for (const key of keys) delete ledger.installed[key];
+  if (Object.keys(ledger.installed).length) writeLedger(file, ledger);
+  else fs.rmSync(file, { force: true });
+
+  return { ok: true, action: "remove", exit: 0, removed: removable, keys };
+}
+
+function subdirs(root) {
+  const out = [];
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (fs.statSync(full).isDirectory()) { out.push(full); walk(full); }
+    }
+  };
+  try { walk(root); } catch { /* gone already */ }
+  return out;
+}
+
 // --- output ------------------------------------------------------------------
 
 function human(result) {
@@ -384,6 +778,24 @@ function human(result) {
         .map((a) => `  ${a.publisher}: ${a.errors.join("; ")}`).join("\n")}\n`;
     }
     return `manifest verified — ${result.publisher} / ${result.kind} ${result.id}@${result.version}\n`;
+  }
+  if (result.action === "install") {
+    if (!result.ok) return `install refused\n${result.errors.map((e) => `  ${e}`).join("\n")}\n`;
+    return `installed ${result.key} (${result.install_path})\n`
+      + result.files.map((f) => `  ${f}`).join("\n") + "\n";
+  }
+  if (result.action === "verify-installed") {
+    if (!result.ok && result.artifacts === undefined) {
+      return `cannot verify installed artifacts\n${result.errors.map((e) => `  ${e}`).join("\n")}\n`;
+    }
+    return result.artifacts.map((a) => `  ${a.id}@${a.version}  ${a.state}`
+      + (a.unexpected.length ? `  unexpected: ${a.unexpected.join(", ")}` : "")).join("\n") + "\n";
+  }
+  if (result.action === "remove") {
+    if (!result.ok) {
+      return `remove refused\n${(result.blocked ?? []).map((b) => `  modified: ${b.path}`).join("\n")}\n`;
+    }
+    return `removed ${result.keys.join(", ")}\n${result.removed.map((f) => `  ${f}`).join("\n")}\n`;
   }
   return result.ok
     ? `bundle verified — ${result.entries} manifest(s) in ${result.bundle}\n`
@@ -417,8 +829,13 @@ async function main(argv) {
     let result;
     if (command === "index") result = await commandIndex(options, market);
     else if (command === "show") result = await commandShow(options, market);
-    else if (command === "verify") result = await commandVerify(options, market);
-    else {
+    else if (command === "install") result = await commandInstall(options, market);
+    else if (command === "remove") result = await commandRemove(options);
+    else if (command === "verify") {
+      result = options.installedList
+        ? await commandInstalled(options, market)
+        : await commandVerify(options, market);
+    } else {
       process.stderr.write(`${USAGE}\n`);
       return 2;
     }

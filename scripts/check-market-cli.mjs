@@ -315,8 +315,11 @@ async function main() {
   const source = fs.readFileSync(bin, "utf8");
   check("scope: the verification layer contains no network code",
     !/\bfetch\s*\(|require\(["']https?["']\)|from\s+["']node:https?["']/.test(source));
-  check("scope: install, remove and execution are absent",
-    !/function\s+commandInstall|child_process|execSync|spawnSync/.test(source));
+  // Stage 2 added delegation to the existing plugin installer; what must stay true is
+  // that no artifact content is ever executed and no shell is involved.
+  check("scope: no artifact content is executed and no shell is used",
+    !/execSync|\bexec\(|shell:\s*true/.test(source)
+    && (/\[pluginBin,/g.test(source)));
 
   fs.rmSync(tmp, { recursive: true, force: true });
 
