@@ -263,7 +263,7 @@
       },
       "findings": [
         {
-          "detail": "'mcpServers'/'servers' must map server names to entry objects",
+          "detail": "'mcpServers'/'servers'/'mcp' must map server names to entry objects",
           "fingerprint": "ee02aee35a5b2f28",
           "line": 1,
           "quote": "{",

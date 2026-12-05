@@ -172,7 +172,8 @@ MCP_GENERIC_PATH_SEGMENTS = frozenset((
 # as a state dump - its top-level mcpServers key may be absent, which means
 # zero servers rather than a finding.
 MCP_CONFIG_RELPATHS = (".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json",
-                       ".codex/config.toml")
+                       ".codex/config.toml", ".gemini/settings.json",
+                       "opencode.json")
 MCP_CONFIG_BASENAMES = {
     ".mcp.json", "mcp.json", ".claude.json", "mcp_config.json",
     "claude_desktop_config.json",
@@ -1781,8 +1782,8 @@ def _s101(line, quote, title, detail):
         "S101", "high", title, line, quote, detail)
 
 
-def parse_mcp_config(lines):
-    """-> (servers_dict_or_None, structural_findings).
+def _parse_mcp_config(lines):
+    """-> (servers_dict_or_None, structural_findings, locator_key).
 
     servers_dict None means 'nothing usable found' (either a structural
     finding explains why, or the file declares no servers at all, which is
@@ -1796,24 +1797,41 @@ def parse_mcp_config(lines):
         return None, [_s101(
             line, quote, "MCP config is not valid JSON",
             f"{exc} - the runtime will silently load zero servers from "
-            "this file")]
+            "this file")], "mcpServers"
     if not isinstance(doc, dict):
         return None, [_s101(
             1, trim_quote(lines[0] if lines else ""),
             "MCP config root is not a JSON object",
-            "runtimes expect an object keyed by mcpServers/servers; "
-            "anything else is ignored")]
+            "runtimes expect an object keyed by mcpServers/servers/mcp; "
+            "anything else is ignored")], "mcpServers"
+    # `mcpServers` (Claude Code, Cursor, Gemini CLI) and VS Code's `servers` share
+    # one locator, as before; OpenCode's `mcp` gets its own so a reader can tell
+    # which dialect a unit came from.
+    key = "mcpServers"
     servers = doc.get("mcpServers")
     if servers is None:
         servers = doc.get("servers")
     if servers is None:
-        return None, []
+        key = "mcp"
+        servers = doc.get("mcp")
+    if servers is None:
+        return None, [], key
     if not isinstance(servers, dict):
         return None, [_s101(
             1, trim_quote(lines[0] if lines else ""),
             "MCP server table is not a JSON object",
-            "'mcpServers'/'servers' must map server names to entry objects")]
-    return servers, []
+            "'mcpServers'/'servers'/'mcp' must map server names to entry objects")], key
+    return servers, [], key
+
+
+def parse_mcp_config(lines):
+    """-> (servers, structural_findings).
+
+    Kept as a two-tuple on purpose: usb-mcprobe.py imports this function through a
+    dynamic module load, and only the scanner's own unit builder needs the locator
+    key. Changing this signature breaks the probe at import time."""
+    servers, structural, _key = _parse_mcp_config(lines)
+    return servers, structural
 
 
 # --- Codex TOML config layer -------------------------------------------------
@@ -2102,8 +2120,7 @@ def build_mcp_units(root_kind, display_root, rel, path: Path, stats,
         servers, structural = parse_mcp_toml_config(raw_text, toml_lines)
         locator_key = TOML_LOCATOR_KEY
     else:
-        servers, structural = parse_mcp_config(lines)
-        locator_key = "mcpServers"
+        servers, structural, locator_key = _parse_mcp_config(lines)
     if servers is None:
         return [McpUnit(root_kind, cfg_display, artifact=None,
                         structural=structural)]
@@ -2132,6 +2149,17 @@ def build_mcp_units(root_kind, display_root, rel, path: Path, stats,
                     "each server entry must map fields like command, args, "
                     "env or url; the runtime ignores this entry")]))
             continue
+        if not is_toml:
+            # OpenCode declares a local server as `command: ["usb", "mcp"]`, i.e.
+            # executable plus argv in one array. Normalize it to the command/args
+            # shape the shared artifact builder already understands, rather than
+            # teaching the whole pipeline a second dialect.
+            cmd = entry.get("command")
+            if isinstance(cmd, list) and "args" not in entry:
+                strings = [c for c in cmd if isinstance(c, str)]
+                entry = dict(entry)
+                entry["command"] = strings[0] if strings else ""
+                entry["args"] = strings[1:]
         if is_toml:
             # Fail-closed: an entry whose shape this engine cannot fully
             # understand produces findings and no artifact, so no capability

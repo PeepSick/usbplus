@@ -42,6 +42,9 @@ const ENTRIES = {
   cursor: { command: "usb", args: ["mcp"] },
   vscode: { type: "stdio", command: "usb", args: ["mcp"] },
   codex: { command: "usb", args: ["mcp"] },
+  gemini: { command: "usb", args: ["mcp"] },
+  // OpenCode carries executable and argv in one array, tagged as a local server.
+  opencode: { type: "local", command: ["usb", "mcp"] },
 };
 
 // v1 surface matrix: project-scope configs only. Claude Code and Cursor share the
@@ -56,6 +59,10 @@ const AGENTS = {
     entry: ENTRIES.vscode },
   codex: { config: ".codex/config.toml", serversKey: "mcp_servers", format: "toml",
     entry: ENTRIES.codex },
+  gemini: { config: ".gemini/settings.json", serversKey: "mcpServers", format: "json",
+    entry: ENTRIES.gemini },
+  opencode: { config: "opencode.json", serversKey: "mcp", format: "json",
+    entry: ENTRIES.opencode },
 };
 
 // The engines a binding depends on. Their bytes are pinned at bind time, which
@@ -71,7 +78,7 @@ const USAGE = `usage: usb agent <command> [options]
   list                   show bindings recorded in usb.agents.json
 
   --agent <id>     agent to bind (default: claude-code)
-                   claude-code | cursor | vscode | codex
+                   claude-code | cursor | vscode | codex | gemini | opencode
   --project <dir>  project root (default: current directory)
   --server <name>  MCP server entry name (default: usb)
   --json           machine-readable output (schema ${SCHEMA})
