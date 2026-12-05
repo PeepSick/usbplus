@@ -67,7 +67,7 @@ jobs:
 
       - name: Keep the SARIF report as an artifact
         if: always() && hashFiles('secscan.sarif') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: secscan-sarif
           path: secscan.sarif
