@@ -167,6 +167,8 @@ usb agent bind   --agent claude-code    # writes .mcp.json
 usb agent bind   --agent cursor         # writes .cursor/mcp.json
 usb agent bind   --agent vscode         # writes .vscode/mcp.json
 usb agent bind   --agent codex          # writes .codex/config.toml (TOML, trusted projects only)
+usb agent bind   --agent gemini         # writes .gemini/settings.json
+usb agent bind   --agent opencode       # writes opencode.json (mcp.local, argv in one array)
 usb agent bind   --agent claude-code --dry-run --json   # plan only, writes nothing
 usb agent verify --agent claude-code    # 12 named checks; exit 0 clean, 1 drift, 2 cannot verify
 usb agent remove --agent claude-code    # restores the config byte-for-byte

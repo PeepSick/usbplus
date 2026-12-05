@@ -36,7 +36,7 @@ Delivery order:
 | 2 | TypeScript SDK | #38 |
 | 3 | MCP Server | #40 |
 | 4 | Plugin | #41, #42 |
-| 5 | agent integrations | Claude Code, Cursor, VS Code and Codex shipped (Codex trust-gated); other surfaces next |
+| 5 | agent integrations | Claude Code, Cursor, VS Code, Codex, Gemini CLI and OpenCode shipped (Codex trust-gated); other surfaces next |
 | 6 | marketplace distribution | stages 0–2 shipped (contract, verification, install/provenance/drift/remove); network distribution still out of scope |
 
 **Plugin lifecycle is complete.** `usb plugin install|verify|remove|list` shipped
