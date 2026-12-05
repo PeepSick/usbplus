@@ -462,8 +462,11 @@ function appendTomlBlock(config, spec, server) {
 /** True when the file already carries the block exactly as we would write it. */
 function hasCanonicalCodexHeader(text, server) {
   if (!text) return false;
-  const re = new RegExp(`^[ \\t]*\\[mcp_servers\\.${server}\\][ \\t]*$`, "m");
-  return re.test(text);
+  // No RegExp built from the argument: the server name comes from the command
+  // line, and a pattern assembled out of user input is an injection surface even
+  // when the name is already validated. Plain comparison is exact and cheap.
+  const header = `[mcp_servers.${server}]`;
+  return text.split(/\r?\n/).some((line) => line.trim() === header);
 }
 
 // --- Codex trust (observed, never granted) -----------------------------------
