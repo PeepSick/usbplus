@@ -53,6 +53,9 @@
 #   usb agent bind|verify|remove|list
 #                                  Bind the Repository Scanner to a coding agent
 #                                  (project-scope .mcp.json; read-only, no execution)
+#   usb market index|show|verify   Verify signed marketplace roots, manifests and
+#                                  offline bundles against a pinned authority key
+#                                  (verification only: no network, no install)
 #   usb version                    Show USB pack version
 #   usb --help                     Show this help
 #
@@ -2327,6 +2330,35 @@ cmd_agent() {
   node "$entry" "$@"
 }
 
+# --- marketplace (verification only) -----------------------------------------
+# Stage 1 of the marketplace: verify signed roots, manifests and offline bundles
+# against a caller-pinned authority key. No network, no install, no remove and no
+# execution live behind this entry point.
+usb_market_entry() {
+  if [ -n "${USB_MARKET_BIN:-}" ]; then
+    [ -f "$USB_MARKET_BIN" ] || { err "USB_MARKET_BIN points at a missing file"; return 1; }
+    printf '%s' "$USB_MARKET_BIN"
+    return 0
+  fi
+  local candidate="$USB_SELF_DIR/usb-market.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  return 1
+}
+
+cmd_market() {
+  if ! command -v node >/dev/null 2>&1; then
+    err "usb market needs node on PATH (the verification layer is part of the shared TypeScript SDK)"
+    exit 2
+  fi
+  local entry
+  if ! entry=$(usb_market_entry); then
+    err "the marketplace verification layer is not installed next to this CLI"
+    err "  (expected packages/cli/bin/usb-market.mjs; set USB_MARKET_BIN to override)"
+    exit 2
+  fi
+  node "$entry" "$@"
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2408,6 +2440,9 @@ case "${1:-}" in
   agent)
     shift
     cmd_agent "$@" ;;
+  market)
+    shift
+    cmd_market "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)

@@ -191,6 +191,25 @@ instead of silent.
 Binding grants no execution and no remediation — it only makes the scanner
 reachable.
 
+### Marketplace (verification only)
+
+```bash
+usb market index  --root index.json --sig index.json.sig --pubkey <hex>
+usb market show   --root index.json --sig index.json.sig \
+                  --manifest manifest.json --manifest-sig manifest.json.sig --pubkey <hex>
+usb market verify --bundle ./bundle --pubkey <hex>
+```
+
+Verifies the signed root, then the publisher manifest against the delegation in that
+root, or an offline bundle (root + manifests + artifacts) end to end. The authority
+key is **always** supplied by the caller (`--pubkey` or `USB_MARKET_PUBKEY`); nothing
+can establish its own trust anchor. `index` records the root sequence in
+`~/.usb-market/state.json` (override with `USB_MARKET_STATE`) and refuses a sequence
+that is not strictly higher, so a compromised catalog cannot roll you back.
+
+No network, no install, no remove and no execution: this is the verification layer,
+and `usb market verify` is how a bundle is checked without any connectivity.
+
 ### Update, policy, signed installers
 
 `usb update` stages the latest catalog copy of what you installed and classifies
