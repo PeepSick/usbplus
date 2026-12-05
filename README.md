@@ -976,7 +976,7 @@ shared contract core. Phased, design-first:
 | Agent binding: Claude Code · Cursor · VS Code · Codex · Gemini CLI · OpenCode | shipped (Gate A: bind only; Codex trust-gated) |
 | Other agent surfaces (Gemini CLI, OpenCode) | next |
 | Marketplace distribution | stages 0–2 shipped (contract, signed-root/manifest + offline-bundle verification, install/provenance/drift/remove) |
-| GUARDIAN adapter | contract in review — USB exports evidence, GUARDIAN decides (`docs/guardian-adapter-design.md`); remediation only through GUARDIAN's approval/policy/recovery |
+| GUARDIAN adapter | stages 1–2 shipped — USB exports `usb-findings/v1` evidence, GUARDIAN imports it and binds approvals to the finding (`evidence_ref`); remediation only through GUARDIAN's approval/policy/recovery (`docs/guardian-adapter-design.md`) |
 
 - Skill marketplace (built on the trust layer, not before it)
 - Verified skill badges (fingerprint-signed verdicts from phase 5)

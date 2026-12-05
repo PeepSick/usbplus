@@ -1,7 +1,9 @@
 # GUARDIAN adapter — contract (v1)
 
-Status: **contract only.** No code on either side yet. USB exports a findings document;
-GUARDIAN imports it by hand through its UI and decides everything else.
+Status: **shipped, stages 1–2.** USB exports the evidence document
+(`usb findings export --format guardian`, stage 1, PR #67) and GUARDIAN imports it by hand
+through its UI, binding approvals to the finding with `evidence_ref` (stage 2, GUARDIAN
+PR #1, merged 2026-12-05). Still no endpoint and never an agent-key intake.
 
 Predecessors: [`docs/roadmap.md`](roadmap.md) (the adapter boundary),
 [`docs/marketplace-design.md`](marketplace-design.md) (provenance, drift),
@@ -122,9 +124,10 @@ in that hash**. Then:
 - if `evidence_ref` is absent (an operation composed by hand), behaviour is exactly as
   today — the field is additive, not a new mandatory path.
 
-Until GUARDIAN ships that field, **USB makes no binding claim**: the export still works
-and GUARDIAN can show it as advisory context, but "this approval is based on that
-finding" is not asserted. That is the explicit v1 boundary, not an oversight.
+GUARDIAN shipped that field in stage 2 (PR #1): `evidence_ref` is part of the payload hash,
+so "this approval is based on that finding" is now asserted by GUARDIAN, and re-pointing or
+removing it invalidates the approval. On the USB side nothing changed — the export still
+claims no authority, and an operation composed by hand behaves exactly as before.
 
 ## Fail-closed rules
 
@@ -175,11 +178,11 @@ GUARDIAN side (import):
 
 ## Staging
 
-| Stage | Scope |
-|---|---|
-| 1 | `usb findings export` (offline, read-only) + the schema, with gates 1–12, 17–18 |
-| 2 | GUARDIAN-side import + `evidence_ref` in the payload hash, with gates 13–16 |
-| 3 | Optional: operator-token intake endpoint (never an agent key), if manual import hurts |
+| Stage | Scope | Status |
+|---|---|---|
+| 1 | `usb findings export` (offline, read-only) + the schema, with gates 1–12, 17–18 | shipped (#67) |
+| 2 | GUARDIAN-side import + `evidence_ref` in the payload hash, with gates 13–16 | shipped (GUARDIAN PR #1) |
+| 3 | Optional: operator-token intake endpoint (never an agent key), if manual import hurts | not started |
 
 No stage adds remediation authority to USB, and no stage copies USB's engine into
 GUARDIAN.
