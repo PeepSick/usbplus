@@ -1,7 +1,8 @@
 # Marketplace — design
 
-Status: design record for roadmap row 6. **No code in this change.** Implementation
-is staged, and stage 0 does not start before the schema decisions below are settled.
+Status: design **settled** — the five schema decisions below are accepted, so stage 0
+(schema + validator, no network) is next, then the frozen corpus, then stage 1.
+**No code in this change.**
 
 Predecessors: [`docs/coding-agent-binding.md`](coding-agent-binding.md) (the adapter
 contract), [`docs/coding-agent-binding-codex.md`](coding-agent-binding-codex.md) (the
@@ -86,13 +87,41 @@ The server is untrusted by construction: a compromised catalog host or CDN must 
 be able to make `usb` install or bind attacker-chosen artifacts. That property comes
 from the existing signature + hash + authority-pin chain, not from TLS.
 
-## Manifest: what an entry carries
+## Two levels of trust: the authority root, and publishers
 
-One schema for every artifact kind, with per-kind required fields:
+Decided: **detached signatures**, an **authority-signed root index**, and
+**publisher keys delegated by the authority** that each sign their own entry
+manifests. The point is blast radius: one compromised publisher key must not
+compromise the whole marketplace, and the authority key itself is never used to sign
+entries.
+
+```
+authority pin (embedded, hex)          <- the only key the client truly pins
+        │ verifies
+        ▼
+index.json  +  index.json.sig          <- authority-signed root
+        │ lists per publisher: key_id, fingerprint, scope, manifests prefix
+        ▼
+<publisher>/manifest.json + .sig       <- publisher-signed entry manifest
+        │ lists artifacts: path, sha256, size
+        ▼
+artifact bytes                         <- hashes verified after download
+```
+
+**Root index** — authority-signed, one per channel:
 
 | Field | Meaning |
 |---|---|
-| `schema` | `usb-market/v1` |
+| `schema` | `usb-market-root/v1` |
+| `channel`, `sequence` | channel name, monotonic sequence (rollback refused) |
+| `publishers[]` | `key_id`, `fingerprint` (hex), `scope`, `manifest_prefix`, `not_after` |
+| `revoked[]` | publisher key ids revoked by the authority, with reason |
+
+**Entry manifest** — publisher-signed, one per artifact version:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `usb-market-entry/v1` |
 | `kind` | `skill-pack` \| `plugin` \| `agent-adapter` \| `engine-set` |
 | `id`, `version` | stable identity, semver (downgrades refused by the trust state) |
 | `artifacts[]` | `path` + `sha256` + `size` for every byte installed |
@@ -100,7 +129,6 @@ One schema for every artifact kind, with per-kind required fields:
 | `gate` | **`A` only** — see below |
 | `requires` | `usb_cli`, `scanner`, `mcp` (1.x pin), `protocol` ranges |
 | `provides` | for adapters: `agent_ids[]`; for plugins: `capabilities[]` |
-| `signature` | detached Ed25519 over the exact manifest bytes, with `key_id` |
 
 **Gate B is not representable in the schema.** There is no field for execution,
 authorization or remediation rights: an entry that wants them cannot express them,
@@ -110,28 +138,51 @@ structurally, not by a reviewer remembering.
 For `agent-adapter` entries, `provides.agent_ids` must match the ids the installed
 CLI actually knows (`claude-code`, `cursor`, `vscode`, `codex`); an entry claiming an
 unknown agent id, writing outside its project scope, or declaring an entry shape the
-CLI would not emit is refused. The CLI stays the only writer.
+CLI would not emit is refused. The CLI stays the only writer. Adapters are
+**descriptors carried in the manifest** — no npm package, no second writer.
+
+### Delegated publisher keys
+
+Because the root delegates signing, the delegation itself is the attack surface:
+
+| Requirement | Enforcement |
+|---|---|
+| Key id **and** fingerprint pinned | the root names both; a manifest signed by a key whose fingerprint differs from the root's record is refused |
+| Authority **scoped** | each publisher entry carries the kinds, agent ids and capability ceiling it may sign; an entry exceeding its publisher's scope is refused |
+| Publisher cannot widen its own authority | scope lives in the authority-signed root only; a publisher manifest that claims more is a validation failure, not a negotiation |
+| Revocation | the root's `revoked[]` refuses that publisher immediately; the authority key's own revocation reuses the D2/D3/D4 stack |
+| Rotation is fail-closed | a new publisher key is accepted only from a root signed by the authority with a higher `sequence`; an old key keeps working only inside its `not_after` window, and never against a newer root that no longer lists it |
+| Entry signed by the wrong key | refused; the client takes the key from the root for that publisher, never from the manifest |
 
 ## Distribution integrity
 
-- **Detached signature over the index**, same construction as `engines.json`:
-  a client with the authority pin verifies bytes, not a URL.
-- **Per-artifact SHA-256**, so an index that is valid but swapped underneath is
+- **Detached signatures, never embedded**: `index.json` + `index.json.sig`,
+  `manifest.json` + `manifest.json.sig`, and a `.sig` per artifact where one is
+  distributed. Artifact and signature travel independently, so mirrors can copy them
+  separately — and a missing `.sig` is a refusal, not "trust the server".
+- **Two signatures to install anything**: the authority's root, then the publisher's
+  entry manifest. The client pins only the authority key; the publisher key comes
+  from the root, never from the artifact.
+- **Per-artifact SHA-256**, so a manifest that is valid but swapped underneath is
   caught at install time.
-- **Revocation and channel floors** reuse the trust stack (D2/D3/D4): revoked key,
-  rolled-back revocation list, or a catalog below the channel floor are refusals.
+- **Revocation and channel floors** reuse the trust stack (D2/D3/D4): revoked
+  publisher, rolled-back root `sequence`, or a channel below the floor are refusals.
 - **Reproducible artifacts**: the SBOM already shipped (`usb sbom`) is the audit
   trail for what was installed, by hash.
-- **Offline bundles** are first-class: a signed bundle that verifies offline is how
-  air-gapped and CI installs stay honest.
+- **Offline bundles are Stage 1, not later.** A bundle carries the signed root, the
+  signed publisher manifest, the artifacts, every `.sig`, and the authority trust
+  material (the pin plus the revocation snapshot it was verified against). Offline
+  verification pulls no new trust from the network: if the bundle cannot be verified
+  from what it contains and the pin, it is refused.
 
 ## Discovery without execution
 
 Discovery is a signed document, not a service call that decides what you see:
 
 ```
-usb market index                     # fetch + verify the index, print what verifies
+usb market index                     # fetch + verify the root, print what verifies
 usb market show <id> [--json]        # one entry: capabilities, requires, hashes
+usb market verify --bundle <dir|tgz> # verify a bundle offline, no network
 usb market install <id>[@version]    # verify, then hand off to the existing installer
 usb market verify                    # installed artifacts vs recorded hashes
 ```
@@ -158,30 +209,39 @@ back to a vulnerable release.
 
 | Threat | Mitigation |
 |---|---|
-| compromised catalog host / CDN | detached signature + per-artifact hashes; server is untrusted |
-| tampered index between fetch and install | verify bytes after fetch, hash after download |
+| compromised catalog host / CDN | detached signatures + per-artifact hashes; server is untrusted |
+| tampered index or manifest between fetch and install | verify exact bytes after fetch, hash after download |
+| **one compromised publisher key** | delegation: that publisher's manifests only; the authority root and other publishers stay valid |
+| **publisher exceeding its delegated scope** | scope lives in the authority-signed root; an entry beyond it is a validation failure |
+| **mirror stripping a `.sig`** | a missing signature is a refusal; artifacts without their `.sig` are not installable |
+| **root rollback / stale delegation** | root `sequence` is monotonic; a lower sequence is refused |
 | malicious adapter descriptor claiming rights | Gate B not representable; unknown agent ids refused; CLI is the only writer |
 | downgrade to a vulnerable version | high-water mark per id+channel |
-| revoked key still signing | revocation list + channel floor, fail-closed |
-| dependency-confusion / name squatting | stable id + authority pin; ids are namespaced by the publisher key |
+| revoked publisher still signing | root `revoked[]` refuses it; authority-key revocation reuses D2/D3/D4 |
+| dependency-confusion / name squatting | stable id + authority pin; ids namespaced by the publisher key |
 | "install" turning into "run" | install is verify + delegate; no artifact executes |
 
 ## Stages
 
 | Stage | Scope | Gate |
 |---|---|---|
-| 0 | schema + validator (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes |
-| 1 | signed index + `market index/show/verify` (network, verify-only) | tampered index, wrong key, revoked key, rollback, **unsigned** all refused; provenance record written and re-verified |
-| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance survives and `market verify` detects drift |
+| 0 | schema + validator for both levels (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes, a manifest signed by a key the root does not delegate, out-of-scope claims |
+| — | **frozen adversarial corpus** | schema fixed, fixtures byte-exact before any stage-1 code |
+| 1 | signed root + publisher manifests + `market index/show/verify`, **offline bundle verification** | tampered root/manifest, wrong key, wrong fingerprint, revoked publisher, root rollback, unsigned file, scope escape, and an unverifiable bundle all refused |
+| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift |
 
-Stage 2 does not start before stage 0's schema is frozen. GUARDIAN is **not** part of
-any stage.
+Stage 1 does not start before stage 0's schema is frozen (and its corpus with it).
+Stage 2 does not start before stage 1 verifies offline. GUARDIAN is **not** part of any
+stage.
 
-## Frozen fixtures — but only after the decisions
+## Frozen fixtures
 
-The Codex work proved the value of freezing the adversarial corpus before coding. Here
-the schema itself is still open, so the corpus is frozen **after** the decisions below,
-not with this document — freezing now would freeze guesses.
+The Codex work proved the value of freezing the adversarial corpus before coding. The
+schema decisions are now settled, so the corpus is frozen **next** — before stage 1
+code — covering at least: detached-signature absent, publisher fingerprint mismatch,
+entry signed by another publisher's key, scope escape (adapter claiming an unknown
+agent id, plugin claiming remediation), root sequence rollback, revoked publisher,
+and a bundle whose artifact hash disagrees with its manifest.
 
 ## Non-goals
 
@@ -191,15 +251,24 @@ not with this document — freezing now would freeze guesses.
 - GUARDIAN: remediation stays behind its own approval/policy/recovery layer;
 - a second scanner engine, in any artifact kind.
 
-## Decisions requested
+## Decisions (accepted)
 
-1. **Signature placement** — detached `.sig` beside the index (like `engines.json`),
-   or embedded per-entry signatures so entries can be mirrored independently?
-2. **Adapter packaging** — descriptor JSON inside the marketplace manifest only, or a
-   small npm package that ships the descriptor (installable via the existing channel)?
-3. **Index format** — one signed index per channel, or a signed root that points at
-   signed per-artifact manifests (delegation), given revocation already exists?
-4. **Publisher identity** — single authority key (today's model), or per-publisher
-   keys delegated by the authority (moves the pin problem to key distribution)?
-5. **Offline bundles** — in stage 1 or a later stage? They add real value for CI but
-   widen stage 1.
+| Question | Accepted | Why |
+|---|---|---|
+| Signature placement | **detached `.sig` per file** | artifact and signature are independent, mirror-friendly, and a missing `.sig` is trivially a refusal |
+| Adapter packaging | **descriptor inside the manifest** | no npm dependency, no second writer; the CLI keeps applying its own rules |
+| Index format | **authority root + per-entry publisher manifests** | one compromised publisher key must not compromise the marketplace |
+| Publisher identity | **keys delegated by the authority** | with pinned id + fingerprint, scope, revocation, fail-closed rotation, and no self-widening |
+| Offline bundles | **Stage 1** | offline verification of what was signed is the point of provenance, not a late bonus |
+
+Enforced consequences, recorded so a later stage cannot quietly relax them:
+
+- the client pins **only** the authority key; publisher keys come from the root;
+- the root is the **only** source of scope, so a publisher cannot widen its own reach;
+- rotation is accepted only from a higher `sequence` signed by the authority, and an
+  old key is valid only inside its `not_after` window;
+- a bundle must verify from its own contents plus the pin, with no network trust. This
+  is the strongest architectural boundary in the document: **the marketplace proves
+  where an artifact came from; it never grants what that artifact may do.** Execution
+  and authorization stay with the mechanisms that already own them, and remediation
+  stays with GUARDIAN.
