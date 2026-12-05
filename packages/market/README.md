@@ -102,13 +102,14 @@ carries its own `trust.authority_pubkey` is still refused without a pin.
 
 ## Tests
 
-`node scripts/check-market-schema.mjs` — **80 assertions**: both schemas independently,
-the strict-parser boundary (duplicate keys at top level, nested and inside arrays),
-canonical-form limits (safe integers, `-0`, floats, `NaN`, unsupported values, UTF-16
-key ordering), signature verification, delegation and scope, Gate A claims, unknown
-shapes, hashes and paths, compatibility, revocation/expiry/rollback, and offline
-bundle rules (including "a bundle cannot supply its own pin" and a duplicate key
-inside a nested manifest).
+`node scripts/check-market-schema.mjs` — **82 assertions**: both schemas independently,
+the strict-parser boundary (duplicate keys at top level, nested, inside arrays, in an
+entry, in a nested bundle manifest, and an escaped duplicate such as
+`{"a":1,"\u0061":2}`), canonical-form limits (safe integers, `-0`, floats, `NaN`,
+unsupported values, and key ordering proven to be UTF-16 code units rather than code
+points), signature verification, delegation and scope, Gate A claims, unknown shapes,
+hashes and paths, compatibility, revocation/expiry/rollback, and offline bundle rules
+(including "a bundle cannot supply its own pin").
 
 ## Not in stage 0
 

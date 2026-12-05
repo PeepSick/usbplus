@@ -134,6 +134,9 @@ async function main() {
   expectFail("duplicate: a duplicate key in an entry manifest is refused",
     verifyEntry(json(entryDoc()).replace('"provides":', '"provides":{"agent_ids":["cursor"]},"provides":'),
       "AAAA", entryCtx()), "duplicate key 'provides'");
+  // JSON escapes are decoded before keys are compared: '"\u0061"' IS "a".
+  expectFail("duplicate: an escaped duplicate key is refused",
+    parseJsonStrict('{"a":1,"\\u0061":2}'), "duplicate key 'a'");
   check("duplicate: reordered-but-unique keys are still accepted",
     parseJsonStrict('{"b":1,"a":2}').ok);
 
@@ -177,6 +180,20 @@ async function main() {
   const orderB = canonicalJson({ z: 1, é: 2 });
   check("canonical: key order is UTF-16 code unit order, not insertion order",
     orderA === orderB && orderA === '{"z":1,"é":2}', `${orderA} / ${orderB}`);
+
+  // UTF-16 code-unit order and Unicode code-point order genuinely disagree here:
+  // U+E000 is one code unit (0xE000), U+10000 is the surrogate pair D800 DC00, so
+  // by code units D800 < E000 (astral first) while by code point E000 < 10000
+  // (BMP first). Only a real UTF-16 comparison produces the expected string.
+  const bmp = "\uE000";
+  const astral = "\uD800\uDC00";
+  const utf16Order = canonicalJson({ [bmp]: 1, [astral]: 2 });
+  const expectedUtf16 = `{${JSON.stringify(astral)}:2,${JSON.stringify(bmp)}:1}`;
+  const codePointOrder = `{${JSON.stringify(bmp)}:1,${JSON.stringify(astral)}:2}`;
+  check("canonical: sorting is UTF-16 code units, not Unicode code points",
+    utf16Order === expectedUtf16 && utf16Order !== codePointOrder
+    && canonicalJson({ [astral]: 2, [bmp]: 1 }) === utf16Order,
+    `utf16=${JSON.stringify(utf16Order)} codePoint=${JSON.stringify(codePointOrder)}`);
   check("canonical: reordered keys produce identical bytes",
     canonicalBytes({ sequence: 7, channel: "stable", schema: ROOT_SCHEMA })
       .equals(canonicalBytes({ schema: ROOT_SCHEMA, channel: "stable", sequence: 7 })));
