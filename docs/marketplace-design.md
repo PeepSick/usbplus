@@ -1,9 +1,10 @@
 # Marketplace — design
 
-Status: **stages 0 and 1 shipped** on main. Stage 0 is the data contract
+Status: **stages 0, 1 and 2 shipped** on main. Stage 0 is the data contract
 (`packages/market`, 82 assertions); stage 1 is the verification layer
-(`usb market index|show|verify`, 26 assertions, offline). Stage 2 (install/remove and
-provenance) is next; no code for it exists yet.
+(`usb market index|show|verify`, 26 assertions, offline); stage 2 is the install
+layer (`usb market install|verify --installed|remove`, 27 assertions, offline) with
+provenance, drift reporting and safe removal. No network fetching exists yet.
 
 Predecessors: [`docs/coding-agent-binding.md`](coding-agent-binding.md) (the adapter
 contract), [`docs/coding-agent-binding-codex.md`](coding-agent-binding-codex.md) (the
@@ -229,7 +230,7 @@ back to a vulnerable release.
 | 0 | schema + validator for both levels (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes, a manifest signed by a key the root does not delegate, out-of-scope claims | **shipped** — `packages/market`, `scripts/check-market-schema.mjs` (82) |
 | — | **frozen adversarial corpus** | schema fixed, fixtures byte-exact before any stage-1 code | **built into** `scripts/check-market-cli.mjs`: inline, byte-exact fixtures for every refusal |
 | 1 | signed root + publisher manifests + `market index/show/verify`, **offline bundle verification** | tampered root/manifest, wrong key, wrong fingerprint, revoked publisher, root rollback, unsigned file, scope escape, and an unverifiable bundle all refused | **shipped** — `usb market`, `scripts/check-market-cli.mjs` (26) |
-| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift | **design in review** — [`marketplace-stage2-design.md`](marketplace-stage2-design.md) |
+| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift | **shipped** — `usb market`, `scripts/check-market-install.mjs` (27) |
 
 Stage 1 does not start before stage 0's schema is frozen (and its corpus with it).
 Stage 2 does not start before stage 1 verifies offline. GUARDIAN is **not** part of any
