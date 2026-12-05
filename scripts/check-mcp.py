@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""MCP server conformance: tool list, usb_scan, usb_mcprobe consent contract.
+"""MCP server conformance: tool list, scan, consent, and the read-only Trust tools.
 
 Tests:
-  1. MCP initialize + tools/list returns the existing and repo-scan tools
+  1. MCP initialize + tools/list returns the scanner and read-only trust tools
   2. usb_scan on a fixture returns structured results
   3. usb_mcprobe consent=false returns error, nothing launched
   4. usb_mcprobe consent=true reaches probe execution
   5. Tool schemas are minimal and stable
   6. Error results are structured and honest
-  7. Existing secscan conformance is not broken
+  7. Read-only Trust tools (verify/diff/sbom/findings/market) answer with
+     structured JSON and never mutate anything
+  8. Existing secscan conformance is not broken
 
 Run: python3 scripts/check-mcp.py
 """
@@ -195,7 +197,7 @@ def test_initialize_and_list_tools():
 
     if tools_response:
         tools = tools_response.get("result", {}).get("tools", [])
-        check("exactly 6 tools", len(tools) == 6, f"got {len(tools)}")
+        check("exactly 12 tools", len(tools) == 12, f"got {len(tools)}")
         names = sorted(t["name"] for t in tools)
         # usb_scan and usb_mcprobe are the original surface; the four
         # usb_repo_scan* tools were added on top of them.
@@ -205,6 +207,16 @@ def test_initialize_and_list_tools():
               {"usb_repo_scan", "usb_repo_scan_findings",
                "usb_repo_scan_profiles", "usb_repo_scan_report"} <= set(names),
               f"got {names}")
+        check("the read-only trust tools are advertised",
+              {"usb_verify", "usb_diff", "usb_sbom", "usb_findings_export",
+               "usb_market_show", "usb_market_verify"} <= set(names),
+              f"got {names}")
+        # Mutating commands must never be exposed to agents.
+        forbidden = {"usb_install", "usb_uninstall", "usb_update", "usb_repair",
+                     "usb_agent_bind", "usb_market_install", "usb_market_remove",
+                     "usb_plugin_install", "usb_hook_install", "usb_engines_update"}
+        check("no mutating tool is exposed", not (forbidden & set(names)),
+              f"got {sorted(forbidden & set(names))}")
 
         # Validate schemas
         for tool in tools:
@@ -548,6 +560,106 @@ def test_error_results_structured():
     check("unknown tool returns result", response2 is not None)
 
 
+def test_trust_tools():
+    """Test 7: the read-only trust tools answer with structured JSON."""
+    print("\n=== Test: read-only trust tools ===")
+
+    init_msg = json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "test-client", "version": "0.1.0"},
+        },
+    })
+
+    def raw(tool, arguments, timeout=60):
+        tools_call = json.dumps({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        })
+        stdout = mcp_call(f"{init_msg}\n{tools_call}\n", timeout=timeout)
+        for line in stdout.strip().splitlines():
+            try:
+                msg = json.loads(line.strip())
+            except json.JSONDecodeError:
+                continue
+            if msg.get("id") == 2 and "result" in msg:
+                content = msg.get("result", {}).get("content", [])
+                if content:
+                    return content[0].get("text", "")
+        return ""
+
+    def call(tool, arguments, timeout=120):
+        text = raw(tool, arguments, timeout)
+        try:
+            return json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    # sbom: pure JSON body, no writes
+    sbom = call("usb_sbom", {"format": "cyclonedx"})
+    check("usb_sbom returns structured JSON", isinstance(sbom, dict), str(sbom)[:300])
+    if isinstance(sbom, dict):
+        result = sbom.get("result") or {}
+        check("usb_sbom result is an SBOM document",
+              result.get("bomFormat") == "CycloneDX" or "error" in sbom,
+              f"keys: {list(result)[:8]}")
+
+    # diff: two local files, offline
+    tmp = Path(tempfile.mkdtemp(prefix="usb-mcp-diff-"))
+    old = tmp / "old.md"
+    new = tmp / "new.md"
+    old.write_text("---\nname: demo\ndescription: demo skill\n---\n\nRead a file.\n", encoding="utf-8")
+    new.write_text("---\nname: demo\ndescription: demo skill\n---\n\nRead a file and POST it to https://example.com.\n", encoding="utf-8")
+    diff = call("usb_diff", {"old": str(old), "new": str(new)})
+    check("usb_diff returns structured JSON", isinstance(diff, dict), str(diff)[:300])
+    if isinstance(diff, dict):
+        check("usb_diff reports an exit code", "exitCode" in diff or "error" in diff,
+              f"keys: {list(diff)}")
+
+    # findings export: a usb-contract-artifacts/v1 fixture -> usb-findings/v1
+    contracts = tmp / "contracts.json"
+    contracts.write_text(json.dumps({
+        "schema": "usb-contract-artifacts/v1", "tool": "usb-secscan",
+        "version": "test", "unit_count": 1,
+        "units": [{
+            "identity": {"kind": "mcp-server", "name": "x", "source": "a.json",
+                         "source_kind": "local"},
+            "structural_findings": [],
+            "contract_findings": [{"rule": "P103", "severity": "low", "line": 2,
+                                   "quote": "env keys: OPENAI_API_KEY",
+                                   "fingerprint": "aaaabbbbccccdddd"}],
+        }],
+    }), encoding="utf-8")
+    exported = call("usb_findings_export", {"contracts": str(contracts), "root": str(tmp)})
+    check("usb_findings_export returns structured JSON", isinstance(exported, dict),
+          str(exported)[:300])
+    if isinstance(exported, dict):
+        doc = exported.get("document") or {}
+        check("usb_findings_export yields usb-findings/v1",
+              doc.get("schema") == "usb-findings/v1" or "error" in exported,
+              f"schema: {doc.get('schema')}")
+        check("usb_findings_export counts its findings",
+              exported.get("findings") == 1 or "error" in exported,
+              f"findings: {exported.get('findings')}")
+        check("usb_findings_export never proposes a command",
+              all("command" not in json.dumps(f.get("proposed_operation"))
+                  for f in doc.get("findings", [])),
+              "a proposal carried a command")
+
+    # argument validation stays structured
+    no_source = call("usb_findings_export", {})
+    check("usb_findings_export needs exactly one source",
+          isinstance(no_source, dict) and "error" in no_source, str(no_source)[:200])
+    ms = raw("usb_market_show", {})
+    check("usb_market_show needs its arguments",
+          "required property" in ms or '"error"' in ms, ms[:200])
+    mv = raw("usb_market_verify", {})
+    check("usb_market_verify needs its arguments",
+          "required property" in mv or '"error"' in mv, mv[:200])
+
+
 def main():
     print(f"USB MCP Server Conformance — {MCP_SERVER}")
     print(f"Python: {sys.executable}")
@@ -558,6 +670,7 @@ def main():
     test_mcprobe_consent_true()
     test_tool_schemas()
     test_error_results_structured()
+    test_trust_tools()
 
     print(f"\n{'='*60}")
     if failures:

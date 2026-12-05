@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""usb mcp - MCP stdio server exposing USB scan and mcprobe as tools.
+"""usb mcp - MCP stdio server exposing USB's read-only tools.
 
 Thin transport layer over existing CLI tools. No new scanner logic,
-no new probe logic, no new capability taxonomy.
+no new probe logic, no new capability taxonomy, and - deliberately - no
+mutating commands: nothing here installs, updates, repairs, binds or
+writes to a workspace.
 
 Tools:
-  usb_scan      - deterministic skill contract scan (wraps usb secscan --json)
-  usb_mcprobe   - runtime MCP server observation (wraps usb mcprobe --json)
-                  REQUIRES consent=true; MCP transport is NOT a bypass.
+  usb_scan             - deterministic skill contract scan (wraps usb secscan --json)
+  usb_mcprobe          - runtime MCP server observation (wraps usb mcprobe --json)
+                         REQUIRES consent=true; MCP transport is NOT a bypass.
+  usb_repo_scan*       - read-only repository scanning (four views of one report)
+  usb_verify           - installed skills vs the install-time SHA-256 manifest
+  usb_diff             - capability/permission diff of two local skill versions
+  usb_sbom             - SBOM of installed skills (CycloneDX or SPDX), offline
+  usb_findings_export  - usb-findings/v1 evidence for GUARDIAN (temp file only)
+  usb_market_show      - verify a signed marketplace root and list what it offers
+  usb_market_verify    - verify an offline bundle, or re-hash an installed set
 
 Usage:
   python3 usb-mcp.py                  # stdio MCP server
@@ -25,6 +34,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from mcp import types
@@ -32,7 +42,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 TOOL = "usb-mcp"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SECSCAN = Path(__file__).resolve().parent / "usb-secscan.py"
 MCPROBE = Path(__file__).resolve().parent / "usb-mcprobe.py"
 
@@ -186,6 +196,145 @@ REPO_SCAN_REPORT_TOOL = types.Tool(
 
 
 # ---------------------------------------------------------------------------
+# Read-only Trust Layer tools (integrity, evidence, marketplace verification)
+# ---------------------------------------------------------------------------
+
+VERIFY_TOOL = types.Tool(
+    name="usb_verify",
+    description=(
+        "Verify installed skills against the install-time SHA-256 manifest. "
+        "Wraps `usb verify --json`. Reports modified / missing / unexpected "
+        "files; it does not repair or reinstall anything. Read-only."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "slug": {"type": "string", "description": "Verify a single installed skill"},
+            "target": {"type": "string", "description": "Restrict to one runtime target"},
+            "all": {
+                "type": "boolean",
+                "description": "Verify every pack and target (default: true when slug is omitted)",
+            },
+        },
+    },
+)
+
+DIFF_TOOL = types.Tool(
+    name="usb_diff",
+    description=(
+        "Capability and permission diff between two LOCAL skill versions. "
+        "Wraps `usb diff OLD NEW --json`. Offline and read-only: it compares "
+        "the two paths given and never fetches the catalog (the slug form of "
+        "`usb diff` downloads the latest version, so it is not exposed here)."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "old": {"type": "string", "description": "Path to the older skill file or directory"},
+            "new": {"type": "string", "description": "Path to the newer skill file or directory"},
+        },
+        "required": ["old", "new"],
+    },
+)
+
+SBOM_TOOL = types.Tool(
+    name="usb_sbom",
+    description=(
+        "Emit an SBOM of the installed skills: SHA-256, targets and observed/"
+        "declared capabilities. Wraps `usb sbom`. Offline, read-only, and it "
+        "prints to stdout instead of writing a file."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "format": {
+                "type": "string",
+                "enum": ["cyclonedx", "spdx"],
+                "description": "SBOM format (default: cyclonedx 1.5)",
+            },
+            "analysis": {
+                "type": "boolean",
+                "description": "Include capability analysis (default: true)",
+            },
+        },
+    },
+)
+
+FINDINGS_EXPORT_TOOL = types.Tool(
+    name="usb_findings_export",
+    description=(
+        "Export an existing scan report as usb-findings/v1 evidence for "
+        "GUARDIAN. Wraps `usb findings export --format guardian`. Offline and "
+        "read-only: the document is written to a temporary file, returned "
+        "inline, and deleted. Nothing is installed, imported or executed."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "report": {
+                "type": "string",
+                "description": "A usb-scanner-report/v1 JSON file (exactly one of report/contracts)",
+            },
+            "contracts": {
+                "type": "string",
+                "description": "A usb-contract-artifacts/v1 JSON file (exactly one of report/contracts)",
+            },
+            "root": {
+                "type": "string",
+                "description": "Scan root used to make paths relative (default: .)",
+            },
+        },
+        "required": [],
+    },
+)
+
+MARKET_SHOW_TOOL = types.Tool(
+    name="usb_market_show",
+    description=(
+        "Verify a signed marketplace root against a caller-pinned authority "
+        "key and show what it offers. Wraps `usb market show --json`. Offline: "
+        "no network, no install, nothing is written."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "root": {"type": "string", "description": "Authority-signed root index (JSON)"},
+            "sig": {"type": "string", "description": "Detached signature over the root"},
+            "pubkey": {
+                "type": "string",
+                "description": "Pinned authority key (32-byte hex); USB_MARKET_PUBKEY also works",
+            },
+        },
+        "required": ["root", "sig", "pubkey"],
+    },
+)
+
+MARKET_VERIFY_TOOL = types.Tool(
+    name="usb_market_verify",
+    description=(
+        "Verify an offline marketplace bundle (root, delegations, manifests, "
+        "artifacts) or re-hash an installed set and report drift. Wraps "
+        "`usb market verify --json`. Offline and read-only: a rolled-back root "
+        "is refused and drift is reported, never repaired."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "bundle": {"type": "string", "description": "Path to an offline bundle directory"},
+            "installed": {
+                "type": "boolean",
+                "description": "Re-verify what is installed against root + sig",
+            },
+            "root": {"type": "string", "description": "Root index (with installed=true)"},
+            "sig": {"type": "string", "description": "Root signature (with installed=true)"},
+            "pubkey": {"type": "string", "description": "Pinned authority key (32-byte hex)"},
+        },
+        "required": ["pubkey"],
+    },
+)
+
+
+# ---------------------------------------------------------------------------
 # Subprocess helpers
 # ---------------------------------------------------------------------------
 
@@ -330,6 +479,177 @@ def _run_mcprobe(target: str, consent: bool, timeout: float | None = None) -> di
 
 
 # ---------------------------------------------------------------------------
+# Read-only Trust Layer helpers
+# ---------------------------------------------------------------------------
+
+def _component(env_name: str, filename: str) -> Path | None:
+    """Locate a sibling CLI component, allowing the same env overrides usb.sh uses."""
+    override = os.environ.get(env_name)
+    if override:
+        candidate = Path(override)
+        return candidate if candidate.is_file() else None
+    candidate = Path(__file__).resolve().parent / filename
+    return candidate if candidate.is_file() else None
+
+
+def _missing_component(what: str, filename: str, env_name: str) -> dict:
+    return {
+        "ok": False,
+        "error": f"{what} ({filename}) is not installed next to this MCP server",
+        "hint": f"install the full CLI, or point {env_name} at {filename}",
+    }
+
+
+def _run_json_tool(cmd: list[str], timeout: int = 180) -> dict:
+    """Run a component that prints JSON; 0/1 are meaningful, anything else is an error."""
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "the command timed out"}
+    except OSError as exc:
+        return {"ok": False, "error": f"the command could not start: {exc}"}
+
+    stdout = (proc.stdout or "").strip()
+    payload = None
+    if stdout:
+        try:
+            payload = json.loads(stdout)
+        except ValueError:
+            start = stdout.find("{")
+            if start >= 0:
+                try:
+                    payload = json.loads(stdout[start:])
+                except ValueError:
+                    payload = None
+    if payload is None:
+        return {
+            "ok": False,
+            "exitCode": proc.returncode,
+            "error": "the command produced no JSON",
+            "stderr": (proc.stderr or "")[:2000],
+            "stdout": stdout[:2000],
+        }
+    return {
+        "ok": proc.returncode in (0, 1),
+        "exitCode": proc.returncode,
+        "result": payload,
+    }
+
+
+def _run_verify(slug: str | None, target: str | None, verify_all: bool) -> dict:
+    engine = _component("USB_INTEGRITY_BIN", "usb-integrity.py")
+    if not engine:
+        return _missing_component("the integrity engine", "usb-integrity.py", "USB_INTEGRITY_BIN")
+    cmd = [sys.executable, str(engine), "verify", "--json"]
+    if slug:
+        cmd.append(str(slug))
+    if verify_all or not slug:
+        cmd.append("--all")
+    if target:
+        cmd.extend(["--target", str(target)])
+    return _run_json_tool(cmd, timeout=240)
+
+
+def _run_diff(old: str, new: str) -> dict:
+    engine = _component("USB_INTEGRITY_BIN", "usb-integrity.py")
+    if not engine:
+        return _missing_component("the integrity engine", "usb-integrity.py", "USB_INTEGRITY_BIN")
+    cmd = [sys.executable, str(engine), "diff", str(old), str(new), "--json"]
+    return _run_json_tool(cmd)
+
+
+def _run_sbom(fmt: str, analysis: bool) -> dict:
+    engine = _component("USB_INTEGRITY_BIN", "usb-integrity.py")
+    if not engine:
+        return _missing_component("the integrity engine", "usb-integrity.py", "USB_INTEGRITY_BIN")
+    cmd = [sys.executable, str(engine), "sbom", "--format", fmt]
+    if not analysis:
+        cmd.append("--no-analysis")
+    return _run_json_tool(cmd)
+
+
+def _run_findings_export(report: str | None, contracts: str | None, root: str | None) -> dict:
+    entry = _component("USB_FINDINGS_BIN", "usb-findings.mjs")
+    if not entry:
+        return _missing_component("the findings exporter", "usb-findings.mjs", "USB_FINDINGS_BIN")
+    node = shutil.which("node")
+    if not node:
+        return {"ok": False, "error": "node is required to render usb-findings/v1 evidence"}
+
+    # The exporter writes exactly one file; it is a temp file that never leaves this call.
+    with tempfile.TemporaryDirectory(prefix="usb-findings-") as tmp:
+        out = Path(tmp) / "findings.json"
+        cmd = [node, str(entry), "export", "--format", "guardian",
+               "--root", str(root or "."), "--out", str(out)]
+        cmd.extend(["--report", str(report)] if report else ["--contracts", str(contracts)])
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", timeout=120,
+                stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "the export timed out"}
+        except OSError as exc:
+            return {"ok": False, "error": f"the export could not start: {exc}"}
+        if proc.returncode != 0 or not out.is_file():
+            return {
+                "ok": False,
+                "exitCode": proc.returncode,
+                "error": "the export refused to write a document",
+                "stderr": (proc.stderr or "")[:2000],
+            }
+        try:
+            document = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"the exported document is unreadable: {exc}"}
+        findings = document.get("findings", [])
+        return {
+            "ok": True,
+            "exitCode": proc.returncode,
+            "schema": document.get("schema"),
+            "findings": len(findings),
+            "advisory": sum(1 for f in findings if f.get("kind") == "advisory"),
+            "proposals": sum(1 for f in findings if f.get("proposed_operation")),
+            "document": document,
+        }
+
+
+def _run_market_show(root: str, sig: str, pubkey: str) -> dict:
+    entry = _component("USB_MARKET_BIN", "usb-market.mjs")
+    if not entry:
+        return _missing_component("the marketplace verifier", "usb-market.mjs", "USB_MARKET_BIN")
+    node = shutil.which("node")
+    if not node:
+        return {"ok": False, "error": "node is required to verify marketplace artifacts"}
+    cmd = [node, str(entry), "show", "--root", str(root), "--sig", str(sig),
+           "--pubkey", str(pubkey), "--json"]
+    return _run_json_tool(cmd)
+
+
+def _run_market_verify(bundle: str | None, installed: bool, root: str | None,
+                       sig: str | None, pubkey: str) -> dict:
+    entry = _component("USB_MARKET_BIN", "usb-market.mjs")
+    if not entry:
+        return _missing_component("the marketplace verifier", "usb-market.mjs", "USB_MARKET_BIN")
+    node = shutil.which("node")
+    if not node:
+        return {"ok": False, "error": "node is required to verify marketplace artifacts"}
+    cmd = [node, str(entry), "verify", "--pubkey", str(pubkey), "--json"]
+    if bundle:
+        cmd.extend(["--bundle", str(bundle)])
+    elif installed:
+        if not root or not sig:
+            return {"ok": False, "error": "installed=true needs root and sig"}
+        cmd.extend(["--installed", "--root", str(root), "--sig", str(sig)])
+    else:
+        return {"ok": False, "error": "pass bundle, or installed=true with root and sig"}
+    return _run_json_tool(cmd)
+
+
+# ---------------------------------------------------------------------------
 # MCP handlers
 # ---------------------------------------------------------------------------
 
@@ -337,7 +657,8 @@ def _run_mcprobe(target: str, consent: bool, timeout: float | None = None) -> di
 async def handle_list_tools() -> list[types.Tool]:
     return [USB_SCAN_TOOL, USB_MCPROBE_TOOL, REPO_SCAN_TOOL,
             REPO_SCAN_PROFILES_TOOL, REPO_SCAN_FINDINGS_TOOL,
-            REPO_SCAN_REPORT_TOOL]
+            REPO_SCAN_REPORT_TOOL, VERIFY_TOOL, DIFF_TOOL, SBOM_TOOL,
+            FINDINGS_EXPORT_TOOL, MARKET_SHOW_TOOL, MARKET_VERIFY_TOOL]
 
 
 @server.call_tool()
@@ -410,6 +731,65 @@ async def handle_call_tool(
             return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
         return [types.TextContent(type="text",
                                   text=json.dumps(result["report"], ensure_ascii=False, indent=2))]
+
+    if name == "usb_verify":
+        slug = arguments.get("slug")
+        verify_all = arguments.get("all")
+        result = _run_verify(
+            str(slug) if slug else None,
+            str(arguments["target"]) if arguments.get("target") else None,
+            True if verify_all is None else bool(verify_all),
+        )
+        return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+
+    if name == "usb_diff":
+        old, new = arguments.get("old"), arguments.get("new")
+        if not old or not new:
+            return [types.TextContent(type="text", text=json.dumps({"error": "old and new are required"}))]
+        result = _run_diff(str(old), str(new))
+        return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+
+    if name == "usb_sbom":
+        fmt = str(arguments.get("format", "cyclonedx"))
+        if fmt not in ("cyclonedx", "spdx"):
+            return [types.TextContent(type="text", text=json.dumps({"error": f"unknown format: {fmt}"}))]
+        analysis = arguments.get("analysis")
+        result = _run_sbom(fmt, True if analysis is None else bool(analysis))
+        return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+
+    if name == "usb_findings_export":
+        report = arguments.get("report")
+        contracts = arguments.get("contracts")
+        if bool(report) == bool(contracts):
+            return [types.TextContent(type="text", text=json.dumps({
+                "error": "pass exactly one of report or contracts",
+            }))]
+        result = _run_findings_export(
+            str(report) if report else None,
+            str(contracts) if contracts else None,
+            str(arguments["root"]) if arguments.get("root") else None,
+        )
+        return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+
+    if name == "usb_market_show":
+        root, sig, pubkey = arguments.get("root"), arguments.get("sig"), arguments.get("pubkey")
+        if not root or not sig or not pubkey:
+            return [types.TextContent(type="text", text=json.dumps({"error": "root, sig and pubkey are required"}))]
+        result = _run_market_show(str(root), str(sig), str(pubkey))
+        return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+
+    if name == "usb_market_verify":
+        pubkey = arguments.get("pubkey")
+        if not pubkey:
+            return [types.TextContent(type="text", text=json.dumps({"error": "pubkey is required"}))]
+        result = _run_market_verify(
+            str(arguments["bundle"]) if arguments.get("bundle") else None,
+            bool(arguments.get("installed")),
+            str(arguments["root"]) if arguments.get("root") else None,
+            str(arguments["sig"]) if arguments.get("sig") else None,
+            str(pubkey),
+        )
+        return [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
 
     return [types.TextContent(
         type="text",

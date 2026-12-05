@@ -836,7 +836,13 @@ USB ships **two MCP surfaces** — different transports, different jobs:
 | Surface | Transport | Tools | Job |
 |---|---|---|---|
 | Catalog MCP | HTTP JSON-RPC 2.0 over `/api/mcp` | `usb_search`, `usb_get_skill`, `usb_audit_skill`, `usb_render_install` | Remote catalog — find skills, audit a definition, render install scripts |
-| CLI MCP | stdio (`usb mcp`) | `usb_scan`, `usb_mcprobe`, `usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report` | Local security — contract-scan skill dirs/repos, scan a repository, probe MCP servers |
+| CLI MCP | stdio (`usb mcp`) | `usb_scan`, `usb_mcprobe`, `usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report`, `usb_verify`, `usb_diff`, `usb_sbom`, `usb_findings_export`, `usb_market_show`, `usb_market_verify` | Local security and integrity — contract-scan skill dirs/repos, scan a repository, probe MCP servers, verify installed files, diff two versions, emit an SBOM, export GUARDIAN evidence, verify marketplace artifacts |
+
+The CLI MCP surface is **read-only by construction**: the tools wrap existing commands and
+add no new logic, and nothing that mutates — `install`, `uninstall`, `update`, `repair`,
+`agent bind`, `market install`, `plugin install`, `hook`, `engines update` — is exposed.
+`usb_findings_export` writes a temporary file, returns the document inline, and deletes it;
+`usb_market_verify` refuses a rolled-back root and reports drift instead of repairing it.
 
 ## Who ships with USB
 
