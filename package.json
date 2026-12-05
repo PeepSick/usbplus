@@ -53,6 +53,6 @@
     "sharp": "^0.35.5",
     "baseline-browser-mapping": ">=2.11.0",
     "source-map-js": ">=1.2.2",
-    "minimatch": "^11.0.5"
+    "minimatch": "^11.0.10"
   }
 }
