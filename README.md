@@ -1,25 +1,20 @@
-# USB — Universal Systems Bridge
+# USB+ — Universal Systems Bridge
 
-USB is an open-source trust layer for AI capabilities.
+**Security, trust and interoperability infrastructure for AI agents.**
 
-**Does this skill or MCP server actually do what it claims?** USB discovers skills,
-MCP servers, agents, and commands inside repositories, compares declared behavior
-with observable evidence using `secscan`, observes live MCP servers with `mcprobe`,
-keeps installed skills tamper-evident with `verify` / `lock` / `diff` / `repair`,
-and delivers inspectable artifacts across agent runtimes.
+USB+ helps developers discover, inspect, verify and connect AI capabilities across agent runtimes.
 
-The same trust work now runs in both directions: a **Repository Scanner** with one
-read-only engine behind the CLI, the TypeScript SDK, MCP tools and an installable
-plugin — and **agent binding**, which registers that scanner with Claude Code,
-Cursor or VS Code in one command, without granting either of them a way to act.
+- **Security Scanner** — Read-only repository scanning for exposed secrets and security findings.
+- **Trust Layer** — Verify declared capabilities, observe MCP behavior with explicit consent, and detect integrity drift.
+- **Six Agent Integrations** — Claude Code, Cursor, VS Code, Codex, Gemini CLI and OpenCode.
+- **Verified Marketplace** — Signed artifacts, publisher delegation, offline verification, provenance and rollback protection.
+- **Plugin Lifecycle** — Validated installation, integrity verification and controlled removal.
+- **Skills Ecosystem** — One portable skill format across 16 targets.
 
-<p align="center">
-  <img src="public/usblg.png" alt="USB — Universal Systems Bridge" width="600">
-</p>
+One bridge for agent security, trust and interoperability.
 
 <p align="center">
-  <b>One bridge for AI capabilities, runtimes and trust.</b><br>
-  Find them in any repo. Verify what they actually do. Install them anywhere.
+  <img src="public/usblg.png" alt="USB+ — Universal Systems Bridge" width="600">
 </p>
 
 <p align="center">
@@ -44,12 +39,126 @@ Cursor or VS Code in one command, without granting either of them a way to act.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · Codex · Gemini CLI · OpenCode · MIT</sub>
+  <sub>v1.2.0 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · MIT</sub>
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quick Start</a> · <a href="docs/">Documentation</a> · <a href="https://github.com/PeepSick/usbplus">GitHub</a>
 </p>
 
 ---
 
-<sub><b>Contents</b> · <a href="#quickstart">Quickstart</a> · <a href="#why-a-systems-bridge">Why a systems bridge?</a> · <a href="#the-trust-layer">Trust Layer</a> · <a href="#repository-scanner">Repository Scanner</a> · <a href="#plugins">Plugins</a> · <a href="#agent-binding">Agent binding</a> · <a href="#how-it-works">How it works</a> · <a href="#supported-targets">Targets</a> · <a href="#installing-skills">Installing</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#who-ships-with-usb">Who ships</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+<sub><b>Contents</b> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+
+## Core capabilities
+
+| Capability | What it does | Detail |
+|---|---|---|
+| **Security Scanner** | One read-only engine scans a repository for high-signal secrets; files are opened `r` only and symlinks are never followed. Runs from the CLI, the SDK, MCP tools and a plugin. | [Repository Scanner](#repository-scanner) |
+| **Trust Layer** | Compares what a capability *claims* with what it observably does (`secscan`), observes live MCP servers with explicit consent (`mcprobe`), and keeps installed artifacts tamper-evident (`verify`/`lock`/`diff`). | [The Trust Layer](#the-trust-layer) |
+| **Agent Binding** | Registers the scanner with a coding agent in one command. **Bind only**: a bound agent may *call* the scanner, never execute repository code or authorize a fix. | [Agent binding](#agent-binding) |
+| **Verified Marketplace** | Signed roots and publisher manifests, offline bundle verification, provenance, drift reporting and rollback protection. Install delegates to the existing writers; it never runs an artifact. | [Verified Marketplace](#verified-marketplace) |
+| **Plugin Lifecycle** | Validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory. Installed is not runnable. | [Plugins](#plugins) |
+| **Skills Ecosystem** | One portable skill format delivered across 16 runtime targets, with the same contract checks applied before install. | [Supported targets](#supported-targets) |
+
+## Six agent integrations
+
+The same scanner, bound to six surfaces under one contract. The entry each binding
+writes is minimal — no `env`, no absolute paths, no permission keys — and `verify`
+re-reads it through the same MCP adapter the scanner uses.
+
+| Agent | Config (project scope) | Shape |
+|---|---|---|
+| Claude Code | `.mcp.json` | `mcpServers.<name>`: `command`, `args` |
+| Cursor | `.cursor/mcp.json` | `mcpServers.<name>` |
+| VS Code | `.vscode/mcp.json` | `servers.<name>` + required `type: "stdio"` |
+| Codex | `.codex/config.toml` | `[mcp_servers.<name>]` (TOML, **trusted projects only**) |
+| Gemini CLI | `.gemini/settings.json` | `mcpServers.<name>` |
+| OpenCode | `opencode.json` | `mcp.<name>`: `{type: "local", command: [argv…]}` |
+
+**Gate A only.** Binding grants reach to the scanner, never execution, authorization
+or remediation — those remain separate mechanisms, and remediation stays GUARDIAN's.
+Codex is additionally trust-gated: USB refuses to write where Codex itself would not
+load the file, and never grants trust on the user's behalf.
+
+```bash
+usb agent bind   --agent claude-code   # writes .mcp.json
+usb agent verify --agent claude-code   # 12 named checks, read back by the scanner
+usb agent remove --agent claude-code   # restores the config byte-for-byte
+```
+
+Full design and the conformance rules: [`docs/coding-agent-binding.md`](docs/coding-agent-binding.md).
+
+## Repository and MCP security
+
+`secscan` is the contract verifier: it discovers skills, MCP server configs, agents
+and commands inside a repository and names the evidence (`file:line`) behind one
+deterministic verdict — never "safe/unsafe". `mcprobe` performs the MCP handshake
+against a server **only with explicit consent**, records the tools it exposes, and
+never calls a tool. `repo-scan` is the read-only secret scanner, one engine behind
+the CLI, SDK, MCP tools and the plugin.
+
+```bash
+usb secscan                 # project-local skills and MCP configs
+usb secscan --repo owner/repo
+usb mcprobe --yes .         # consent required; nothing is contacted without it
+usb repo-scan --json        # usb-scanner-report/v1, exit 0/1/2
+```
+
+Read more: [The Trust Layer](#the-trust-layer) · [Repository Scanner](#repository-scanner).
+
+## Verified Marketplace
+
+Distribution with a verification chain, not a store: the client pins **one authority
+key**, the authority-signed root delegates per-publisher keys, and each publisher signs
+its own manifests. Verification works **offline**, provenance records what was actually
+installed, drift is reported rather than repaired, and a rolled-back root is refused.
+
+```bash
+usb market index  --root index.json --sig index.json.sig --pubkey <hex>
+usb market verify --bundle ./bundle --pubkey <hex>       # fully offline
+usb market install --root … --sig … --manifest … --manifest-sig … --pubkey <hex>
+usb market verify --installed --root … --sig … --pubkey <hex>   # drift + trust state
+usb market remove --id <id>
+```
+
+Installing delegates to the existing writers (plugins) or places verified bytes
+(adapter descriptors); a kind without a secure local install path is refused by name,
+and `market install` never binds. Network distribution is deliberately out of scope.
+
+Design: [`docs/marketplace-design.md`](docs/marketplace-design.md) ·
+[`docs/marketplace-stage2-design.md`](docs/marketplace-stage2-design.md).
+
+## Plugin lifecycle
+
+A plugin is an installable capability, not an engine: a read-only contract enforced by
+the validator (`filesystem: read-only`, `network: false`, `execute: false`,
+`remediation: false`). Install validates before writing and is atomic, `verify`
+re-checks the recorded sha256, `remove` deletes only that plugin's directory.
+**Installed is not runnable.**
+
+```bash
+usb plugin install --manifest plugin.json
+usb plugin verify usb-repo-scan
+usb plugin remove usb-repo-scan
+```
+
+Detail: [Plugins](#plugins).
+
+## Skills ecosystem
+
+The 529-skill catalog and the 16-target installer are a **feature of the platform**,
+not its definition: skills are distributed with signed installers, SHA-256 manifests
+and the same contract checks the scanner applies to everything else.
+
+```bash
+usb install                 # the whole pack, into a detected runtime
+usb install web-dev         # a curated preset
+usb search postgres
+usb verify --all            # drift against the install-time manifest
+```
+
+Detail: [Supported targets](#supported-targets) · [Installing skills](#installing-skills).
 
 ## Quickstart
 
@@ -688,7 +797,7 @@ Already trust the publisher? One line, no review step: `curl -fsSL https://usbpl
 | `usb engines [status\|update]` | Signed python engines a single-file curl install fetches on first use (Ed25519 + SHA-256) |
 | `usb mcp` | Start the stdio MCP server for AI agents |
 | `usb plugin install\|verify\|remove\|list` | Plugin lifecycle: validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory |
-| `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor, VS Code or Codex (project scope, read-only, no execution); `bind --dry-run` prints the plan |
+| `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor, VS Code, Codex, Gemini CLI or OpenCode (project scope, read-only, no execution); `bind --dry-run` prints the plan |
 | `usb market index\|show\|verify\|install\|remove` | Verify signed roots, publisher manifests and offline bundles against a caller-pinned authority key; install (delegating to the existing plugin writer for plugins, placing verified bytes for adapters), re-verify installed files for drift, and remove only provenance-owned files. No network fetch |
 | `usb version` | Print version, latest release, and update check (`/api/version`) |
 
@@ -797,11 +906,12 @@ PR; a second workflow repeats the live-site checks daily on a schedule.
 
 ### Status
 
-**v1.2.0** — current release. Universal Systems Bridge: the 529-skill catalog, the
-16-target installer, the Trust Layer (`secscan` contract verification, `mcprobe`
-runtime observation, MCP server), and the Repository Security Platform taking shape
-on the same core — a read-only Repository Scanner behind the CLI, SDK, MCP tools and
-an installable plugin, plus agent binding for Claude Code, Cursor and VS Code.
+**v1.2.0** — current release. Universal Systems Bridge: the Repository Scanner, the
+Trust Layer (`secscan` contract verification, `mcprobe` runtime observation, MCP
+server), agent binding on six surfaces (Claude Code, Cursor, VS Code, Codex, Gemini
+CLI, OpenCode), the verified Marketplace (signed roots and publisher manifests, offline
+bundles, provenance, drift, rollback), the plugin lifecycle, and the 529-skill /
+16-target skills ecosystem underneath.
 **Lineage:** the project shipped v0.x as Universal Skill Bridge; that line is frozen
 and stays online at [PeepSick/usb](https://github.com/PeepSick/usb) for existing
 installs.
