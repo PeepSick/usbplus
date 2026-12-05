@@ -105,7 +105,7 @@ implementation PR must re-confirm the format against that agent's current docs
 | Claude Code | `.mcp.json` (project), `~/.claude.json` (user) | `mcpServers.<name>`: `command`, `args`, `env` | already parsed by the scanner (`MCP_CONFIG_RELPATHS`); **bound in v1** |
 | Cursor | `.cursor/mcp.json`, `~/.cursor/mcp.json` | `mcpServers.<name>` (+ `mcpAllowlist` permissions) | already parsed; **bound in v1** |
 | VS Code | `.vscode/mcp.json` | `servers.<name>` (+ required `type`, + `inputs`) | already parsed; **bound in v1** — key is `servers`, not `mcpServers` |
-| Codex | `~/.codex/config.toml` (user), `.codex/config.toml` (project, **trusted projects only**) | `[mcp_servers.<name>]` in TOML | **not parsed today** — parser gap; separate design: [`coding-agent-binding-codex.md`](coding-agent-binding-codex.md) |
+| Codex | `~/.codex/config.toml` (user), `.codex/config.toml` (project, **trusted projects only**) | `[mcp_servers.<name>]` in TOML | parsed by the engine (stage 0); **bound in v1** — trust-gated, see [`coding-agent-binding-codex.md`](coding-agent-binding-codex.md) |
 | Gemini CLI | its settings file | `mcpServers.<name>` (to confirm) | not parsed today |
 | OpenCode | `opencode.json` | `mcp.<name>`, local command form | partly parsed (agent format); `mcp` block not parsed |
 
@@ -189,8 +189,10 @@ unrecognized config shape* — v1 does not execute the agent to probe a version
 3. **VS Code** — `servers`, not `mcpServers`, plus a required `type: "stdio"`;
    the one real shape difference, so it is its own adapter and fixture rather
    than a branch inside another. **Shipped in v1.**
-4. **Codex** — TOML, so it needs a parser and a writer; second wave precisely
-   because the safety net (scanner reading the result) does not exist yet.
+4. **Codex** — TOML under `[mcp_servers.<name>]`, and additionally trust-gated by
+   Codex itself. **Shipped in v1**, with its own design record
+   ([`coding-agent-binding-codex.md`](coding-agent-binding-codex.md)) and a frozen
+   adversarial corpus.
 5. **Gemini CLI, OpenCode, others** — after their fixtures exist.
 
 ## Non-goals
@@ -229,11 +231,11 @@ tests. **Gate B is not in that PR.**
 `usb agent bind|verify|remove|list` (`packages/cli/bin/usb-agent-bind.mjs`),
 conformance in `scripts/check-agent-bind.mjs`:
 
-- **Three adapters: Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), VS Code
-  (`.vscode/mcp.json`)**, all project scope. Claude Code and Cursor share the
-  `mcpServers` shape and differ only in path; VS Code writes `servers` and needs
-  `type: "stdio"`, which is exactly why the entry is per-agent rather than one
-  constant. Codex is absent on purpose (TOML).
+- **Four adapters: Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), VS Code
+  (`.vscode/mcp.json`) and Codex (`.codex/config.toml`)**, all project scope.
+  Claude Code and Cursor share the `mcpServers` shape and differ only in path; VS Code
+  writes `servers` and needs `type: "stdio"`; Codex is TOML and is trust-gated by
+  Codex itself. That is why the entry is per-agent rather than one constant.
 - **The entry stays minimal** — `{"command": "usb", "args": ["mcp"]}`, plus
   `type: "stdio"` where the agent's schema demands it: no `env`, no absolute path,
   no permission keys. The CLI then applies its own dependency guards, so a binding

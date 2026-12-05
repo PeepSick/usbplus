@@ -34,23 +34,28 @@ const DEFAULT_SERVER = "usb";
 
 // The entry this command writes, per agent. Still no `env`, no absolute path and
 // no permission keys anywhere: VS Code is the only surface that needs a shape
-// field (`type: "stdio"`) because its schema requires it. Nothing here grants
-// reach — the CLI applies its own dependency guards at run time.
+// field (`type: "stdio"`) because its schema requires it, and Codex takes the
+// same command/args pair in TOML. Nothing here grants reach — the CLI applies
+// its own dependency guards at run time.
 const ENTRIES = {
   "claude-code": { command: "usb", args: ["mcp"] },
   cursor: { command: "usb", args: ["mcp"] },
   vscode: { type: "stdio", command: "usb", args: ["mcp"] },
+  codex: { command: "usb", args: ["mcp"] },
 };
 
 // v1 surface matrix: project-scope configs only. Claude Code and Cursor share the
-// `mcpServers` shape; VS Code really differs (`servers`, plus a required `type`),
-// which is why it is its own adapter rather than a branch inside another. Codex
-// is TOML and stays out until TOML has its own test surface.
+// `mcpServers` shape; VS Code really differs (`servers`, plus a required `type`);
+// Codex is TOML and is additionally trust-gated by Codex itself.
 const AGENTS = {
-  "claude-code": { config: ".mcp.json", serversKey: "mcpServers",
+  "claude-code": { config: ".mcp.json", serversKey: "mcpServers", format: "json",
     entry: ENTRIES["claude-code"] },
-  cursor: { config: ".cursor/mcp.json", serversKey: "mcpServers", entry: ENTRIES.cursor },
-  vscode: { config: ".vscode/mcp.json", serversKey: "servers", entry: ENTRIES.vscode },
+  cursor: { config: ".cursor/mcp.json", serversKey: "mcpServers", format: "json",
+    entry: ENTRIES.cursor },
+  vscode: { config: ".vscode/mcp.json", serversKey: "servers", format: "json",
+    entry: ENTRIES.vscode },
+  codex: { config: ".codex/config.toml", serversKey: "mcp_servers", format: "toml",
+    entry: ENTRIES.codex },
 };
 
 // The engines a binding depends on. Their bytes are pinned at bind time, which
@@ -66,13 +71,18 @@ const USAGE = `usage: usb agent <command> [options]
   list                   show bindings recorded in usb.agents.json
 
   --agent <id>     agent to bind (default: claude-code)
+                   claude-code | cursor | vscode | codex
   --project <dir>  project root (default: current directory)
   --server <name>  MCP server entry name (default: usb)
   --json           machine-readable output (schema ${SCHEMA})
   --dry-run        print the plan, write nothing (bind only)
 
 Binding is project-scope and read-only: it never runs a scan, never launches the
-agent and never grants execution or remediation.`;
+agent and never grants execution or remediation.
+
+Codex is additionally trust-gated: its project config is only loaded in projects
+the user has trusted, so binding requires an explicit trust_level = "trusted" in
+the user-level Codex config. USB never grants trust itself.`;
 
 class Refusal extends Error {
   constructor(message, exitCode = 2) {
@@ -214,6 +224,87 @@ function pinEngine() {
   };
 }
 
+// --- TOML (Codex) ------------------------------------------------------------
+// TOML is never re-serialized: bind appends one block at end of file and leaves
+// every existing byte in place. tomllib (Python 3.11+, stdlib) is the only
+// parser of record, reached through the same interpreter resolution the scanner
+// uses — a second, hand-rolled parser in this file would be a security bug, not
+// a convenience.
+const TOML_VIEW = `
+import json, sys
+try:
+    import tomllib
+except ImportError:
+    print(json.dumps({"ok": False, "error": "python 3.11+ is required (tomllib)"}))
+    raise SystemExit(0)
+try:
+    with open(sys.argv[1], "rb") as fh:
+        raw = fh.read()
+except OSError as exc:
+    print(json.dumps({"ok": False, "missing": True, "error": str(exc)}))
+    raise SystemExit(0)
+if raw.startswith(b"\\xef\\xbb\\xbf"):
+    print(json.dumps({"ok": False, "error": "byte order mark is not valid TOML"}))
+    raise SystemExit(0)
+try:
+    doc = tomllib.loads(raw.decode("utf-8"))
+except Exception as exc:
+    print(json.dumps({"ok": False, "error": str(exc)}))
+    raise SystemExit(0)
+servers = doc.get("mcp_servers")
+projects = doc.get("projects")
+print(json.dumps({
+    "ok": True,
+    "servers_is_table": servers is None or isinstance(servers, dict),
+    "servers": servers if isinstance(servers, dict) else {},
+    "projects": projects if isinstance(projects, dict) else {},
+}))
+`;
+
+/** Validate + describe a TOML file with the one parser of record. */
+function tomlView(file) {
+  const python = pythonCommand();
+  const run = spawnSync(python, ["-c", TOML_VIEW, file],
+    { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  if (run.error) {
+    throw new Refusal(`could not run the TOML validator: ${run.error.message}`);
+  }
+  let view;
+  try {
+    view = JSON.parse(String(run.stdout).trim());
+  } catch {
+    throw new Refusal(
+      `could not read the TOML view of ${file}: ${String(run.stderr || "").trim().slice(0, 200)}`);
+  }
+  return view;
+}
+
+/** CRLF or LF. Mixed endings are refused: preserving them is ambiguous. */
+function detectEol(bytes, file) {
+  let crlf = 0;
+  let lf = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] === 0x0a) {
+      if (i > 0 && bytes[i - 1] === 0x0d) crlf += 1;
+      else lf += 1;
+    }
+  }
+  if (crlf && lf) {
+    throw new Refusal(
+      `${file} mixes CRLF and LF line endings; refusing to append because the ` +
+      "existing style cannot be preserved unambiguously");
+  }
+  return crlf ? "\r\n" : "\n";
+}
+
+const sortedJson = (value) => JSON.stringify(value, (key, val) => (
+  val && typeof val === "object" && !Array.isArray(val)
+    ? Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]))
+    : val));
+
+/** Semantic equality, not textual: key order and quoting are not meaning. */
+const sameTable = (a, b) => sortedJson(a) === sortedJson(b);
+
 // --- config reading ----------------------------------------------------------
 
 /** Strip comments and trailing commas, so JSONC is *detected* rather than rewritten. */
@@ -298,12 +389,132 @@ function readSidecar(root) {
 const findBinding = (sidecar, agent, server) =>
   sidecar.bindings.find((b) => b.agent === agent && b.server === server) ?? null;
 
-const sameEntry = (a, b) =>
-  a && b &&
-  a.command === b.command &&
-  Array.isArray(a.args) && Array.isArray(b.args) &&
-  a.args.length === b.args.length &&
-  a.args.every((v, i) => v === b.args[i]);
+// --- format dispatch ---------------------------------------------------------
+
+/**
+ * Read one agent config through the parser its format deserves, and return the
+ * same shape for both: { exists, text, bytes, servers, eol }.
+ *
+ * JSON is rewritten as a whole document (it carries no comments); TOML is only
+ * ever appended to, so it keeps `bytes` and `eol` for the writer.
+ */
+function readAgentConfig(configPath, spec, snippet) {
+  if (spec.format === "toml") {
+    let stat = null;
+    try {
+      stat = fs.lstatSync(configPath);
+    } catch {
+      stat = null;
+    }
+    if (!stat) {
+      return { exists: false, text: null, bytes: null, servers: {}, eol: "\n" };
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Refusal(`config is a symlink, refusing to write through it: ${configPath}`);
+    }
+    if (!stat.isFile()) throw new Refusal(`config is not a regular file: ${configPath}`);
+
+    const bytes = fs.readFileSync(configPath);
+    const eol = detectEol(bytes, configPath);
+    const view = tomlView(configPath);
+    if (!view.ok) {
+      if (view.missing) {
+        return { exists: false, text: null, bytes: null, servers: {}, eol: "\n" };
+      }
+      throw new Refusal(
+        `${configPath} is not valid TOML; refusing to rewrite it (${view.error})`);
+    }
+    if (!view.servers_is_table) {
+      throw new Refusal(
+        `${configPath} has an 'mcp_servers' that is not a table; ` +
+        "unrecognized config shape, refusing to guess");
+    }
+    return {
+      exists: true,
+      bytes,
+      text: bytes.toString("utf8"),
+      eol,
+      servers: view.servers,
+    };
+  }
+  return readConfig(configPath, spec.serversKey, snippet);
+}
+
+/** The TOML block this command appends, in the file's own line endings. */
+function tomlBlock(spec, server, eol) {
+  const entry = spec.entry;
+  const lines = [`[mcp_servers.${server}]`];
+  for (const [key, value] of Object.entries(entry)) {
+    lines.push(`${key} = ${JSON.stringify(value)}`);
+  }
+  return `${lines.join(eol)}${eol}`;
+}
+
+/** Append-only: every original byte keeps its position. */
+function appendTomlBlock(config, spec, server) {
+  const eol = config.eol;
+  let out = config.exists ? config.text : "";
+  if (out && !out.endsWith("\n")) out += eol;
+  if (out && !out.endsWith(eol + eol)) out += eol;
+  return Buffer.from(`${out}${tomlBlock(spec, server, eol)}`, "utf8");
+}
+
+/** True when the file already carries the block exactly as we would write it. */
+function hasCanonicalCodexHeader(text, server) {
+  if (!text) return false;
+  // No RegExp built from the argument: the server name comes from the command
+  // line, and a pattern assembled out of user input is an injection surface even
+  // when the name is already validated. Plain comparison is exact and cheap.
+  const header = `[mcp_servers.${server}]`;
+  return text.split(/\r?\n/).some((line) => line.trim() === header);
+}
+
+// --- Codex trust (observed, never granted) -----------------------------------
+
+function codexHome() {
+  return process.env.CODEX_HOME
+    ? path.resolve(process.env.CODEX_HOME)
+    : path.join(os.homedir(), ".codex");
+}
+
+/** Normalise a project path the way Codex keys its trust table. */
+function trustKey(projectPath) {
+  const resolved = path.resolve(projectPath).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * -> "trusted" | "untrusted" | "unknown"
+ *
+ * Codex only loads a project config in a project the user trusted, and the trust
+ * record lives in the USER-LEVEL config. USB reads it and never writes it: the
+ * trust decision is the user's consent, and Gate A does not grant consent.
+ */
+function codexTrust(projectPath) {
+  const userConfig = path.join(codexHome(), "config.toml");
+  let view;
+  try {
+    view = tomlView(userConfig);
+  } catch {
+    return "unknown";
+  }
+  if (!view.ok) return "unknown";
+  const wanted = trustKey(projectPath);
+  for (const [key, value] of Object.entries(view.projects ?? {})) {
+    if (trustKey(key) !== wanted) continue;
+    const level = value && typeof value === "object" ? value.trust_level : null;
+    if (level === "trusted") return "trusted";
+    if (level === "untrusted") return "untrusted";
+    return "unknown";
+  }
+  return "unknown";
+}
+
+const TRUST_HELP =
+  "  USB never grants trust itself: open the project in Codex and accept its " +
+  "trust prompt, or add\n" +
+  "  [projects.\"<absolute project path>\"] trust_level = \"trusted\" to the " +
+  "user-level Codex config.";
 
 // --- atomic writes -----------------------------------------------------------
 
@@ -326,8 +537,18 @@ function plan(options) {
   checkName(options.server, "server name");
   checkName(options.agent, "agent id");
 
+  // Codex only loads its project config in a project the user trusted. Binding
+  // an untrusted project would produce an artifact that looks installed and does
+  // nothing, so it is a refusal — and the trust record itself is never written.
+  const trust = spec.format === "toml" ? codexTrust(root) : "n/a";
+  if (spec.format === "toml" && trust !== "trusted") {
+    throw new Refusal(
+      `Codex does not load ${spec.config} in this project: trust is '${trust}'.\n` +
+      TRUST_HELP);
+  }
+
   const { configPath, missingDirs } = safeConfigPath(root, spec);
-  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
+  const config = readAgentConfig(configPath, spec, { [options.server]: spec.entry });
   const sidecar = readSidecar(root);
   const engine = pinEngine();
   const existing = findBinding(sidecar, options.agent, options.server);
@@ -343,13 +564,20 @@ function plan(options) {
     server: options.server,
     entry: spec.entry,
     engine,
+    trust,
+    effective: trust === "n/a" || trust === "trusted",
     // What binding may grant: nothing beyond read-only scanning. Printed so the
     // contract itself states the boundary, not only the docs.
     grants: { filesystem: "read-only", network: false, execute: false, remediation: false },
   };
 
+  // Deep equality, not a field-by-field comparison: an entry that carries an
+  // extra key (env, permissions) is NOT the entry we write, and must conflict.
+  const entryMatches = current !== undefined
+    && sameTable(current, existing?.entry ?? spec.entry);
+
   if (existing) {
-    if (!sameEntry(current, existing.entry ?? spec.entry)) {
+    if (!entryMatches) {
       throw new Refusal(
         `'${options.server}' is bound but the config entry changed since bind; ` +
         `run 'usb agent remove' first, then bind again`);
@@ -357,6 +585,25 @@ function plan(options) {
     return { ...base, changed: false, reason: "already-bound", plan_only: false };
   }
   if (current) {
+    // Already present, and nothing of ours records it: a no-op only when the file
+    // carries the block exactly as we would write it. A semantically identical
+    // entry in a form USB does not write (inline table, dotted keys, quoted key)
+    // is still refused — blessing or rewriting it would be a policy change
+    // dressed as a formatting fix.
+    const canonical = spec.format === "toml"
+      ? hasCanonicalCodexHeader(config.text, options.server)
+      : true;
+    const identical = canonical && sameTable(current, spec.entry);
+    if (identical) {
+      return { ...base, changed: false, reason: "already-present", plan_only: false };
+    }
+    if (spec.format === "toml" && canonical === false
+        && sameTable(current, spec.entry)) {
+      throw new Refusal(
+        `'${options.server}' already exists in ${configPath} in a TOML form USB ` +
+        "does not write (inline table, dotted keys, or a quoted key); refusing to " +
+        "bless or rewrite it. Remove it yourself, then bind again.");
+    }
     const diff = {
       existing: current,
       wanted: spec.entry,
@@ -370,7 +617,7 @@ function plan(options) {
     changed: true,
     reason: "new",
     plan_only: false,
-    config_before_sha256: config.exists ? sha256(config.text) : null,
+    config_before_sha256: config.exists ? sha256(config.bytes ?? config.text) : null,
     writes: [configPath, ...missingDirs, sidecarPath(root)],
     backup: config.exists ? `${configPath}.usb-bak` : null,
     created_config: !config.exists,
@@ -390,28 +637,37 @@ function apply(options, thePlan) {
 
   // Re-read immediately before writing: a config that changed since `plan` is a
   // concurrent edit, and silently merging into it would overwrite someone's work.
-  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
-  const before = config.exists ? sha256(config.text) : null;
+  const config = readAgentConfig(configPath, spec, { [options.server]: spec.entry });
+  const before = config.exists ? sha256(config.bytes ?? config.text) : null;
   if (before !== thePlan.config_before_sha256) {
     throw new Refusal(
       `${spec.config} changed between planning and writing; refusing to merge into it`);
   }
-  const data = { ...config.data };
-  data[spec.serversKey] = { ...config.servers, [options.server]: spec.entry };
-  const text = `${JSON.stringify(data, null, 2)}\n`;
+  // TOML is append-only: one block at end of file, every existing byte keeps its
+  // position (comments, ordering, quoting, line endings, missing final newline).
+  // A parse-and-dump round trip would silently rewrite all of it.
+  let contents;
+  if (spec.format === "toml") {
+    contents = appendTomlBlock(config, spec, options.server);
+  } else {
+    const data = { ...config.data };
+    data[spec.serversKey] = { ...config.servers, [options.server]: spec.entry };
+    contents = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, "utf8");
+  }
 
   for (const dir of missingDirs) fs.mkdirSync(dir, { recursive: true });
   if (config.exists) fs.copyFileSync(configPath, `${configPath}.usb-bak`);
-  writeAtomic(configPath, text);
+  writeAtomic(configPath, contents);
 
   const sidecar = readSidecar(root);
   sidecar.bindings.push({
     agent: options.agent,
     config: spec.config,
+    format: spec.format,
     server: options.server,
     entry: spec.entry,
     entry_sha256: sha256(JSON.stringify(spec.entry)),
-    config_sha256: sha256(text),
+    config_sha256: sha256(contents),
     created_config: !config.exists,
     // Only used to undo our own footprint on `remove`; never to delete anything
     // that existed before the bind.
@@ -420,7 +676,7 @@ function apply(options, thePlan) {
   });
   writeAtomic(sidecarPath(root), `${JSON.stringify(sidecar, null, 2)}\n`, 0o600);
 
-  return { ...thePlan, applied: true, config_sha256: sha256(text) };
+  return { ...thePlan, applied: true, config_sha256: sha256(contents) };
 }
 
 // --- verify ------------------------------------------------------------------
@@ -490,7 +746,7 @@ function verify(options) {
   }
   const spec = agentSpec(options.agent);
   const { configPath } = safeConfigPath(root, spec);
-  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
+  const config = readAgentConfig(configPath, spec, { [options.server]: spec.entry });
   const checks = [];
   const add = (id, ok, detail) => { checks.push({ id, ok, detail }); return ok; };
   let ok = true;
@@ -498,21 +754,34 @@ function verify(options) {
 
   // 1. the config still holds exactly what we wrote — no silent edit since bind.
   const current = config.servers[options.server];
-  record("entry-present", Boolean(current),
-    current ? "entry found" : `no '${options.server}' in ${spec.config}`);
-  if (current) {
-    record("entry-unchanged", sha256(JSON.stringify(current)) === binding.entry_sha256,
-      sha256(JSON.stringify(current)) === binding.entry_sha256
-        ? "entry matches the recorded fingerprint"
+  const entryMatches = current !== undefined
+    && sameTable(current, binding.entry ?? spec.entry);
+  record("entry-present", current !== undefined,
+    current !== undefined ? "entry found" : `no '${options.server}' in ${spec.config}`);
+  if (current !== undefined) {
+    record("entry-unchanged", entryMatches,
+      entryMatches ? "entry matches the recorded fingerprint"
         : "entry changed since bind");
     record("entry-minimal",
       !("env" in current) && !("permissions" in current),
       "no env or permission keys in the entry");
   }
-  record("config-unchanged", sha256(config.text ?? "") === binding.config_sha256,
-    sha256(config.text ?? "") === binding.config_sha256
+  const configHash = sha256(config.bytes ?? config.text ?? "");
+  record("config-unchanged", configHash === binding.config_sha256,
+    configHash === binding.config_sha256
       ? "config matches the recorded fingerprint"
       : "config changed since bind (other edits detected)");
+
+  // 1b. Codex only loads the file in a trusted project: the artifact being intact
+  // and the binding being effective are different questions, so they are
+  // reported separately and a non-trusted project fails verification.
+  const trust = spec.format === "toml" ? codexTrust(root) : "n/a";
+  if (spec.format === "toml") {
+    record("project-trusted", trust === "trusted",
+      trust === "trusted"
+        ? "Codex loads project configs here"
+        : `Codex ignores this project's config (trust is '${trust}')\n${TRUST_HELP}`);
+  }
 
   // 2. the pinned engine is still the engine.
   let engine = null;
@@ -569,12 +838,18 @@ function verify(options) {
     config: spec.config,
     server: options.server,
     ok,
+    trust,
+    effective: trust === "n/a" || trust === "trusted",
     checks,
     engine: binding.engine,
     unit: unit
       ? {
         name: unit.identity.name,
         kind: unit.identity.kind,
+        // The locator the engine assigned: "#mcpServers/<name>" for the JSON
+        // adapters, "#mcp_servers/<name>" for Codex. Reported so a caller can
+        // see which unit was read, not just that one was.
+        source: unit.identity.source,
         verdict: unit.verdict,
         declared: unit.declared,
         observed_capabilities: unit.observed_capabilities,
@@ -599,11 +874,11 @@ function remove(options) {
   }
   const { configPath } = safeConfigPath(root, spec);
   const backupPath = `${configPath}.usb-bak`;
-  const config = readConfig(configPath, spec.serversKey, { [options.server]: spec.entry });
+  const config = readAgentConfig(configPath, spec, { [options.server]: spec.entry });
 
   // Only restore when nobody else has touched the file since we wrote it:
   // restoring an older copy over newer edits would delete the user's work.
-  if (sha256(config.text ?? "") !== binding.config_sha256) {
+  if (sha256(config.bytes ?? config.text ?? "") !== binding.config_sha256) {
     throw new Refusal(
       `${spec.config} changed since bind; refusing to restore an old copy over newer edits.\n` +
       `  remove the '${options.server}' entry from ${configPath} yourself`);
@@ -615,6 +890,11 @@ function remove(options) {
   } else if (fs.existsSync(backupPath)) {
     // Byte-identical by construction: the backup is what we copied before writing.
     fs.renameSync(backupPath, configPath);
+  } else if (spec.format === "toml") {
+    // We never rewrite TOML, so without the backup there is nothing safe to do.
+    throw new Refusal(
+      `the backup for ${spec.config} is missing; refusing to edit TOML in place.\n` +
+      `  remove the [mcp_servers.${options.server}] block from ${configPath} yourself`);
   } else {
     const data = { ...config.data };
     const servers = { ...config.servers };
@@ -719,6 +999,10 @@ function bindOutput(result, dryRun) {
     entry: result.entry,
     engine: result.engine,
     grants: result.grants,
+    // `ok`-style structural truth vs. "will the agent actually load it": Codex's
+    // trust gate is the reason these are two fields and not one.
+    trust: result.trust ?? "n/a",
+    effective: result.effective ?? true,
     changed: result.changed,
     applied: dryRun ? false : Boolean(result.applied),
     dry_run: Boolean(dryRun),

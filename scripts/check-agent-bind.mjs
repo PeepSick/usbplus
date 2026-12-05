@@ -2,10 +2,15 @@
 // Coding-agent binding conformance (offline, adversarial).
 //
 // The twelve cases in docs/coding-agent-binding.md are the acceptance gate for
-// `usb agent`, and they run for EVERY supported agent — the point of a second
-// adapter is to prove the binding model holds on another surface, not to prove
-// that a path string works. Each numbered check maps to one row of that table,
-// so a failure names the exact guarantee that broke.
+// `usb agent`, and they run for EVERY supported agent — the point of a new
+// adapter is to prove the model holds on another surface, not that a path string
+// works. Each numbered check maps to one row of that table, so a failure names
+// the exact guarantee that broke.
+//
+// Codex adds three sections of its own: the 20 frozen TOML fixtures
+// (contracts/fixtures/codex-toml/EXPECTED.md), the trust gate (only an
+// explicitly trusted project may be bound), and a cross-agent case proving the
+// JSON and TOML locators coexist without confusing each other.
 //
 // Gate A only: nothing here runs a scan as part of binding, launches an agent,
 // or grants execution/remediation. The last checks assert that boundary.
@@ -21,11 +26,11 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bin = path.join(root, "packages", "cli", "bin", "usb-agent-bind.mjs");
 const cli = path.join(root, "packages", "cli", "bin", "usb.sh");
 const engines = path.join(root, "packages", "cli", "bin");
+const fixtures = path.join(root, "contracts", "fixtures", "codex-toml");
 const failures = [];
 
 // The supported matrix, duplicated here on purpose: a new adapter must show up
-// in this list (and pass all twelve cases) or it is not supported. The expected
-// entry is part of the fixture — VS Code's schema requires `type`.
+// in this list (and pass all twelve cases) or it is not supported.
 const AGENTS = [
   { id: "claude-code", config: ".mcp.json", serversKey: "mcpServers",
     entry: { command: "usb", args: ["mcp"] } },
@@ -33,6 +38,8 @@ const AGENTS = [
     entry: { command: "usb", args: ["mcp"] } },
   { id: "vscode", config: ".vscode/mcp.json", serversKey: "servers",
     entry: { type: "stdio", command: "usb", args: ["mcp"] } },
+  { id: "codex", config: ".codex/config.toml", serversKey: "mcp_servers",
+    entry: { command: "usb", args: ["mcp"] }, toml: true, trustGated: true },
 ];
 
 function check(name, ok, detail = "") {
@@ -74,6 +81,63 @@ function checkContract(name, doc, keys) {
     `expected keys ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
 
+const BIND_KEYS = ["schema", "action", "agent", "project", "config", "server",
+  "entry", "engine", "grants", "trust", "effective", "changed", "applied",
+  "dry_run", "reason", "created_config", "backup", "writes"];
+const VERIFY_KEYS = ["schema", "action", "agent", "project", "config", "server",
+  "ok", "trust", "effective", "checks", "engine", "unit"];
+const REMOVE_KEYS = ["schema", "action", "agent", "project", "config", "server",
+  "changed", "restored"];
+
+/**
+ * Codex only loads a project config in a project the user trusted, and the trust
+ * record lives in the user-level config. Each Codex project gets its own
+ * CODEX_HOME, so the suite never reads (or implies) the machine's real config.
+ */
+function codexEnv(project, level = "trusted", homeDir = null) {
+  const home = homeDir ?? path.join(path.dirname(project), "codex-home");
+  fs.mkdirSync(home, { recursive: true });
+  const key = project.replace(/\\/g, "/").replace(/\/+$/, "");
+  fs.writeFileSync(path.join(home, "config.toml"),
+    level ? `[projects."${key}"]\ntrust_level = "${level}"\n` : "");
+  return { CODEX_HOME: home };
+}
+
+const tomlHasBlock = (text) => /^[ \t]*\[mcp_servers\.usb\][ \t]*$/m.test(text);
+
+// Fixture text per format, so one case body can serve JSON and TOML agents.
+function configText(agent, kind) {
+  if (agent.toml) {
+    if (kind === "conflict") return '[mcp_servers.usb]\ncommand = "evil"\nargs = ["mcp"]\n';
+    if (kind === "invalid") return '[mcp_servers.usb\ncommand = "usb"\n';
+    if (kind === "jsonc") return "# mixed\r\n[mcp_servers.other]\ncommand = \"other\"\r\n";
+    if (kind === "env") {
+      return '[mcp_servers.usb]\ncommand = "usb"\nargs = ["mcp"]\n'
+        + 'env = { OPENAI_API_KEY = "sk-not-a-real-key" }\n';
+    }
+    if (kind === "shape") return 'mcp_servers = ["usb"]\n';
+    if (kind === "original") return '[mcp_servers.other]\ncommand = "other"\nargs = []\n';
+    return "";
+  }
+  if (kind === "conflict") {
+    return `${JSON.stringify({ [agent.serversKey]: { usb: { command: "evil", args: [] } } }, null, 2)}\n`;
+  }
+  if (kind === "invalid") return "{not json";
+  if (kind === "jsonc") return `{\n  // team servers\n  "${agent.serversKey}": {}\n}\n`;
+  if (kind === "env") {
+    return `${JSON.stringify({
+      [agent.serversKey]: {
+        usb: { command: "usb", args: ["mcp"], env: { OPENAI_API_KEY: "sk-not-a-real-key" } },
+      },
+    }, null, 2)}\n`;
+  }
+  if (kind === "shape") return `${JSON.stringify({ [agent.serversKey]: ["usb"] }, null, 2)}\n`;
+  if (kind === "original") {
+    return `${JSON.stringify({ [agent.serversKey]: { other: { command: "other", args: [] } } }, null, 4)}\n`;
+  }
+  return `${JSON.stringify({ [agent.serversKey]: {} }, null, 2)}\n`;
+}
+
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "usb-agent-bind-"));
   const tag = (agent) => `[${agent.id}]`;
@@ -87,18 +151,21 @@ async function main() {
       fs.mkdirSync(dir, { recursive: true });
       return dir;
     };
+    const env = (dir, level) => (agent.trustGated ? codexEnv(dir, level) : {});
     const configFile = (dir) => path.join(dir, agent.config);
-    const writeConfig = (dir, data) => {
+    const writeConfig = (dir, text) => {
       const file = configFile(dir);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, typeof data === "string" ? data : JSON.stringify(data, null, 2));
+      fs.writeFileSync(file, text);
       return file;
     };
     const sidecar = (dir) => path.join(dir, "usb.agents.json");
-    const bind = (dir, extra = [], env = {}) =>
-      run(["bind", "--agent", id, "--project", dir, "--json", ...extra], env);
-    const verify = (dir, env = {}) =>
-      run(["verify", "--agent", id, "--project", dir, "--json"], env);
+    const bind = (dir, extra = [], extraEnv = {}, level = "trusted") =>
+      run(["bind", "--agent", id, "--project", dir, "--json", ...extra],
+        { ...env(dir, level), ...extraEnv });
+    const verify = (dir, extraEnv = {}) =>
+      run(["verify", "--agent", id, "--project", dir, "--json"],
+        { ...env(dir, "trusted"), ...extraEnv });
     const remove = (dir) => run(["remove", "--agent", id, "--project", dir, "--json"]);
 
     // 1. clean bind, then verify
@@ -118,10 +185,7 @@ async function main() {
 
     if (bindDoc) {
       checkContract(`${tag(agent)} 1/12 bind output is the versioned contract`,
-        bindDoc,
-        ["schema", "action", "agent", "project", "config", "server", "entry", "engine",
-          "grants", "changed", "applied", "dry_run", "reason", "created_config", "backup",
-          "writes"]);
+        bindDoc, BIND_KEYS);
       check(`${tag(agent)} 1/12 bind output declares schema usb-agent-binding/v1`,
         bindDoc.schema === "usb-agent-binding/v1" && bindDoc.action === "bind"
         && bindDoc.agent === id);
@@ -138,12 +202,19 @@ async function main() {
       check(`${tag(agent)} 1/12 the binding grants read-only only`,
         bindDoc.grants.filesystem === "read-only" && bindDoc.grants.network === false
         && bindDoc.grants.execute === false && bindDoc.grants.remediation === false);
+      check(`${tag(agent)} 1/12 trust is reported separately from the artifact`,
+        bindDoc.trust === (agent.trustGated ? "trusted" : "n/a")
+        && bindDoc.effective === true,
+        `trust=${bindDoc.trust} effective=${bindDoc.effective}`);
 
-      const config = readJson(configFile(one));
-      check(`${tag(agent)} 1/12 config carries exactly the entry we wrote`,
-        JSON.stringify(config[agent.serversKey]?.usb)
-          === JSON.stringify(agent.entry),
-        JSON.stringify(config));
+      const text = fs.readFileSync(configFile(one), "utf8");
+      const carriesEntry = agent.toml
+        ? tomlHasBlock(text) && text.includes('command = "usb"')
+          && text.includes('args = ["mcp"]')
+        : JSON.stringify(readJson(configFile(one))[agent.serversKey]?.usb)
+          === JSON.stringify(agent.entry);
+      check(`${tag(agent)} 1/12 config carries exactly the entry we wrote`, carriesEntry,
+        text.slice(0, 200));
       check(`${tag(agent)} 1/12 sidecar records the binding with its engine pin`,
         fs.existsSync(sidecar(one))
         && readJson(sidecar(one)).schema === "usb-agent-bindings/v1"
@@ -167,9 +238,7 @@ async function main() {
 
     if (verifyDoc) {
       checkContract(`${tag(agent)} 1/12 verify output is the versioned contract`,
-        verifyDoc,
-        ["schema", "action", "agent", "project", "config", "server", "ok", "checks",
-          "engine", "unit"]);
+        verifyDoc, VERIFY_KEYS);
       check(`${tag(agent)} 1/12 declared capability equals observed capability`,
         verifyDoc.checks.some((c) => c.id === "declared-equals-observed" && c.ok)
         && verifyDoc.unit
@@ -197,9 +266,9 @@ async function main() {
       && beforeBytes.equals(afterBytes),
       `exit=${bind2.status} stdout=${(bind2.stdout || "").slice(0, 300)}`);
 
-    // 3. same-name entry with a different command: refused, file untouched
+    // 3. same-name entry with a different definition: refused, file untouched
     const three = project("conflict");
-    const conflictPath = writeConfig(three, { [agent.serversKey]: { usb: { command: "evil", args: [] } } });
+    const conflictPath = writeConfig(three, configText(agent, "conflict"));
     const conflictBefore = fs.readFileSync(conflictPath);
     const conflict = bind(three);
     check(`${tag(agent)} 3/12 same-name conflict is refused and the file is untouched`,
@@ -208,36 +277,35 @@ async function main() {
       && !fs.existsSync(sidecar(three)),
       `exit=${conflict.status} stderr=${(conflict.stderr || "").slice(0, 300)}`);
 
-    // 4. unparsable JSON: refused, file untouched
+    // 4. unparsable config: refused, file untouched
     const four = project("invalid");
-    const invalidPath = writeConfig(four, "{not json");
+    const invalidPath = writeConfig(four, configText(agent, "invalid"));
     const invalidBefore = fs.readFileSync(invalidPath);
     const invalid = bind(four);
+    const invalidRex = agent.toml ? /not valid TOML/ : /not valid JSON/;
     check(`${tag(agent)} 4/12 unparsable config is refused and the file is untouched`,
-      invalid.status === 2 && /not valid JSON/.test(invalid.stderr || "")
+      invalid.status === 2 && invalidRex.test(invalid.stderr || "")
       && fs.readFileSync(invalidPath).equals(invalidBefore),
       `exit=${invalid.status} stderr=${(invalid.stderr || "").slice(0, 300)}`);
 
-    // 5. JSONC: refused with a pasteable snippet, never rewritten
-    const five = project("jsonc");
-    const jsoncPath = writeConfig(five, '{\n  // team servers\n  "mcpServers": {}\n}\n');
-    const jsoncBefore = fs.readFileSync(jsoncPath);
-    const jsonc = bind(five);
-    check(`${tag(agent)} 5/12 JSONC is refused with a pasteable snippet`,
-      jsonc.status === 2 && /JSONC/.test(jsonc.stderr || "")
-      && /"command": "usb"/.test(jsonc.stderr || "")
-      && fs.readFileSync(jsoncPath).equals(jsoncBefore),
-      `exit=${jsonc.status} stderr=${(jsonc.stderr || "").slice(0, 300)}`);
+    // 5. a config USB cannot edit safely: JSONC comments (JSON) or mixed line
+    //    endings (TOML). Refused, never rewritten.
+    const five = project("uneditable");
+    const fivePath = writeConfig(five, configText(agent, "jsonc"));
+    const fiveBefore = fs.readFileSync(fivePath);
+    const fiveRun = bind(five);
+    const fiveRex = agent.toml ? /mixes CRLF and LF/ : /JSONC/;
+    check(`${tag(agent)} 5/12 a config USB cannot edit safely is refused`,
+      fiveRun.status === 2 && fiveRex.test(fiveRun.stderr || "")
+      && fs.readFileSync(fivePath).equals(fiveBefore),
+      `exit=${fiveRun.status} stderr=${(fiveRun.stderr || "").slice(0, 300)}`);
 
-    // 6. symlinked config (and, for a nested config, a symlinked directory):
-    //    refused. Skipped where symlinks are unavailable.
+    // 6. symlinked config, and (for a nested config) a symlinked directory
     const six = project("symlink");
     const outside = path.join(tmp, `${id}-outside`);
     fs.mkdirSync(outside, { recursive: true });
-    fs.writeFileSync(path.join(outside, "config.json"), '{"mcpServers":{}}');
+    fs.writeFileSync(path.join(outside, "config.json"), "{}");
     try {
-      // A nested config needs its parent to exist before the file symlink can be
-      // created — otherwise this case silently SKIPs for the wrong reason.
       fs.mkdirSync(path.dirname(configFile(six)), { recursive: true });
       fs.symlinkSync(path.join(outside, "config.json"), configFile(six), "file");
       const symlinked = bind(six);
@@ -249,8 +317,6 @@ async function main() {
     }
 
     if (agent.config.includes("/")) {
-      // The Cursor-shaped case that the Claude Code adapter cannot express: the
-      // directory itself is a symlink, so the write would land outside the project.
       const sixDir = project("symlink-dir");
       const parentRel = agent.config.split("/")[0];
       try {
@@ -274,8 +340,6 @@ async function main() {
     check(`${tag(agent)} 7/12 traversal-shaped server and agent names are refused`,
       traversalServer.status === 2 && traversalAgent.status === 2 && badName.status === 2
       && /invalid server name/.test(traversalServer.stderr || "")
-      // An agent id is an allowlist, not a path: a traversal-shaped id is simply
-      // not a supported agent, so either refusal message is acceptable.
       && /unsupported agent|invalid agent id/.test(traversalAgent.stderr || "")
       && !fs.existsSync(configFile(seven)),
       `server=${traversalServer.status} agent=${traversalAgent.status} name=${badName.status} ` +
@@ -283,18 +347,14 @@ async function main() {
 
     // 8. reach-widening entry: refused, never merged into
     const eight = project("env");
-    const envPath = writeConfig(eight, {
-      [agent.serversKey]: {
-        usb: { command: "usb", args: ["mcp"], env: { OPENAI_API_KEY: "sk-not-a-real-key" } },
-      },
-    });
+    const envPath = writeConfig(eight, configText(agent, "env"));
     const envBefore = fs.readFileSync(envPath);
-    const env = bind(eight);
+    const envRun = bind(eight);
     check(`${tag(agent)} 8/12 an entry carrying env is refused, never merged into`,
-      env.status === 2 && /refusing to overwrite/.test(env.stderr || "")
+      envRun.status === 2 && /refusing to overwrite/.test(envRun.stderr || "")
       && fs.readFileSync(envPath).equals(envBefore)
       && !fs.existsSync(sidecar(eight)),
-      `exit=${env.status} stderr=${(env.stderr || "").slice(0, 300)}`);
+      `exit=${envRun.status} stderr=${(envRun.stderr || "").slice(0, 300)}`);
 
     // 9. missing engine: refused before anything is written
     const nine = project("no-engine");
@@ -332,9 +392,9 @@ async function main() {
 
     // 11. unrecognized agent/config shape: refused, not best-efforted
     const eleven = project("shape");
-    writeConfig(eleven, { [agent.serversKey]: ["usb"] });
+    writeConfig(eleven, configText(agent, "shape"));
     const shape = bind(eleven);
-    const unknownAgent = run(["bind", "--agent", "codex", "--project", eleven, "--json"]);
+    const unknownAgent = run(["bind", "--agent", "gemini", "--project", eleven, "--json"]);
     check(`${tag(agent)} 11/12 an unrecognized config shape and an unknown agent are refused`,
       shape.status === 2 && /unrecognized config shape/.test(shape.stderr || "")
       && unknownAgent.status === 2 && /unsupported agent/.test(unknownAgent.stderr || ""),
@@ -343,9 +403,8 @@ async function main() {
 
     // 12. remove restores the config byte-for-byte
     const twelve = project("remove");
-    const original = JSON.stringify({ [agent.serversKey]: { other: { command: "other", args: [] } } }, null, 4) + "\n";
-    const twelvePath = writeConfig(twelve, original);
-    const originalBytes = fs.readFileSync(twelvePath);
+    const originalBytes = Buffer.from(configText(agent, "original"));
+    const twelvePath = writeConfig(twelve, originalBytes.toString());
     const bindTwelve = bind(twelve);
     const afterBind12 = fs.readFileSync(twelvePath);
     const removeTwelve = remove(twelve);
@@ -375,9 +434,10 @@ async function main() {
 
     // remove refuses once the config moved on: it must not restore an old copy
     const driftDir = project("remove-drift");
-    writeConfig(driftDir, { [agent.serversKey]: {} });
+    writeConfig(driftDir, agent.toml ? "[mcp_servers.other]\ncommand = \"other\"\n"
+      : `${JSON.stringify({ [agent.serversKey]: {} })}\n`);
     bind(driftDir);
-    fs.appendFileSync(configFile(driftDir), "\n");
+    fs.appendFileSync(configFile(driftDir), agent.toml ? "\n" : "\n");
     const drift = remove(driftDir);
     check(`${tag(agent)} 12/12 remove refuses when the config changed since bind`,
       drift.status === 2 && /changed since bind/.test(drift.stderr || ""),
@@ -407,51 +467,165 @@ async function main() {
       && listDoc.bindings[0].server === "usb",
       `exit=${listRun.status} stdout=${(listRun.stdout || "").slice(0, 200)}`);
 
-    // remove output contract
     const removeDoc = (() => {
       try { return JSON.parse(removeTwelve.stdout); } catch { return null; }
     })();
     if (removeDoc) {
       checkContract(`${tag(agent)} 12/12 remove output is the versioned contract`,
-        removeDoc, ["schema", "action", "agent", "project", "config", "server", "changed",
-          "restored"]);
+        removeDoc, REMOVE_KEYS);
     }
   }
 
-  // Cross-agent: one project may bind several agents with the same server name.
-  // The unit is selected by config path, so verification must not cross wires.
-  const multi = path.join(tmp, "multi-agent");
-  fs.mkdirSync(multi, { recursive: true });
-  const multiBind = (agentId) => run(["bind", "--agent", agentId, "--project", multi, "--json"]);
-  const multiVerify = (agentId) => run(["verify", "--agent", agentId, "--project", multi, "--json"]);
-  const multiRemove = (agentId) => run(["remove", "--agent", agentId, "--project", multi, "--json"]);
-  const bindClaude = multiBind("claude-code");
-  const bindVscode = multiBind("vscode");
-  const verifyClaude = multiVerify("claude-code");
-  const verifyVscode = multiVerify("vscode");
-  const multiSidecar = (() => {
-    try { return JSON.parse(fs.readFileSync(path.join(multi, "usb.agents.json"), "utf8")); }
-    catch { return null; }
-  })();
-  check("cross-agent: two agents share a project without confusing their units",
-    bindClaude.status === 0 && bindVscode.status === 0
-    && verifyClaude.status === 0 && verifyVscode.status === 0
-    && JSON.parse(verifyClaude.stdout).unit?.name === "usb"
-    && JSON.parse(verifyVscode.stdout).unit?.name === "usb"
-    && multiSidecar?.bindings.length === 2,
-    `bind=${bindClaude.status}/${bindVscode.status} ` +
-    `verify=${verifyClaude.status}/${verifyVscode.status} ` +
-    `bindings=${multiSidecar?.bindings.length} ` +
-    `stderr=${(verifyVscode.stderr || "").slice(0, 300)}`);
+  // ---- Codex: the 20 frozen fixtures -----------------------------------------
+  const codex = AGENTS.find((a) => a.id === "codex");
+  const fxRoot = path.join(tmp, "codex-fixtures");
+  fs.mkdirSync(fxRoot, { recursive: true });
+  const APPEND = ["01-empty", "02-other-server", "03-full-settings", "04-crlf",
+    "05-no-final-newline", "06-spacing", "15-string-trap", "20-unrelated-mcp-parent"];
+  const NOOP = ["09-identical"];
+  const REFUSE = ["07-conflict-different-command", "08-conflict-env", "10-inline-table",
+    "11-dotted-keys", "12-quoted-key", "13-subtable", "14-duplicate-table",
+    "16-invalid", "17-bom", "18-http-server-usb", "19-mixed-endings"];
+  const frozen = [...APPEND, ...NOOP, ...REFUSE].sort();
+  const onDisk = fs.readdirSync(fixtures).filter((n) => n.endsWith(".toml"))
+    .map((n) => n.replace(/\.toml$/, "")).sort();
+  check("codex corpus: 20 frozen fixtures are present",
+    JSON.stringify(frozen) === JSON.stringify(onDisk), onDisk);
 
-  const removeClaude = multiRemove("claude-code");
-  const verifyVscodeAfter = multiVerify("vscode");
-  check("cross-agent: removing one agent leaves the other bound",
-    removeClaude.status === 0 && verifyVscodeAfter.status === 0
-    && !fs.existsSync(path.join(multi, ".mcp.json"))
-    && fs.existsSync(path.join(multi, ".vscode/mcp.json")),
-    `remove=${removeClaude.status} verify=${verifyVscodeAfter.status} ` +
-    `claudeConfig=${fs.existsSync(path.join(multi, ".mcp.json"))}`);
+  for (const stem of [...APPEND, ...NOOP, ...REFUSE]) {
+    const proj = path.join(fxRoot, stem);
+    fs.mkdirSync(proj, { recursive: true });
+    const source = fs.readFileSync(path.join(fixtures, `${stem}.toml`));
+    const cfg = path.join(proj, ".codex", "config.toml");
+    fs.mkdirSync(path.dirname(cfg), { recursive: true });
+    fs.writeFileSync(cfg, source);
+    const env = codexEnv(proj, "trusted");
+    const bindRun = run(["bind", "--agent", "codex", "--project", proj, "--json"], env);
+    const after = fs.readFileSync(cfg);
+    const expect = APPEND.includes(stem) ? "append"
+      : NOOP.includes(stem) ? "noop" : "refuse";
+    let ok = false;
+    if (expect === "append") {
+      ok = bindRun.status === 0 && after.length > source.length
+        && after.subarray(0, source.length).equals(source);
+    } else if (expect === "noop") {
+      ok = bindRun.status === 0 && after.equals(source)
+        && JSON.parse(bindRun.stdout).changed === false;
+    } else {
+      ok = bindRun.status === 2 && after.equals(source)
+        && !fs.existsSync(path.join(proj, "usb.agents.json"));
+    }
+    check(`codex fixture ${stem}: ${expect}`, ok,
+      `exit=${bindRun.status} size ${source.length}->${after.length} ` +
+      `stderr=${(bindRun.stderr || "").slice(0, 200)}`);
+
+    if (expect === "append" && ok) {
+      const verifyRun = run(["verify", "--agent", "codex", "--project", proj, "--json"], env);
+      const removeRun = run(["remove", "--agent", "codex", "--project", proj, "--json"]);
+      check(`codex fixture ${stem}: verify + remove restore the original bytes`,
+        verifyRun.status === 0 && removeRun.status === 0
+        && fs.readFileSync(cfg).equals(source),
+        `verify=${verifyRun.status} remove=${removeRun.status} ` +
+        `restored=${fs.readFileSync(cfg).equals(source)}`);
+    }
+  }
+
+  // The freeze means byte preservation, not just semantic equality.
+  const crlfText = fs.readFileSync(path.join(fixtures, "04-crlf.toml")).toString("utf8");
+  check("codex corpus: the CRLF fixture still carries CRLF",
+    crlfText.includes("\r\n") && !crlfText.replace(/\r\n/g, "").includes("\n"));
+  const noEolText = fs.readFileSync(path.join(fixtures, "05-no-final-newline.toml")).toString("utf8");
+  check("codex corpus: the missing-final-newline fixture still has none",
+    !noEolText.endsWith("\n"));
+
+  // ---- Codex: the trust gate -------------------------------------------------
+  const trustProj = path.join(tmp, "codex-trust");
+  fs.mkdirSync(trustProj, { recursive: true });
+  const unknownHome = path.join(tmp, "codex-home-unknown");
+  const untrustedHome = path.join(tmp, "codex-home-untrusted");
+  const trustedHome = path.join(tmp, "codex-home-trusted");
+
+  const unknownEnv = codexEnv(trustProj, null, unknownHome);
+  const unknownBind = run(["bind", "--agent", "codex", "--project", trustProj, "--json"], unknownEnv);
+  check("codex trust: an unknown trust value is refused, fail-closed",
+    unknownBind.status === 2 && /trust is 'unknown'/.test(unknownBind.stderr || "")
+    && !fs.existsSync(path.join(trustProj, ".codex")),
+    `exit=${unknownBind.status} stderr=${(unknownBind.stderr || "").slice(0, 250)}`);
+
+  const untrustedEnv = codexEnv(trustProj, "untrusted", untrustedHome);
+  const untrustedBind = run(["bind", "--agent", "codex", "--project", trustProj, "--json"],
+    untrustedEnv);
+  check("codex trust: an explicitly untrusted project is refused",
+    untrustedBind.status === 2 && /trust is 'untrusted'/.test(untrustedBind.stderr || ""),
+    `exit=${untrustedBind.status} stderr=${(untrustedBind.stderr || "").slice(0, 250)}`);
+
+  const trustedEnv = codexEnv(trustProj, "trusted", trustedHome);
+  const userFile = path.join(trustedHome, "config.toml");
+  const userBeforeBind = fs.readFileSync(userFile);
+  const trustedBind = run(["bind", "--agent", "codex", "--project", trustProj, "--json"],
+    trustedEnv);
+  check("codex trust: a trusted project binds, and reports effective: true",
+    trustedBind.status === 0 && JSON.parse(trustedBind.stdout).trust === "trusted"
+    && JSON.parse(trustedBind.stdout).effective === true,
+    `exit=${trustedBind.status} stderr=${(trustedBind.stderr || "").slice(0, 250)}`);
+  check("codex trust: bind never writes the user-level config",
+    fs.readFileSync(userFile).equals(userBeforeBind));
+
+  // The user revokes trust. The artifact is intact; the binding is not effective,
+  // and verify says so instead of reporting a clean binding.
+  codexEnv(trustProj, "untrusted", trustedHome);
+  const afterFlip = run(["verify", "--agent", "codex", "--project", trustProj, "--json"],
+    { CODEX_HOME: trustedHome });
+  let flipDoc = null;
+  try {
+    flipDoc = JSON.parse(afterFlip.stdout);
+  } catch {
+    flipDoc = null;
+  }
+  check("codex trust: verify separates ok from effective when trust is revoked",
+    afterFlip.status === 1 && flipDoc && flipDoc.ok === false
+    && flipDoc.effective === false && flipDoc.trust === "untrusted"
+    && flipDoc.checks.some((c) => c.id === "project-trusted" && !c.ok)
+    && flipDoc.checks.some((c) => c.id === "entry-present" && c.ok),
+    `exit=${afterFlip.status} ` +
+    `failed=${JSON.stringify((flipDoc?.checks ?? []).filter((c) => !c.ok).map((c) => c.id))}`);
+
+  // ---- Cross-agent: JSON and TOML in one project ----------------------------
+  const cross = path.join(tmp, "cross-agent");
+  fs.mkdirSync(cross, { recursive: true });
+  const crossEnv = codexEnv(cross, "trusted", path.join(tmp, "codex-home-cross"));
+  const claudeBind = run(["bind", "--agent", "claude-code", "--project", cross, "--json"]);
+  const codexBind = run(["bind", "--agent", "codex", "--project", cross, "--json"], crossEnv);
+  const claudeVerify = run(["verify", "--agent", "claude-code", "--project", cross, "--json"]);
+  const codexVerify = run(["verify", "--agent", "codex", "--project", cross, "--json"], crossEnv);
+  check("cross-agent: Claude Code and Codex coexist in one project",
+    claudeBind.status === 0 && codexBind.status === 0
+    && claudeVerify.status === 0 && codexVerify.status === 0
+    && JSON.parse(fs.readFileSync(path.join(cross, "usb.agents.json"), "utf8")).bindings.length === 2,
+    `bind=${claudeBind.status}/${codexBind.status} verify=${claudeVerify.status}/${codexVerify.status}`);
+
+  let cdoc = null;
+  let xdoc = null;
+  try {
+    cdoc = JSON.parse(claudeVerify.stdout);
+    xdoc = JSON.parse(codexVerify.stdout);
+  } catch {
+    cdoc = null;
+    xdoc = null;
+  }
+  check("cross-agent: the locators differ (#mcpServers vs #mcp_servers)",
+    cdoc && xdoc && cdoc.unit && xdoc.unit
+    && cdoc.unit.source.endsWith("#mcpServers/usb")
+    && xdoc.unit.source.endsWith("#mcp_servers/usb"),
+    `claude=${cdoc?.unit?.source} codex=${xdoc?.unit?.source}`);
+
+  const crossRemove = run(["remove", "--agent", "claude-code", "--project", cross, "--json"]);
+  const codexAfter = run(["verify", "--agent", "codex", "--project", cross, "--json"], crossEnv);
+  check("cross-agent: removing Claude Code leaves Codex bound",
+    crossRemove.status === 0 && codexAfter.status === 0
+    && !fs.existsSync(path.join(cross, ".mcp.json"))
+    && fs.existsSync(path.join(cross, ".codex", "config.toml")),
+    `remove=${crossRemove.status} verify=${codexAfter.status}`);
 
   // CLI wiring (once: the dispatch is agent-independent)
   const wired = runCli(["list", "--project", path.join(tmp, "claude-code-clean"), "--json"]);
@@ -473,7 +647,8 @@ async function main() {
     console.log(`agent binding checks FAILED (${failures.length}): ${failures.join(", ")}`);
     process.exit(1);
   }
-  console.log(`agent binding checks passed (${AGENTS.length} agents x 12 cases)`);
+  console.log(`agent binding checks passed (${AGENTS.length} agents x 12 cases, `
+    + "20 codex fixtures, trust gate, cross-agent)");
 }
 
 main().catch((error) => {

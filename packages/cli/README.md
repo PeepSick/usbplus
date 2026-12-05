@@ -166,6 +166,7 @@ runs a plugin and never starts a remediation.
 usb agent bind   --agent claude-code    # writes .mcp.json
 usb agent bind   --agent cursor         # writes .cursor/mcp.json
 usb agent bind   --agent vscode         # writes .vscode/mcp.json
+usb agent bind   --agent codex          # writes .codex/config.toml (TOML, trusted projects only)
 usb agent bind   --agent claude-code --dry-run --json   # plan only, writes nothing
 usb agent verify --agent claude-code    # 12 named checks; exit 0 clean, 1 drift, 2 cannot verify
 usb agent remove --agent claude-code    # restores the config byte-for-byte
@@ -179,6 +180,13 @@ SHA-256 in `usb.agents.json`, and `verify` re-reads the written config through t
 existing MCP adapter (declared == observed, no S101/S102, no P103). Refusals are
 fail-closed: unparsable config, JSONC, same-name conflicts, symlinked config or
 config directory, reach-widening entries, unknown agents, missing engine.
+
+Codex is TOML and trust-gated by Codex itself: `bind` appends one
+`[mcp_servers.usb]` block without re-serializing the file, and refuses unless the
+project's `trust_level` is explicitly `trusted` (`unknown` and `untrusted` both
+refuse). USB never writes the user-level Codex config — trust is your decision.
+`verify` reports `effective` separately from `ok`, so revoked trust is visible
+instead of silent.
 
 Binding grants no execution and no remediation — it only makes the scanner
 reachable.

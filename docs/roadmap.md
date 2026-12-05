@@ -36,7 +36,7 @@ Delivery order:
 | 2 | TypeScript SDK | #38 |
 | 3 | MCP Server | #40 |
 | 4 | Plugin | #41, #42 |
-| 5 | agent integrations | Claude Code, Cursor, VS Code shipped; Codex TOML: design merged, reader (stage 0) landed |
+| 5 | agent integrations | Claude Code, Cursor, VS Code shipped; Codex in review (flips to shipped once main is verified) |
 | 6 | marketplace distribution | not started |
 
 **Plugin lifecycle is complete.** `usb plugin install|verify|remove|list` shipped
