@@ -131,6 +131,11 @@ jobs:
       - name: MCP repo-scan tools (existing surfaces preserved)
         run: python3 scripts/check-mcp-repo-scan.py
 
+      - name: Codex TOML MCP reader (frozen corpus, fail-closed)
+        # Stage 0 of the Codex adapter: the reader that has to exist before the
+        # writer, so `verify` can judge the writer's output independently.
+        run: python3 scripts/check-mcp-toml.py
+
       - name: usb install uses the trust chain (end to end)
         run: bash scripts/check-install-trust.sh
 

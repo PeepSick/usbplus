@@ -192,14 +192,36 @@ rewriting it into our preferred shape is a policy change dressed as a formatting
 
 ## Stages
 
-| Stage | PR | Gate |
-|---|---|---|
-| 0 | `secscan` TOML MCP reader | one unit per valid fixture; no findings invented; 3 OS |
-| 1 | binding: writer, verify, remove, CLI | the 20 frozen rows + the 12-case matrix + cross-agent |
-| 2 | docs / README | every documented command actually run |
+| Stage | PR | Gate | Status |
+|---|---|---|---|
+| 0 | `secscan` TOML MCP reader | one unit per valid fixture; no findings invented; 3 OS | **shipped** |
+| 1 | binding: writer, verify, remove, CLI | the 20 frozen rows + the 12-case matrix + cross-agent | next |
+| 2 | docs / README | every documented command actually run | after 1 |
 
-Stage 0 must land first: without it, stage 1's `verify` cannot make the promise the
-other adapters make.
+Stage 0 had to land first: without it, stage 1's `verify` cannot make the promise
+the other adapters make.
+
+### Stage 0 as built
+
+`packages/cli/bin/usb-secscan.py` gains a TOML layer; the JSON path is untouched.
+`scripts/check-mcp-toml.py` pins 39 assertions over the frozen corpus.
+
+- `.codex/config.toml` is discovered at project scope, next to the three JSON
+  configs; `--system` (user scope) is deliberately unchanged.
+- Locator: `<config>#mcp_servers/<name>` — the snake_case key, as decided.
+- The shared artifact builder (`build_mcp_adapter_result`) is reused, so no
+  capability category was added: command/args/url/env/Tools flow through the
+  existing observation, declaration and authority logic.
+- `enabled_tools` is translated to the shared `tools` field (Codex's only tool
+  declaration). `disabled_tools` is a restriction, not a claim, so it is not
+  folded into the declaration. `http_headers` / `env_http_headers` / timeout /
+  `enabled` are recognized options; their values are never analyzed as
+  capabilities.
+- Fail-closed, each with S101 and no artifact: invalid TOML, a BOM (the raw text
+  reaches the parser, so it is refused rather than stripped), an unrecognized
+  server option, `enabled = false`, `command` and `url` together, neither present,
+  and `mcp_servers` that is not a table.
+- Python < 3.11 refuses with a message instead of falling back to another parser.
 
 ## Non-goals
 
