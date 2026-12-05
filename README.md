@@ -687,7 +687,7 @@ Already trust the publisher? One line, no review step: `curl -fsSL https://usbpl
 | `usb mcp` | Start the stdio MCP server for AI agents |
 | `usb plugin install\|verify\|remove\|list` | Plugin lifecycle: validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory |
 | `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor, VS Code or Codex (project scope, read-only, no execution); `bind --dry-run` prints the plan |
-| `usb market index\|show\|verify` | Verify signed marketplace roots, publisher manifests and offline bundles against a caller-pinned authority key (no network, no install) |
+| `usb market index\|show\|verify\|install\|remove` | Verify signed roots, publisher manifests and offline bundles against a caller-pinned authority key; install (delegating to the existing plugin writer for plugins, placing verified bytes for adapters), re-verify installed files for drift, and remove only provenance-owned files. No network fetch |
 | `usb version` | Print version, latest release, and update check (`/api/version`) |
 
 ```bash
@@ -862,7 +862,7 @@ shared contract core. Phased, design-first:
 | Plugin: artifact + install/verify/remove lifecycle | shipped |
 | Agent binding: Claude Code · Cursor · VS Code · Codex | shipped (Gate A: bind only; Codex trust-gated) |
 | Other agent surfaces (Gemini CLI, OpenCode) | next |
-| Marketplace distribution | stages 0 + 1 shipped (schema, validator, signed-root/manifest and offline-bundle verification); stage 2 in design review |
+| Marketplace distribution | stages 0–2 shipped (contract, signed-root/manifest + offline-bundle verification, install/provenance/drift/remove) |
 | GUARDIAN adapter | separate layer; remediation only through its approval/policy/recovery |
 
 - Skill marketplace (built on the trust layer, not before it)

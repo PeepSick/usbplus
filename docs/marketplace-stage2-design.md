@@ -1,9 +1,8 @@
 # Marketplace stage 2 — design and acceptance gates
 
-Status: **design settled, not implemented.** No code, no installer call, no network.
-The five decisions below are accepted, the install model is split into two paths, and
-27 acceptance gates are frozen before implementation — the same discipline as stages 0
-and 1.
+Status: **shipped** on main (stage 2). The contract below is what the implementation
+follows; `scripts/check-market-install.mjs` pins one assertion per gate (27), on
+ubuntu, windows and macos, offline.
 
 Stage 0 (contract) and stage 1 (verification) are shipped. Stage 2 is the step where
 verified bytes are actually placed on disk — which is why it is designed separately:

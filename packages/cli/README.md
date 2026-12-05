@@ -198,6 +198,9 @@ usb market index  --root index.json --sig index.json.sig --pubkey <hex>
 usb market show   --root index.json --sig index.json.sig \
                   --manifest manifest.json --manifest-sig manifest.json.sig --pubkey <hex>
 usb market verify --bundle ./bundle --pubkey <hex>
+usb market install (--root --sig --manifest --manifest-sig) [--artifacts <dir>] --pubkey <hex>
+usb market verify --installed --root index.json --sig index.json.sig --pubkey <hex>
+usb market remove --id <id> [--version <v>]
 ```
 
 Verifies the signed root, then the publisher manifest against the delegation in that
@@ -207,8 +210,17 @@ can establish its own trust anchor. `index` records the root sequence in
 `~/.usb-market/state.json` (override with `USB_MARKET_STATE`) and refuses a sequence
 that is not strictly higher, so a compromised catalog cannot roll you back.
 
-No network, no install, no remove and no execution: this is the verification layer,
-and `usb market verify` is how a bundle is checked without any connectivity.
+`install` has two paths, and neither invents an installer: a plugin is installed by the
+existing `usb plugin install` (its output recorded as observed, because the installer
+owns the transformation), while an agent-adapter's verified artifacts are placed as-is
+and must hash to the manifest. A kind with no secure local install path is refused by
+name. Provenance lives in `~/.usb-market/installed.json` and keeps **source** and
+**output** hashes separate; `verify --installed` re-hashes the output files, reports
+drift (exit 1) and never repairs; `remove` deletes only recorded files and refuses if
+you changed one.
+
+No network fetching, no auto-repair, no auto-remove, and `install` never binds: Gate A
+stays explicit.
 
 ### Update, policy, signed installers
 
