@@ -56,12 +56,42 @@ root, never from the manifest — so a manifest cannot nominate its own signer.
 - **Compatibility is a refusal.** `requires` is checked against installed versions; a
   mismatch refuses instead of proceeding.
 
+## Strict parsing: verification takes JSON text, never an object
+
+`JSON.parse()` silently keeps the **last** value of a duplicated key and reports
+nothing, so canonicalizing a `JSON.parse` result cannot repair an ambiguous document.
+Every verification entry point therefore takes **raw JSON text** (`string` / bytes)
+and runs `parseJsonStrict()` first:
+
+- **duplicate keys are refused in any object at any depth** — root, publisher
+  manifest, and every nested document inside a bundle;
+- numbers that are not non-negative safe integers are refused (floats, `-0`,
+  exponents, leading zeros, values above `Number.MAX_SAFE_INTEGER`);
+- raw control characters in strings, unpaired surrogates, unknown escapes, a BOM and
+  trailing content after the value are refused.
+
+Passing an already-parsed object to `verifyRoot` / `verifyEntry` / `verifyBundle` is
+refused on purpose: only text can be checked for duplicates. Nested bundle documents
+are JSON **strings** for the same reason.
+
+`validateRoot()` / `validateEntry()` remain available for already-parsed documents
+(structural checks only); they are not a verification path.
+
 ## Canonical bytes (what a signature covers)
 
-JSON with object keys sorted by UTF-16 code unit, no insignificant whitespace, UTF-8,
-no BOM, no trailing newline, integers only. One exported `canonicalBytes()` is the
-single source of truth for signing and verification — a second implementation anywhere
-would be a security bug.
+A subset of RFC 8785, stated so another language can reproduce it byte-for-byte:
+
+- object keys sorted by **UTF-16 code unit** (RFC 8785 §3.2.3) — not locale order,
+  not code-point order; no `localeCompare`;
+- no insignificant whitespace, no BOM, no trailing newline, UTF-8;
+- strings escaped exactly as ECMAScript `JSON.stringify` does;
+- numbers: **non-negative integers only**, within `Number.MAX_SAFE_INTEGER`;
+  floats, `-0`, `NaN` and `Infinity` are not representable and are refused;
+- `undefined`, functions, symbols, bigints, `Map`/`Set`/`Date`/class instances are
+  refused: the canonicalizer accepts plain JSON data only.
+
+One exported `canonicalBytes()` is the single source of truth for signing and
+verification — a second implementation anywhere would be a security bug.
 
 ## Offline bundles
 
@@ -72,10 +102,13 @@ carries its own `trust.authority_pubkey` is still refused without a pin.
 
 ## Tests
 
-`node scripts/check-market-schema.mjs` — 47 assertions: both schemas independently,
-signature verification, delegation and scope, Gate A claims, unknown shapes, hashes
-and paths, compatibility, revocation/expiry/rollback, and offline bundle rules
-(including the "a bundle cannot supply its own pin" case).
+`node scripts/check-market-schema.mjs` — **80 assertions**: both schemas independently,
+the strict-parser boundary (duplicate keys at top level, nested and inside arrays),
+canonical-form limits (safe integers, `-0`, floats, `NaN`, unsupported values, UTF-16
+key ordering), signature verification, delegation and scope, Gate A claims, unknown
+shapes, hashes and paths, compatibility, revocation/expiry/rollback, and offline
+bundle rules (including "a bundle cannot supply its own pin" and a duplicate key
+inside a nested manifest).
 
 ## Not in stage 0
 

@@ -56,18 +56,27 @@ const fail = (...errors: string[]): ValidationResult => ({ ok: false, errors });
 
 // --- canonical bytes ---------------------------------------------------------
 
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+
 /**
  * The exact bytes a signature covers.
  *
- * Canonical form: JSON with object keys sorted by UTF-16 code unit, no
- * insignificant whitespace, encoded as UTF-8 with no trailing newline and no BOM.
- * Numbers must already be integers (the schema rejects floats), so no number
- * formatting question arises. Duplicate keys cannot create ambiguity either: JSON
- * parsing keeps the last value and canonicalization happens on the parsed tree, so
- * one canonical string corresponds to exactly one signed meaning.
+ * Canonical form (a subset of RFC 8785 / JCS, stated here so another language can
+ * reproduce it byte-for-byte):
  *
- * This function is the single source of truth for signing and verification; a
- * second implementation anywhere would be a security bug.
+ *  - object keys sorted by **UTF-16 code unit** (`a < b` on the JS string), which is
+ *    RFC 8785 §3.2.3; a non-ASCII key therefore orders by its code units, not by
+ *    locale and not by code point;
+ *  - no insignificant whitespace, no BOM, no trailing newline, UTF-8 encoded;
+ *  - strings escaped exactly as ECMAScript `JSON.stringify` does (quotes, backslash,
+ *    \b \f \n \r \t, and \u00XX for the remaining control characters);
+ *  - numbers: **non-negative integers only**, within `Number.MAX_SAFE_INTEGER`.
+ *    Floats, `-0`, `NaN` and `Infinity` are not representable and are refused;
+ *  - `undefined`, functions, symbols, bigints, `Map`/`Set`/`Date`/class instances are
+ *    refused: the canonicalizer accepts plain JSON data only.
+ *
+ * This is the single source of truth for signing and verification; a second
+ * implementation anywhere would be a security bug.
  */
 export function canonicalBytes(value: unknown): Buffer {
   return Buffer.from(canonicalJson(value), "utf8");
@@ -75,21 +84,271 @@ export function canonicalBytes(value: unknown): Buffer {
 
 export function canonicalJson(value: unknown): string {
   if (value === null) return "null";
-  const type = typeof value;
-  if (type === "string") return JSON.stringify(value);
-  if (type === "boolean") return value ? "true" : "false";
-  if (type === "number") {
-    if (!Number.isInteger(value)) throw new Error("canonical form forbids non-integers");
-    return String(value);
+  switch (typeof value) {
+    case "string":
+      assertWellFormed(value);
+      return JSON.stringify(value);
+    case "boolean":
+      return value ? "true" : "false";
+    case "number": {
+      if (!Number.isFinite(value)) throw new Error("canonical form forbids NaN and Infinity");
+      if (Object.is(value, -0)) throw new Error("canonical form forbids -0");
+      if (!Number.isInteger(value)) throw new Error("canonical form forbids non-integers");
+      if (value < 0) throw new Error("canonical form forbids negative integers");
+      if (value > MAX_SAFE) throw new Error("canonical form forbids integers beyond MAX_SAFE_INTEGER");
+      return String(value);
+    }
+    case "undefined":
+    case "function":
+    case "symbol":
+    case "bigint":
+      throw new Error(`canonical form cannot encode ${typeof value}`);
+    case "object": {
+      if (Array.isArray(value)) {
+        return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+      }
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== Object.prototype && proto !== null) {
+        throw new Error("canonical form accepts plain objects only (no Date, Map, Set, class instances)");
+      }
+      const entries = Object.entries(value as Record<string, unknown>)
+        // Sorting by UTF-16 code unit is what `a < b` does on JS strings, which is
+        // the order RFC 8785 specifies. No localeCompare here, deliberately.
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      return `{${entries.map(([k, v]) => {
+        assertWellFormed(k);
+        return `${JSON.stringify(k)}:${canonicalJson(v)}`;
+      }).join(",")}}`;
+    }
+    default:
+      throw new Error(`canonical form cannot encode ${typeof value}`);
   }
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (type === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+
+/** A lone surrogate would escape differently in different JSON writers. */
+function assertWellFormed(text: string): void {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20) throw new Error("canonical form forbids raw control characters in strings");
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        throw new Error("canonical form forbids unpaired surrogates");
+      }
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new Error("canonical form forbids unpaired surrogates");
+    }
   }
-  throw new Error(`canonical form cannot encode ${type}`);
+}
+
+// --- strict JSON parsing -----------------------------------------------------
+
+export interface StrictParseResult {
+  ok: boolean;
+  value?: unknown;
+  errors: string[];
+}
+
+/**
+ * Parse JSON text for verification.
+ *
+ * `JSON.parse` keeps the LAST value of a duplicated key and reports nothing, so
+ * canonicalizing a `JSON.parse` result cannot repair the ambiguity — the document
+ * itself has to be refused. This parser therefore rejects, in any object at any
+ * depth: duplicate keys, numbers that are not non-negative safe integers (including
+ * floats, `-0`, exponents and leading zeros), raw control characters, unpaired
+ * surrogates, and unknown escapes.
+ *
+ * Every verification entry point takes JSON TEXT and runs this first, so no signed
+ * document can reach the validator through a parser that hides duplicates.
+ */
+export function parseJsonStrict(input: unknown): StrictParseResult {
+  let text: string;
+  if (typeof input === "string") text = input;
+  else if (input instanceof Uint8Array) text = Buffer.from(input).toString("utf8");
+  else return { ok: false, errors: ["verification requires raw JSON text, not an object"] };
+  if (text.charCodeAt(0) === 0xfeff) {
+    return { ok: false, errors: ["JSON must not start with a BOM"] };
+  }
+  try {
+    return { ok: true, value: new StrictParser(text).parseDocument(), errors: [] };
+  } catch (error) {
+    return { ok: false, errors: [(error as Error).message] };
+  }
+}
+
+class StrictParser {
+  private i = 0;
+  private depth = 0;
+  private readonly maxDepth = 64;
+
+  constructor(private readonly text: string) {}
+
+  parseDocument(): unknown {
+    this.skipWhitespace();
+    const value = this.parseValue();
+    this.skipWhitespace();
+    if (this.i !== this.text.length) throw this.error("trailing content after the JSON value");
+    return value;
+  }
+
+  private parseValue(): unknown {
+    if (this.depth++ > this.maxDepth) throw this.error("nesting is deeper than 64 levels");
+    try {
+      const ch = this.text[this.i];
+      if (ch === "{") return this.parseObject();
+      if (ch === "[") return this.parseArray();
+      if (ch === '"') return this.parseString();
+      if (ch === "t" && this.text.startsWith("true", this.i)) {
+        this.i += 4;
+        return true;
+      }
+      if (ch === "f" && this.text.startsWith("false", this.i)) {
+        this.i += 5;
+        return false;
+      }
+      if (ch === "n" && this.text.startsWith("null", this.i)) {
+        this.i += 4;
+        return null;
+      }
+      if (ch === "-" || (ch >= "0" && ch <= "9")) return this.parseNumber();
+      throw this.error(`unexpected character '${ch ?? "EOF"}'`);
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  private parseObject(): Record<string, unknown> {
+    this.i += 1;
+    const out: Record<string, unknown> = {};
+    const seen = new Set<string>();
+    this.skipWhitespace();
+    if (this.text[this.i] === "}") {
+      this.i += 1;
+      return out;
+    }
+    for (;;) {
+      this.skipWhitespace();
+      if (this.text[this.i] !== '"') throw this.error("object key must be a string");
+      const key = this.parseString();
+      if (seen.has(key)) {
+        throw this.error(`duplicate key '${key}' in an object (refused: JSON would silently keep one)`);
+      }
+      seen.add(key);
+      this.skipWhitespace();
+      if (this.text[this.i] !== ":") throw this.error("expected ':' after an object key");
+      this.i += 1;
+      this.skipWhitespace();
+      out[key] = this.parseValue();
+      this.skipWhitespace();
+      const ch = this.text[this.i];
+      if (ch === ",") {
+        this.i += 1;
+        continue;
+      }
+      if (ch === "}") {
+        this.i += 1;
+        return out;
+      }
+      throw this.error("expected ',' or '}' in an object");
+    }
+  }
+
+  private parseArray(): unknown[] {
+    this.i += 1;
+    const out: unknown[] = [];
+    this.skipWhitespace();
+    if (this.text[this.i] === "]") {
+      this.i += 1;
+      return out;
+    }
+    for (;;) {
+      this.skipWhitespace();
+      out.push(this.parseValue());
+      this.skipWhitespace();
+      const ch = this.text[this.i];
+      if (ch === ",") {
+        this.i += 1;
+        continue;
+      }
+      if (ch === "]") {
+        this.i += 1;
+        return out;
+      }
+      throw this.error("expected ',' or ']' in an array");
+    }
+  }
+
+  private parseString(): string {
+    this.i += 1;
+    let out = "";
+    for (;;) {
+      const ch = this.text[this.i];
+      if (ch === undefined) throw this.error("unterminated string");
+      if (ch === '"') {
+        this.i += 1;
+        assertWellFormed(out);
+        return out;
+      }
+      const code = this.text.charCodeAt(this.i);
+      if (code < 0x20) throw this.error("raw control character in a string");
+      if (ch !== "\\") {
+        out += ch;
+        this.i += 1;
+        continue;
+      }
+      this.i += 1;
+      const esc = this.text[this.i];
+      const simple: Record<string, string> = {
+        '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t",
+      };
+      if (esc !== undefined && esc in simple) {
+        out += simple[esc];
+        this.i += 1;
+        continue;
+      }
+      if (esc === "u") {
+        const hex = this.text.slice(this.i + 1, this.i + 5);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw this.error("invalid \\u escape");
+        out += String.fromCharCode(parseInt(hex, 16));
+        this.i += 5;
+        continue;
+      }
+      throw this.error("unknown escape sequence");
+    }
+  }
+
+  private parseNumber(): number {
+    const start = this.i;
+    if (this.text[this.i] === "-") {
+      throw this.error("negative numbers are not representable in the canonical form");
+    }
+    if (this.text[this.i] === "0") {
+      this.i += 1;
+      if (/[0-9]/.test(this.text[this.i] ?? "")) throw this.error("leading zeros are not allowed");
+    } else {
+      while (/[0-9]/.test(this.text[this.i] ?? "")) this.i += 1;
+    }
+    const ch = this.text[this.i];
+    if (ch === "." || ch === "e" || ch === "E") {
+      throw this.error("only non-negative integers are representable in the canonical form");
+    }
+    const raw = this.text.slice(start, this.i);
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value)) {
+      throw this.error(`integer ${raw} is outside the safe range (0..${MAX_SAFE})`);
+    }
+    return value;
+  }
+
+  private skipWhitespace(): void {
+    while (/[ \t\n\r]/.test(this.text[this.i] ?? "")) this.i += 1;
+  }
+
+  private error(message: string): Error {
+    return new Error(`${message} (at offset ${this.i})`);
+  }
 }
 
 // --- signatures --------------------------------------------------------------
@@ -328,14 +587,22 @@ export function validateRoot(doc: unknown): ValidationResult {
   return errors.length ? fail(...errors) : ok();
 }
 
+/**
+ * Verify a root index from RAW JSON.
+ *
+ * Objects are refused on purpose: only text can be checked for duplicate keys, and
+ * a signature must never be checked over a tree whose source JSON was ambiguous.
+ */
 export function verifyRoot(
-  doc: unknown,
+  input: unknown,
   sigBase64: unknown,
   opts: { authorityPubkeyHex: string },
 ): ValidationResult {
-  const structural = validateRoot(doc);
+  const parsed = parseJsonStrict(input);
+  if (!parsed.ok) return fail(...parsed.errors.map((e) => `root: ${e}`));
+  const structural = validateRoot(parsed.value);
   if (!structural.ok) return structural;
-  const sig = verifyDetached(opts.authorityPubkeyHex, canonicalBytes(doc), sigBase64);
+  const sig = verifyDetached(opts.authorityPubkeyHex, canonicalBytes(parsed.value), sigBase64);
   return sig.ok ? ok() : fail(...sig.errors.map((e) => `root: ${e}`));
 }
 
@@ -345,11 +612,13 @@ export function verifyRoot(
  */
 export function checkRootTransition(
   previousSequence: number,
-  doc: unknown,
+  input: unknown,
 ): ValidationResult {
-  const structural = validateRoot(doc);
+  const parsed = parseJsonStrict(input);
+  if (!parsed.ok) return fail(...parsed.errors.map((e) => `root: ${e}`));
+  const structural = validateRoot(parsed.value);
   if (!structural.ok) return structural;
-  const next = (doc as RootIndex).sequence;
+  const next = (parsed.value as RootIndex).sequence;
   if (!Number.isInteger(previousSequence) || previousSequence < 0) {
     return fail("previous sequence must be a non-negative integer");
   }
@@ -499,7 +768,7 @@ function findPublisher(root: RootIndex, keyId: unknown): Publisher | undefined {
  * against that publisher's delegated scope.
  */
 export function verifyEntry(
-  doc: unknown,
+  input: unknown,
   sigBase64: unknown,
   opts: {
     root: RootIndex;
@@ -510,9 +779,11 @@ export function verifyEntry(
   },
 ): ValidationResult {
   const errors: string[] = [];
-  const structural = validateEntry(doc);
+  const parsed = parseJsonStrict(input);
+  if (!parsed.ok) return fail(...parsed.errors.map((e) => `entry: ${e}`));
+  const structural = validateEntry(parsed.value);
   if (!structural.ok) return structural;
-  const entry = doc as EntryManifest;
+  const entry = parsed.value as EntryManifest;
 
   const publisher = findPublisher(opts.root, opts.publisherKeyId);
   if (!publisher) {
@@ -577,7 +848,7 @@ export function verifyEntry(
   // and the key is the delegated one, not one carried by the manifest.
   const signature = verifyDetached(
     opts.publisherPubkeyHex,
-    canonicalBytes(doc),
+    canonicalBytes(parsed.value),
     sigBase64,
   );
   if (!signature.ok) errors.push(...signature.errors.map((e) => `entry: ${e}`));
@@ -588,6 +859,8 @@ export function verifyEntry(
 // --- offline bundle ----------------------------------------------------------
 
 export interface Bundle {
+  // Nested documents are JSON TEXT, not objects: a signed document is bytes, and
+  // duplicate keys can only be refused if every level is parsed by the strict parser.
   root: { doc: unknown; sig: unknown };
   entries: Array<{
     publisher_key_id: string;
@@ -600,10 +873,9 @@ export interface Bundle {
 }
 
 export function verifyBundle(
-  bundle: unknown,
+  input: unknown,
   opts: { authorityPubkeyHex?: string; now?: Date },
 ): ValidationResult {
-  if (!isPlainObject(bundle)) return fail("bundle must be an object");
   // The pin is the one thing a bundle may not provide. Without it there is no
   // trust anchor, so the bundle is refused even if it carries a key of its own.
   if (!opts.authorityPubkeyHex) {
@@ -611,6 +883,10 @@ export function verifyBundle(
       "no pinned authority key: a bundle cannot establish trust from its own contents",
     );
   }
+  const parsedBundle = parseJsonStrict(input);
+  if (!parsedBundle.ok) return fail(...parsedBundle.errors.map((e) => `bundle: ${e}`));
+  const bundle = parsedBundle.value;
+  if (!isPlainObject(bundle)) return fail("bundle must be an object");
   const errors: string[] = [];
 
   const rootPart = bundle.root;
@@ -619,8 +895,11 @@ export function verifyBundle(
     authorityPubkeyHex: opts.authorityPubkeyHex,
   });
   if (!rootResult.ok) errors.push(...rootResult.errors);
-  const root = rootPart.doc as RootIndex;
-  if (!isPlainObject(root)) return fail(...errors, "bundle.root.doc must be an object");
+  const parsedRoot = parseJsonStrict(rootPart.doc);
+  if (!parsedRoot.ok || !isPlainObject(parsedRoot.value)) {
+    return fail(...errors, "bundle.root.doc must be JSON text for a root index");
+  }
+  const root = parsedRoot.value as RootIndex;
 
   const entries = Array.isArray(bundle.entries) ? bundle.entries : null;
   if (!entries) errors.push("bundle.entries must be an array");
@@ -649,7 +928,12 @@ export function verifyBundle(
       errors.push(...entryResult.errors.map((e) => `${where}: ${e}`));
       continue;
     }
-    const manifest = raw.manifest.doc as EntryManifest;
+    const parsedManifest = parseJsonStrict(raw.manifest.doc);
+    if (!parsedManifest.ok || !isPlainObject(parsedManifest.value)) {
+      errors.push(`${where}: manifest document must be JSON text`);
+      continue;
+    }
+    const manifest = parsedManifest.value as EntryManifest;
     const declared = new Map(manifest.artifacts.map((a) => [a.path, a.sha256]));
     for (const artifact of Array.isArray(raw.artifacts) ? raw.artifacts : []) {
       const expected = declared.get(artifact.path);
