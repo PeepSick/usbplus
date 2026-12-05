@@ -37,7 +37,7 @@ Delivery order:
 | 3 | MCP Server | #40 |
 | 4 | Plugin | #41, #42 |
 | 5 | agent integrations | Claude Code, Cursor, VS Code and Codex shipped (Codex trust-gated); other surfaces next |
-| 6 | marketplace distribution | stage 0 + stage 1 landed (schemas, validator, `usb market index/show/verify`, offline bundles); stage 2 next |
+| 6 | marketplace distribution | stage 0 + stage 1 shipped (schemas, validator, `usb market index/show/verify`, offline bundles); stage 2 in design review — `docs/marketplace-stage2-design.md` |
 
 **Plugin lifecycle is complete.** `usb plugin install|verify|remove|list` shipped
 in **#42**, on top of the artifact validator from **#41**, with an adversarial

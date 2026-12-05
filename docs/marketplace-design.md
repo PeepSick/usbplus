@@ -229,7 +229,7 @@ back to a vulnerable release.
 | 0 | schema + validator for both levels (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes, a manifest signed by a key the root does not delegate, out-of-scope claims | **shipped** — `packages/market`, `scripts/check-market-schema.mjs` (82) |
 | — | **frozen adversarial corpus** | schema fixed, fixtures byte-exact before any stage-1 code | **built into** `scripts/check-market-cli.mjs`: inline, byte-exact fixtures for every refusal |
 | 1 | signed root + publisher manifests + `market index/show/verify`, **offline bundle verification** | tampered root/manifest, wrong key, wrong fingerprint, revoked publisher, root rollback, unsigned file, scope escape, and an unverifiable bundle all refused | **shipped** — `usb market`, `scripts/check-market-cli.mjs` (26) |
-| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift | next |
+| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift | **design in review** — [`marketplace-stage2-design.md`](marketplace-stage2-design.md) |
 
 Stage 1 does not start before stage 0's schema is frozen (and its corpus with it).
 Stage 2 does not start before stage 1 verifies offline. GUARDIAN is **not** part of any
