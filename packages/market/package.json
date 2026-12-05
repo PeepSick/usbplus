@@ -1,0 +1,31 @@
+{
+  "name": "@peepsick/usb-market",
+  "version": "0.1.0",
+  "description": "USB Plus Marketplace data contract: root index and entry manifest schemas, detached Ed25519 verification, publisher delegation scope, offline bundle verification. Stage 0: validation only, no network, no install, no execution.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "license": "MIT",
+  "author": "PeepSick Labs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeepSick/usbplus.git",
+    "directory": "packages/market"
+  },
+  "devDependencies": {
+    "typescript": "*",
+    "@types/node": "22.19.15"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
