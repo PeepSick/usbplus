@@ -52,10 +52,13 @@ Every adapter binds one of these; none of them introduces a second engine.
 | CLI | `usb repo-scan` | one engine, exit codes 0/1/2 |
 | SDK | `@peepsick/usb-sdk/scanner` | re-export of `@peepsick/usb-scanner`, the same package the CLI builds on |
 
-The MCP surface today exposes `usb_scan`, `usb_mcprobe` (requires `consent=true`,
-because it contacts a target), and the four Repository Scanner tools
-`usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`,
-`usb_repo_scan_report`.
+The MCP surface exposes `usb_scan`, `usb_mcprobe` (requires `consent=true`, because it
+contacts a target), the four Repository Scanner tools `usb_repo_scan`,
+`usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report`, and six
+read-only Trust Layer tools: `usb_verify`, `usb_diff` (two local versions only),
+`usb_sbom`, `usb_findings_export` (writes a temporary file, returns the document),
+`usb_market_show` and `usb_market_verify`. Mutating commands are deliberately absent:
+nothing in MCP installs, updates, repairs, binds or writes to a workspace.
 
 ## Adapter contract
 
