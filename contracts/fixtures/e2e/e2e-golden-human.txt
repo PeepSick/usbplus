@@ -45,7 +45,7 @@ sources:
   broken/mcp.json  [mcp-server]  contract: UNVERIFIABLE
     HIGH   S101 MCP server table is not a JSON object (line 1)
             {
-            why: 'mcpServers'/'servers' must map server names to entry objects
+            why: 'mcpServers'/'servers'/'mcp' must map server names to entry objects
 
   commands/deploy.md  [command]  contract: MATCHES-DECLARATION
     ok - observed behavior is covered by the declared contract

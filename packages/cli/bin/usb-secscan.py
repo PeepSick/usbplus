@@ -1820,7 +1820,7 @@ def _parse_mcp_config(lines):
         return None, [_s101(
             1, trim_quote(lines[0] if lines else ""),
             "MCP server table is not a JSON object",
-            "'mcpServers'/'servers'/'mcp' must map server names to entry objects")]
+            "'mcpServers'/'servers'/'mcp' must map server names to entry objects")], key
     return servers, [], key
 
 
