@@ -135,6 +135,10 @@ jobs:
         # The delegated installer is the existing plugin writer, never a new one.
         run: node scripts/check-market-install.mjs
 
+      - name: GUARDIAN evidence export (stage 1, offline)
+        # usb-findings/v1: redacted evidence out, no import or execution path.
+        run: node scripts/check-guardian-export.mjs
+
       - name: Coding-agent binding (bind/verify/remove, 12-case gate)
         # Gate A only: binds the scanner to an agent, never grants execution.
         # Also proves the written config still reads as a clean contract.

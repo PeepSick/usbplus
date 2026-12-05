@@ -56,6 +56,9 @@
 #   usb market index|show|verify   Verify signed marketplace roots, manifests and
 #                                  offline bundles against a pinned authority key
 #                                  (verification only: no network, no install)
+#   usb findings export --format guardian
+#                                  Export scan findings as usb-findings/v1 evidence
+#                                  for GUARDIAN (offline, read-only, no execution)
 #   usb version                    Show USB pack version
 #   usb --help                     Show this help
 #
@@ -2359,6 +2362,34 @@ cmd_market() {
   node "$entry" "$@"
 }
 
+# --- findings export (GUARDIAN adapter, stage 1) ------------------------------
+# Evidence out only: reads an existing report, writes one usb-findings/v1 file.
+# No import path, no execution, no network.
+usb_findings_entry() {
+  if [ -n "${USB_FINDINGS_BIN:-}" ]; then
+    [ -f "$USB_FINDINGS_BIN" ] || { err "USB_FINDINGS_BIN points at a missing file"; return 1; }
+    printf '%s' "$USB_FINDINGS_BIN"
+    return 0
+  fi
+  local candidate="$USB_SELF_DIR/usb-findings.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  return 1
+}
+
+cmd_findings() {
+  if ! command -v node >/dev/null 2>&1; then
+    err "usb findings needs node on PATH (the exporter is part of the shared TypeScript SDK)"
+    exit 2
+  fi
+  local entry
+  if ! entry=$(usb_findings_entry); then
+    err "the findings exporter is not installed next to this CLI"
+    err "  (expected packages/cli/bin/usb-findings.mjs; set USB_FINDINGS_BIN to override)"
+    exit 2
+  fi
+  node "$entry" "$@"
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2443,6 +2474,9 @@ case "${1:-}" in
   market)
     shift
     cmd_market "$@" ;;
+  findings)
+    shift
+    cmd_findings "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)
