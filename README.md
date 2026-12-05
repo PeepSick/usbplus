@@ -799,6 +799,7 @@ Already trust the publisher? One line, no review step: `curl -fsSL https://usbpl
 | `usb plugin install\|verify\|remove\|list` | Plugin lifecycle: validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory |
 | `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor, VS Code, Codex, Gemini CLI or OpenCode (project scope, read-only, no execution); `bind --dry-run` prints the plan |
 | `usb market index\|show\|verify\|install\|remove` | Verify signed roots, publisher manifests and offline bundles against a caller-pinned authority key; install (delegating to the existing plugin writer for plugins, placing verified bytes for adapters), re-verify installed files for drift, and remove only provenance-owned files. No network fetch |
+| `usb findings export --format guardian` | Export scan findings as `usb-findings/v1` evidence for GUARDIAN: stable ids, redacted evidence, `{type, target}` proposals only, offline and read-only |
 | `usb version` | Print version, latest release, and update check (`/api/version`) |
 
 ```bash
