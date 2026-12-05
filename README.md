@@ -44,7 +44,7 @@ Cursor or VS Code in one command, without granting either of them a way to act.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · Codex · MIT</sub>
+  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · Codex · Gemini CLI · OpenCode · MIT</sub>
 </p>
 
 ---
@@ -553,6 +553,8 @@ usb agent bind   --agent claude-code   # writes .mcp.json        (project scope)
 usb agent bind   --agent cursor        # writes .cursor/mcp.json
 usb agent bind   --agent vscode        # writes .vscode/mcp.json
 usb agent bind   --agent codex         # writes .codex/config.toml (TOML, trusted projects only)
+usb agent bind   --agent gemini        # writes .gemini/settings.json
+usb agent bind   --agent opencode      # writes opencode.json (mcp.local, argv in one array)
 usb agent verify --agent claude-code   # 12 named checks
 usb agent remove --agent claude-code   # restores the config byte-for-byte
 usb agent list
@@ -860,7 +862,7 @@ shared contract core. Phased, design-first:
 | TypeScript SDK re-export (`@peepsick/usb-sdk/scanner`) | shipped |
 | MCP tools (`usb_repo_scan` family) | shipped |
 | Plugin: artifact + install/verify/remove lifecycle | shipped |
-| Agent binding: Claude Code · Cursor · VS Code · Codex | shipped (Gate A: bind only; Codex trust-gated) |
+| Agent binding: Claude Code · Cursor · VS Code · Codex · Gemini CLI · OpenCode | shipped (Gate A: bind only; Codex trust-gated) |
 | Other agent surfaces (Gemini CLI, OpenCode) | next |
 | Marketplace distribution | stages 0–2 shipped (contract, signed-root/manifest + offline-bundle verification, install/provenance/drift/remove) |
 | GUARDIAN adapter | separate layer; remediation only through its approval/policy/recovery |
