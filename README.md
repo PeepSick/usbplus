@@ -862,7 +862,7 @@ shared contract core. Phased, design-first:
 | Plugin: artifact + install/verify/remove lifecycle | shipped |
 | Agent binding: Claude Code · Cursor · VS Code · Codex | shipped (Gate A: bind only; Codex trust-gated) |
 | Other agent surfaces (Gemini CLI, OpenCode) | next |
-| Marketplace distribution | stages 0 + 1 landed (schema, validator, signed-root/manifest and offline-bundle verification); stage 2 next |
+| Marketplace distribution | stages 0 + 1 shipped (schema, validator, signed-root/manifest and offline-bundle verification); stage 2 in design review |
 | GUARDIAN adapter | separate layer; remediation only through its approval/policy/recovery |
 
 - Skill marketplace (built on the trust layer, not before it)
