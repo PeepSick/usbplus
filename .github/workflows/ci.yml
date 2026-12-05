@@ -120,6 +120,11 @@ jobs:
       - name: USB Plus plugin lifecycle (install/verify/remove)
         run: node scripts/check-plugin-lifecycle.mjs
 
+      - name: Marketplace schema + validator (stage 0, offline)
+        # Data contract only: no network, no install, no execution. Negative
+        # cases assert that every refusal actually refuses.
+        run: node scripts/check-market-schema.mjs
+
       - name: Coding-agent binding (bind/verify/remove, 12-case gate)
         # Gate A only: binds the scanner to an agent, never grants execution.
         # Also proves the written config still reads as a clean contract.
