@@ -40,6 +40,10 @@ const AGENTS = [
     entry: { type: "stdio", command: "usb", args: ["mcp"] } },
   { id: "codex", config: ".codex/config.toml", serversKey: "mcp_servers",
     entry: { command: "usb", args: ["mcp"] }, toml: true, trustGated: true },
+  { id: "gemini", config: ".gemini/settings.json", serversKey: "mcpServers",
+    entry: { command: "usb", args: ["mcp"] } },
+  { id: "opencode", config: "opencode.json", serversKey: "mcp",
+    entry: { type: "local", command: ["usb", "mcp"] } },
 ];
 
 function check(name, ok, detail = "") {
@@ -394,7 +398,7 @@ async function main() {
     const eleven = project("shape");
     writeConfig(eleven, configText(agent, "shape"));
     const shape = bind(eleven);
-    const unknownAgent = run(["bind", "--agent", "gemini", "--project", eleven, "--json"]);
+    const unknownAgent = run(["bind", "--agent", "windsurf", "--project", eleven, "--json"]);
     check(`${tag(agent)} 11/12 an unrecognized config shape and an unknown agent are refused`,
       shape.status === 2 && /unrecognized config shape/.test(shape.stderr || "")
       && unknownAgent.status === 2 && /unsupported agent/.test(unknownAgent.stderr || ""),
