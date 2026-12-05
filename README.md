@@ -44,7 +44,7 @@ Cursor or VS Code in one command, without granting either of them a way to act.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · Codex · MIT</sub>
+  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · MIT</sub>
 </p>
 
 ---
@@ -859,7 +859,8 @@ shared contract core. Phased, design-first:
 | TypeScript SDK re-export (`@peepsick/usb-sdk/scanner`) | shipped |
 | MCP tools (`usb_repo_scan` family) | shipped |
 | Plugin: artifact + install/verify/remove lifecycle | shipped |
-| Agent binding: Claude Code · Cursor · VS Code · Codex | shipped (Gate A: bind only; Codex trust-gated) |
+| Agent binding: Claude Code · Cursor · VS Code | shipped (Gate A: bind only) |
+| Codex (TOML, trust-gated) | in review — flips to shipped once main is verified |
 | Other agent surfaces (Gemini CLI, OpenCode) | next |
 | Marketplace distribution | after the plugin and adapter contracts settle |
 | GUARDIAN adapter | separate layer; remediation only through its approval/policy/recovery |
