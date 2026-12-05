@@ -7,6 +7,19 @@ authorizes execution or remediation.
 Gate A only, exactly as the three shipped adapters: discover, register, verify.
 A finished binding means Codex can *call* the scanner — never that it may act.
 
+## Decisions (accepted)
+
+| Question | Accepted | Why |
+|---|---|---|
+| Trust `unknown` | **refuse**, fail-closed | an unknown value has no defined meaning; treating it as inert-but-fine would hide a misread config, and the user's config is never modified |
+| Reader locator | **`#mcp_servers/<name>`** | the Codex key's own snake_case form; one canonical locator per surface, no CamelCase alias |
+| Python floor | **3.11+**, refuse below with an exact message | `tomllib` is the stdlib parser from 3.11; no auto-install, no silent fallback, no lenient hand-rolled parser |
+
+Consequences already reflected above: only an explicitly `trusted` project is
+bindable, `verify` fails closed on `unknown` and `untrusted`, and the reader's unit
+identity uses the snake_case locator (with `usb agent` unaffected, since it selects by
+config path and name).
+
 Frozen acceptance input: [`contracts/fixtures/codex-toml/`](../../contracts/fixtures/codex-toml/EXPECTED.md).
 Predecessor design and shared rules: [`docs/coding-agent-binding.md`](coding-agent-binding.md).
 
@@ -57,18 +70,25 @@ both (a) user scope, excluded by the accepted decisions, and (b) a security cons
 grant, excluded by Gate A.
 
 So: **USB observes trust, never grants it.** It never edits `~/.codex/config.toml`,
-and it never marks a project trusted.
+and it never marks a project trusted. Only an explicitly `trusted` project is
+bindable — anything else is a refusal, because we cannot tell an inert binding from
+an active one and must not guess.
 
 | Trust observed | `bind` | `verify` |
 |---|---|---|
 | `trusted` | append; `effective: true` | `ok: true`, `effective: true` |
-| `unknown` (no entry, or unreadable) | append; **`effective: false`** + the exact next step | `ok: true` (artifact intact), `effective: false`, exit `0` |
-| `untrusted` (explicit) | **refuse** — Codex provably ignores the file | `ok: false`, `effective: false`, exit `1` |
+| `untrusted` | **refuse** — Codex provably ignores the file | `ok: false`, `effective: false`, exit `1` |
+| `unknown` (no entry, unreadable, or ambiguous path match) | **refuse**, fail-closed, with the exact next step | `ok: false`, `effective: false`, exit `1` |
 
-Rationale: refusing on `unknown` would gate USB behind a Codex-side step unrelated to
-USB; silently claiming success would be worse. The output therefore separates the
-two questions — *is the artifact what we wrote* (`ok`) and *will Codex load it*
-(`effective`) — so nothing can read "bound" as "active".
+Rationale (accepted decision): an unknown trust value has no defined meaning to us, so
+treating it as "inert but fine" would silently hide a misread configuration. Known
+values behave normally; an unknown value refuses, and the user's existing config is
+never modified. The refusal prints the next step — open the project in Codex and
+accept its trust prompt — because granting trust is the user's decision, not ours.
+
+The output still separates the two questions — *is the artifact what we wrote*
+(`ok`) and *will Codex load it* (`effective`) — so nothing can read "bound" as
+"active".
 
 This is an **additive contract change**: `usb-agent-binding/v1` gains `trust`
 (`trusted` \| `untrusted` \| `unknown` \| `n/a`) and `effective` on `bind`/`verify`
@@ -133,8 +153,11 @@ Reader scope (its own PR, its own fixtures):
 - parse `[mcp_servers.*]` with `tomllib`, one unit per server;
 - emit the same four artifacts as every other adapter (declared / observed /
   authority / evidence), so the existing core and verdict vocabulary apply unchanged;
-- locator `<config>#mcpServers/<name>`, matching the normalisation the engine already
-  applies to VS Code's `servers` key;
+- locator `#mcp_servers/<name>` — the Codex TOML key's own snake_case form, as an
+  accepted decision (one canonical locator per surface, rather than reusing the
+  `#mcpServers` normalisation the JSON adapters share). `usb agent` selects its unit
+  by config path and server name, not by the locator key, so the differing locator
+  needs no change there;
 - transports from `command` vs `url`; `env` keys recorded as authority signals;
   `enabled_tools` / `disabled_tools` recorded as declared tools.
 
@@ -188,9 +211,6 @@ other adapters make.
 
 ## Decisions requested
 
-1. **`unknown` trust** — append with `effective: false` and a next step (recommended),
-   or refuse until the project is trusted?
-2. **Reader locator** — reuse the normalised `#mcpServers/<name>` for uniformity
-   (recommended), or introduce `#mcp_servers/<name>` for textual accuracy?
-3. **Python floor** — require 3.11+ with a refusal below it (recommended), given CI
-   runs 3.12 everywhere?
+Resolved — see **Decisions (accepted)** above. This section is deliberately no longer
+a question list: the answers are recorded there so the implementation PR cannot
+re-litigate them.

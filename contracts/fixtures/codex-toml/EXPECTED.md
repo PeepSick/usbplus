@@ -28,6 +28,12 @@ Two invariants apply to every row:
 2. **Success is append-only.** On any `append` outcome every byte of the original
    file is preserved in place; the new table is added and nothing else changes.
 
+A third applies before any of that: **only an explicitly trusted project is
+bindable**. An `unknown` trust value refuses (fail-closed), so the reader/writer tests
+run with a fixture trust file rather than the machine's real user config. The reader's
+unit locator for these files is `#mcp_servers/<name>` (snake_case, per the accepted
+decision), not `#mcpServers`.
+
 ## The corpus
 
 | # | File | Parses (tomllib) | `mcp_servers.usb` | Bind outcome | Post-condition |
