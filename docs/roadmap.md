@@ -64,6 +64,11 @@ GUARDIAN integration is a **separate adapter**, never folded into the scanner:
   only through an explicit authority (GUARDIAN or the platform's own consent
   flow).
 
+Contract (v1): [`docs/guardian-adapter-design.md`](guardian-adapter-design.md) — USB
+exports `usb-findings/v1`, a human imports it through GUARDIAN's UI, GUARDIAN decides.
+Proposals are `{type, target}` only, `command.run` is out of scope, and `evidence_ref`
+joins GUARDIAN's payload hash so an approval binds the operation and the finding.
+
 ## Guard rails carried over from the security work
 
 - Trust chain first: installs verify a signed bundle before anything runs.
