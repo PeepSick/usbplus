@@ -1,0 +1,2 @@
+[mcp_servers.usb.http_headers]
+Authorization = "Bearer x"

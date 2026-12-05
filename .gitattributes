@@ -22,3 +22,7 @@ scripts/*.mjs text eol=lf
 # Signed trust artifacts: a CRLF checkout would change the bytes and break the
 # detached signature on Windows runners (the same reason the engines are binary).
 public/trust/* -text
+# Codex TOML fixtures are byte-exact by design: one is CRLF, one carries a BOM, one
+# mixes endings, one has no final newline. A line-ending conversion on checkout or
+# commit would quietly delete the very cases the writer must preserve.
+contracts/fixtures/codex-toml/* -text

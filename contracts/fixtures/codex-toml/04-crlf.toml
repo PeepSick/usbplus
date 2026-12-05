@@ -1,0 +1,3 @@
+# windows checkout
+[mcp_servers.other]
+command = "other"

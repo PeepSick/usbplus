@@ -105,7 +105,7 @@ implementation PR must re-confirm the format against that agent's current docs
 | Claude Code | `.mcp.json` (project), `~/.claude.json` (user) | `mcpServers.<name>`: `command`, `args`, `env` | already parsed by the scanner (`MCP_CONFIG_RELPATHS`); **bound in v1** |
 | Cursor | `.cursor/mcp.json`, `~/.cursor/mcp.json` | `mcpServers.<name>` (+ `mcpAllowlist` permissions) | already parsed; **bound in v1** |
 | VS Code | `.vscode/mcp.json` | `servers.<name>` (+ required `type`, + `inputs`) | already parsed; **bound in v1** — key is `servers`, not `mcpServers` |
-| Codex | `~/.codex/config.toml` | `[mcp_servers.<name>]` in TOML | **not parsed today** — parser gap |
+| Codex | `~/.codex/config.toml` (user), `.codex/config.toml` (project, **trusted projects only**) | `[mcp_servers.<name>]` in TOML | **not parsed today** — parser gap; separate design: [`coding-agent-binding-codex.md`](coding-agent-binding-codex.md) |
 | Gemini CLI | its settings file | `mcpServers.<name>` (to confirm) | not parsed today |
 | OpenCode | `opencode.json` | `mcp.<name>`, local command form | partly parsed (agent format); `mcp` block not parsed |
 

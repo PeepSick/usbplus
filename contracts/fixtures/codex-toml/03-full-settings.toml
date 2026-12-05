@@ -1,0 +1,10 @@
+# Codex config - reviewed 2026-11
+model = "gpt-5-codex"
+approval_policy = "on-request"
+
+[projects."/home/dev/app"]
+trust_level = "trusted"
+
+[mcp_servers.other]
+command = "other"
+args = []
