@@ -125,6 +125,11 @@ jobs:
         # cases assert that every refusal actually refuses.
         run: node scripts/check-market-schema.mjs
 
+      - name: Marketplace verification layer (index/show/verify, offline)
+        # Stage 1: signed roots, publisher manifests and offline bundles, with
+        # persistent sequence/rollback. Still no network, install or execution.
+        run: node scripts/check-market-cli.mjs
+
       - name: Coding-agent binding (bind/verify/remove, 12-case gate)
         # Gate A only: binds the scanner to an agent, never grants execution.
         # Also proves the written config still reads as a clean contract.

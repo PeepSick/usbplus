@@ -686,7 +686,8 @@ Already trust the publisher? One line, no review step: `curl -fsSL https://usbpl
 | `usb engines [status\|update]` | Signed python engines a single-file curl install fetches on first use (Ed25519 + SHA-256) |
 | `usb mcp` | Start the stdio MCP server for AI agents |
 | `usb plugin install\|verify\|remove\|list` | Plugin lifecycle: validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory |
-| `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor or VS Code (project scope, read-only, no execution); `bind --dry-run` prints the plan |
+| `usb agent bind\|verify\|remove\|list` | Bind the scanner to Claude Code, Cursor, VS Code or Codex (project scope, read-only, no execution); `bind --dry-run` prints the plan |
+| `usb market index\|show\|verify` | Verify signed marketplace roots, publisher manifests and offline bundles against a caller-pinned authority key (no network, no install) |
 | `usb version` | Print version, latest release, and update check (`/api/version`) |
 
 ```bash
