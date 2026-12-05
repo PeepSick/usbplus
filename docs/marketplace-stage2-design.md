@@ -1,8 +1,9 @@
 # Marketplace stage 2 — design and acceptance gates
 
-Status: **design only.** No code, no installer call, no network. This document freezes
-the contract and the acceptance gates *before* implementation, the same way stage 0
-and stage 1 were frozen.
+Status: **design settled, not implemented.** No code, no installer call, no network.
+The five decisions below are accepted, the install model is split into two paths, and
+27 acceptance gates are frozen before implementation — the same discipline as stages 0
+and 1.
 
 Stage 0 (contract) and stage 1 (verification) are shipped. Stage 2 is the step where
 verified bytes are actually placed on disk — which is why it is designed separately:
@@ -17,64 +18,95 @@ installer/`verify`/`repair` behaviour.
 
 | Adds | Still not |
 |---|---|
-| `market install` that **delegates** to the existing installers after verification | a second installer, or a second scanner |
-| a provenance record with real artifact hashes | a trust grant: installing is not enabling, and never binding |
+| `market install` with **two honest paths**: placed bytes, or delegation to an existing secure installer | a second installer, a catalog fallback, or a second scanner |
+| a provenance record that keeps **source** and **output** hashes separate | a trust grant: installing is not enabling, and never binding |
 | `market verify --installed`: provenance vs disk | silent repair — drift is reported, never fixed |
 | `market remove` that removes only provenance-owned files | deletion of anything the record does not own |
 
-## Boundary 1 — install: verification completes before anything is delegated
+## Boundary 1 — install: two paths, one verification chain
 
-`market install` is a **gate in front of** the existing paths, not a new path:
+There are **two artifact models**, and stage 2 does not pretend they are one:
+a marketplace entry may describe bytes that are *placed as-is*, or it may describe a
+*published copy* whose installation goes through an existing installer that can
+transform it. Forcing both through one path was the conflict this section resolves.
+
+**Path A — placed bytes** (plugin manifest, adapter descriptor): the verified bytes
+are what lands on disk, so source and output hashes are comparable.
+
+**Path B — delegated install** (anything with an existing secure installer): the
+installer owns the transformation. Its output is **not** assumed to hash to the
+manifest, and is verified as a separate claim.
 
 ```
-verify chain (stage 1)  ->  write provenance  ->  delegate  ->  re-hash the result
-        |                        |                  |                |
-   any refusal here             temp file       existing command   provenance finalised
-   ends the run: no             (not yet        (`usb install`,    only after the
-   installer is called          authoritative)   `usb plugin        delegated command
-                                                 install`, ...)     reports success
+verify chain (stage 1)  ->  intent record  ->  install  ->  record what is on disk
+        |                      |                 |                 |
+   any refusal here       not authoritative   Path A: place    Path A: must equal
+   ends the run: no                          Path B: delegate   manifest hash
+   installer is called                                          Path B: recorded as-is,
+                                                                with its own evidence
 ```
 
 Rules:
 
-1. **No delegation before full verification.** Root, publisher manifest, delegation,
-   scope, compatibility, revocation and artifact hashes are all checked first. A
-   refusal returns exit 2 and no installer command is invoked.
-2. **One delegated command per artifact kind**, the one that already exists:
-   `skill-pack` → the existing skill installer; `plugin` → `usb plugin install`;
-   `agent-adapter` → descriptor install only (see decision D3). Stage 2 never
-   reimplements any of them.
-3. **Provenance is written twice**: an intent record before delegating (so a crash
-   leaves a trace), and the authoritative record only after the delegated command
-   succeeds, filled with hashes **computed from the files on disk after** installation
-   — not from the manifest. A mismatch between manifest and disk is a failure, not a
-   record.
-4. **Failure is clean**: if the delegated command fails or the post-install hashes
-   disagree, the intent record is removed and the install is reported as failed. Stage
-   2 does not invent a rollback of the delegated installer; it refuses to claim
-   success.
+1. **No install before full verification.** Root, publisher manifest, delegation,
+   scope, compatibility, revocation and **source-artifact hashes** are checked first.
+   A refusal returns exit 2 and nothing is installed or delegated.
+2. **Per kind, the honest path:**
+   - `plugin` → after verification, the existing `usb plugin install` is invoked; the
+     manifest's artifact hash is compared against the `plugin.json` that command
+     installs, and the post-install file hashes are recorded from disk (Path B).
+   - `agent-adapter` → **descriptor only** (Path A). Binding is a separate, explicit
+     `usb agent bind`; `market install` never binds.
+   - `skill-pack` / `engine-set` → delegated only if an existing **secure** local
+     install mechanism consumes exactly these bytes. If none exists, the kind is
+     **out of scope for stage 2** and `market install` refuses it by name. Stage 2
+     does not grow a new installer, and it does not fall back to the catalog.
+3. **Two verifications, never one assumption.** The signed manifest authorizes the
+   **source** bytes; the installer produces the **output** bytes. They are recorded
+   separately and neither is inferred from the other:
+   - `source.artifacts[].sha256` must equal the manifest hash — checked before install;
+   - `installed.files[].sha256` is the real on-disk hash after install — recorded, and
+     only compared to the manifest when the path is *placed bytes*.
+4. **Ownership of the installer output is verified, not assumed.** A delegated
+   installer decides where it writes; stage 2 records the files it can attribute to
+   this install and refuses to claim ownership of anything else. `remove` only ever
+   deletes recorded files (Boundary 4).
+5. **Provenance is written twice**: an intent record before installing, authoritative
+   only after the install succeeds and the output hashes have been captured. On any
+   failure the intent record is removed and the install is reported as failed — stage 2
+   never claims success it cannot evidence.
 
 ## Boundary 2 — provenance: verifiable, not merely recorded
 
-`usb.market.json`, schema `usb-market-provenance/v1`:
+The record lives at **`~/.usb-market/installed.json`** (user scope, one central
+ledger; override `USB_MARKET_INSTALLED`), schema `usb-market-provenance/v1`. It
+records **two different things** and never conflates them:
 
 | Field | Why it is there |
 |---|---|
 | `id`, `version`, `kind` | identity of what was installed |
+| `install_path` | `placed` (two hashes comparable) or `delegated` (installer transformed the bytes) |
 | `publisher_key_id`, `publisher_fingerprint` | who signed it, from the root that authorized it |
 | `root_sequence`, `root_channel`, `root_sig_sha256` | which root authorized this install (provenance is per-install, not per-current-index) |
 | `manifest_sha256`, `manifest_sig_sha256` | the exact signed bytes that were verified |
-| `artifacts[]` | `path`, `sha256`, `size` **as installed on disk**, one per file stage 2 wrote |
+| `source.artifacts[]` | `path`, `sha256` **as signed** — the input claim |
+| `output.files[]` | `path`, `sha256`, `size` **as they exist on disk after install** — the output claim |
 | `installed_at`, `usb_cli_version` | when and by which CLI |
-| `delegated_command` | which existing path performed the install |
+| `delegated_command` | which existing path performed the install (absent for `placed`) |
 
-`market verify --installed` re-reads this file and recomputes every `sha256` from
-disk. It never trusts the record alone, and it never rewrites it: a record that
-disagrees with disk is a **finding**, not a repair.
+For a `placed` install `source.artifacts[].sha256 == output.files[].sha256` by
+construction and a mismatch is a failure. For a `delegated` install the two are
+**not** required to match — the installer is allowed to transform — so the output
+claim is recorded as observed and verified only against disk.
+
+`market verify --installed` re-reads this file and recomputes every `output.files[]`
+hash from disk. It never trusts the record alone, never infers output from source, and
+never rewrites the record: a record that disagrees with disk is a **finding**, not a
+repair.
 
 ## Boundary 3 — drift: reported, never silently fixed
 
-For every recorded artifact: `ok` (hash matches), `modified` (hash differs),
+For every `output.files[]` entry: `ok` (hash matches), `modified` (hash differs),
 `missing`, and `unexpected` (a file under the owned directory that the record does not
 list). Exit codes: `0` clean, `1` drift, `2` refusal (record missing/corrupt, or the
 verification cannot run).
@@ -100,7 +132,7 @@ those paths:
    root — the same rule the plugin and agent lifecycles already use;
 5. `--json` reports exactly what was removed so a caller can audit it.
 
-## The revocation question — decided, then requested for confirmation
+## The revocation question — decided
 
 > *If the publisher key is revoked later, what is the state of an artifact installed
 > earlier?*
@@ -115,7 +147,7 @@ questions the same way stage 1 separates `ok` from `effective`:
 | `drifted` | hashes differ from the record | exit `1`, state `drifted` | refused (would overwrite drift) |
 | `unverifiable` | record missing/corrupt, or the root cannot be re-verified | exit `2` | refused |
 
-Proposed policy (D1): a `historical` artifact is **reported, not deleted**. Automatic
+**Accepted policy:** a `historical` artifact is **reported, not deleted**. Automatic
 removal on revocation would let an authority key destroy user machines by revoking a
 key; the user sees the state and decides. Updates and re-installs from a revoked
 publisher are refused, removal is always allowed, and `drifted` always outranks
@@ -127,56 +159,69 @@ These are the adversarial cases the implementation must pass, on ubuntu, windows
 macos. They are listed here so they cannot be weakened after the code exists.
 
 **Install gate**
-1. a root/manifest/hash refusal means the delegated installer is **never invoked** —
+1. a root/manifest/source-hash refusal means **nothing is installed or delegated** —
    asserted with a sentinel installer script that would create a marker file;
 2. a delegated command that fails leaves no authoritative provenance and exits non-zero;
-3. post-install hashes computed from disk must equal the manifest, else failure;
-4. installing a `historical` (revoked publisher) artifact is refused;
-5. installing a `drifted` artifact without `--force` is refused.
+3. `source.artifacts[].sha256` is checked against the signed manifest **before** any
+   install, and a mismatch refuses;
+4. for a `placed` install, `output.files[].sha256` must equal the manifest hash, and a
+   mismatch is a failure;
+5. for a `delegated` install the output hash is recorded **as observed** and is *not*
+   required to equal the manifest hash — asserted with a fixture installer that
+   transforms the bytes (see gate 9);
+6. installing a `historical` (revoked publisher) artifact is refused;
+7. installing a `drifted` artifact without `--force` is refused;
+8. an artifact kind without an existing secure local install path (e.g. `skill-pack`
+   when no such mechanism consumes these bytes) is refused **by name**, not silently
+   routed to the catalog.
 
 **Provenance**
-6. the record contains every field above, and `root_sequence` is the sequence that
-   authorized *that* install, not the current index;
-7. a corrupted or truncated record is `unverifiable` (exit 2), never a reset;
-8. recomputation from disk equals the record after a clean install (byte-level).
+9. a delegated install records `install_path: "delegated"`, the installer's command,
+   and the transformed output hashes, with `source` and `output` kept distinct;
+10. the record contains every field above, and `root_sequence` is the sequence that
+    authorized *that* install, not the current index;
+11. a corrupted or truncated record is `unverifiable` (exit 2), never a reset;
+12. recomputation from disk equals the recorded `output.files[]` after a clean install;
+13. the ledger at `~/.usb-market/installed.json` holds one entry per installed
+    artifact and survives a re-read from a different working directory.
 
 **Drift**
-9. modifying one byte → `modified` + exit 1, file untouched;
-10. deleting one file → `missing` + exit 1;
-11. adding an unexpected file inside the owned root → `unexpected` + exit 1;
-12. `market verify --installed` never writes to the installed tree (snapshot before/after).
+14. modifying one byte → `modified` + exit 1, file untouched;
+15. deleting one file → `missing` + exit 1;
+16. adding an unexpected file inside the owned root → `unexpected` + exit 1;
+17. `market verify --installed` never writes to the installed tree (snapshot
+    before/after), including for a `delegated` install.
 
 **Remove**
-13. files outside the record are never deleted (sentinel files in the same directory);
-14. a user-modified listed file blocks removal (exit 1) and nothing is deleted;
-15. a clean removal leaves no provenance and no empty owned directory;
-16. remove of an artifact whose root can no longer be verified still works (removal
+18. files outside the record are never deleted (sentinel files in the same directory);
+19. a user-modified listed file blocks removal (exit 1) and nothing is deleted;
+20. a clean removal leaves no provenance entry and no empty owned directory;
+21. remove of an artifact whose root can no longer be verified still works (removal
     must not require the catalog), with the provenance record as the sole authority.
 
 **Revocation**
-17. revoking the publisher flips `valid-now` → `historical` on the next verify, without
+22. revoking the publisher flips `valid-now` → `historical` on the next verify, without
     deleting the artifact;
-18. re-installing after revocation is refused; removing it is allowed;
-19. `drifted` outranks `historical` in the reported state.
+23. re-installing after revocation is refused; removing it is allowed;
+24. `drifted` outranks `historical` in the reported state.
 
 **Scope**
-20. the stage 2 code contains no network call and no second installer (asserted, as in
+25. the stage 2 code contains no network call and no second installer (asserted, as in
     stage 1);
-21. `market install` never runs a bind: an adapter install produces a descriptor only,
-    and `usb agent bind` remains a separate, explicit act (Gate A).
+26. `market install` never runs a bind: an adapter install produces a descriptor only,
+    and `usb agent bind` remains a separate, explicit act (Gate A);
+27. a kind with no existing secure local install path is refused by name
+    (gate 8), never silently routed to the catalog.
 
-## Decisions requested
+## Decisions (accepted)
 
-1. **Revocation after install** — `historical` reported + updates blocked + removal
-   allowed (recommended), or refuse everything until the user removes it?
-2. **Provenance scope** — project-scoped next to the installed artifact, or
-   user-scoped (`~/.usb-market/installed.json`)? Project scope matches the agent
-   binding and keeps CI bundles self-contained; user scope is easier for global installs.
-3. **Adapter install semantics** — install only the descriptor and leave binding
-   explicit (recommended, keeps Gate A honest), or run `usb agent bind --dry-run` and
-   print the plan?
-4. **Exit code table** — confirm `0` clean / `1` drift-or-historical / `2`
-   refusal-or-unverifiable, matching agents and plugins.
+| Question | Accepted |
+|---|---|
+| Revocation after install | `historical` reported; new install and update refused; remove allowed; **never auto-deleted** |
+| Provenance scope | **user scope**, `~/.usb-market/installed.json` — one central ledger, no metadata scattered into projects |
+| Adapter install | **descriptor only**; `usb agent bind` stays a separate, explicit act |
+| Exit codes | `0` clean / `1` drift or historical / `2` refusal or unverifiable record |
+| Install model | **two paths, one verification chain**: placed bytes (plugin manifest, adapter descriptor) vs delegated install; source and output hashes recorded separately and never inferred from one another |
 
 ## Non-goals
 
