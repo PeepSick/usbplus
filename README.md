@@ -44,7 +44,7 @@ Cursor or VS Code in one command, without granting either of them a way to act.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · MIT</sub>
+  <sub>v1.2.0 · 529 skills · 16 runtime targets · Trust Layer: <code>secscan</code> + <code>mcprobe</code> + <code>verify</code>/<code>lock</code>/<code>diff</code>/<code>repair</code>/<code>update</code>/<code>sbom</code> + policy · Repository Scanner (CLI/SDK/MCP/plugin) · agent binding: Claude Code · Cursor · VS Code · Codex · MIT</sub>
 </p>
 
 ---
@@ -552,24 +552,37 @@ for plugins is a separate change behind its own approval gate.
 usb agent bind   --agent claude-code   # writes .mcp.json        (project scope)
 usb agent bind   --agent cursor        # writes .cursor/mcp.json
 usb agent bind   --agent vscode        # writes .vscode/mcp.json
+usb agent bind   --agent codex         # writes .codex/config.toml (TOML, trusted projects only)
 usb agent verify --agent claude-code   # 12 named checks
 usb agent remove --agent claude-code   # restores the config byte-for-byte
 usb agent list
 ```
 
 What it writes is one minimal entry pointing at `usb mcp` — no `env`, no absolute
-paths, no permission keys (VS Code additionally needs its required `type: "stdio"`).
-`verify` does not trust itself: it runs the written config back through the
-existing MCP adapter and requires `matches-declaration`, declared == observed, no
-S101/S102 and no P103 excessive-authority. The engine is pinned by version and
-per-file SHA-256, so a changed engine fails verification instead of silently
-changing capabilities.
+paths, no permission keys (VS Code additionally needs its required `type: "stdio"`,
+and Codex takes the same pair as a TOML table). `verify` does not trust itself: it
+runs the written config back through the existing MCP adapter and requires
+`matches-declaration`, declared == observed, no S101/S102 and no P103
+excessive-authority. The engine is pinned by version and per-file SHA-256, so a
+changed engine fails verification instead of silently changing capabilities.
+
+TOML is never re-serialized: Codex bindings **append** one block and leave every
+existing byte — comments, ordering, quoting, line endings, a missing final newline —
+exactly where it was. Removal restores the pre-bind bytes from the backup.
+
+Codex adds a gate of its own. It only loads a project config in a project you
+trusted, so binding requires an explicit `trust_level = "trusted"`; `unknown` and
+`untrusted` are refusals, and **USB never grants trust** — that is your consent
+decision. `verify` reports `effective` separately from `ok`, so a revoked trust shows
+up as "the artifact is intact but Codex ignores it" instead of a clean result.
 
 Refusals are fail-closed: unparsable config, JSONC (a pasteable snippet instead of a
-rewrite), same-name conflicts, a symlinked config **or config directory**,
-reach-widening entries, traversal-shaped names, unknown agents, missing engine.
-`remove` restores the file byte-for-byte — including deleting a directory it
-created — and refuses if the config was edited after the bind.
+rewrite), mixed TOML line endings, same-name conflicts (including an inline table,
+dotted keys or a quoted key, which USB refuses to bless or rewrite), a symlinked
+config **or config directory**, reach-widening entries, traversal-shaped names,
+unknown agents, missing engine, untrusted project. `remove` restores the file
+byte-for-byte — including deleting a directory it created — and refuses if the config
+was edited after the bind.
 
 **Binding is not permission.** A bound agent gains the ability to *call* the
 scanner, never to execute repository code or authorize a fix; remediation stays
@@ -846,8 +859,8 @@ shared contract core. Phased, design-first:
 | TypeScript SDK re-export (`@peepsick/usb-sdk/scanner`) | shipped |
 | MCP tools (`usb_repo_scan` family) | shipped |
 | Plugin: artifact + install/verify/remove lifecycle | shipped |
-| Agent binding: Claude Code · Cursor · VS Code | shipped (Gate A: bind only) |
-| Other agent surfaces (Codex/TOML, Gemini CLI, OpenCode) | next |
+| Agent binding: Claude Code · Cursor · VS Code · Codex | shipped (Gate A: bind only; Codex trust-gated) |
+| Other agent surfaces (Gemini CLI, OpenCode) | next |
 | Marketplace distribution | after the plugin and adapter contracts settle |
 | GUARDIAN adapter | separate layer; remediation only through its approval/policy/recovery |
 

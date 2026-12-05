@@ -195,11 +195,11 @@ rewriting it into our preferred shape is a policy change dressed as a formatting
 | Stage | PR | Gate | Status |
 |---|---|---|---|
 | 0 | `secscan` TOML MCP reader | one unit per valid fixture; no findings invented; 3 OS | **shipped** |
-| 1 | binding: writer, verify, remove, CLI | the 20 frozen rows + the 12-case matrix + cross-agent | next |
-| 2 | docs / README | every documented command actually run | after 1 |
+| 1 | binding: writer, verify, remove, CLI | the 20 frozen rows + the 12-case matrix + cross-agent | **shipped** |
+| 2 | docs / README | every documented command actually run | **shipped** |
 
-Stage 0 had to land first: without it, stage 1's `verify` cannot make the promise
-the other adapters make.
+Stage 0 landed first: without it, stage 1's `verify` could not make the promise the
+other adapters make.
 
 ### Stage 0 as built
 
@@ -222,6 +222,37 @@ the other adapters make.
   server option, `enabled = false`, `command` and `url` together, neither present,
   and `mcp_servers` that is not a table.
 - Python < 3.11 refuses with a message instead of falling back to another parser.
+
+### Stage 1 as built
+
+`usb-agent-bind.mjs` gains a TOML format beside the JSON one; the JSON adapters'
+behavior is unchanged. `scripts/check-agent-bind.mjs` runs 4 agents × 12 cases, the
+20 frozen fixtures, the trust gate and a cross-agent case (163 assertions).
+
+- **Writer**: append-only. It appends one `[mcp_servers.<name>]` block at end of
+  file, in the file's own line endings, adding a newline/blank line only when the
+  file needs one. It never parses-and-dumps, so comments, ordering, quoting,
+  spacing and a missing final newline survive. The semantic view (does `usb` already
+  exist, and where) comes from `tomllib` via a small Python helper — the same parser
+  the scanner uses, never a hand-rolled one.
+- **No-op vs refusal**: an already-present block is a no-op only when the file
+  carries it exactly as we would write it (canonical header + identical table). The
+  same entry expressed as an inline table, dotted keys or a quoted key is **refused**,
+  not blessed: blessing a form we do not write would make `remove` unsafe, and
+  rewriting it would be a policy change dressed as formatting.
+- **Trust**: `bind` refuses unless the project's `trust_level` is explicitly
+  `trusted`; `unknown` and `untrusted` are both refusals. `verify` reports
+  `project-trusted` as a check, so a revoked trust fails verification while
+  `entry-present` still shows the artifact intact. USB reads the user-level config
+  and never writes it (asserted byte-for-byte).
+- **Remove**: restores the backup only when the current bytes match the fingerprint
+  recorded at bind; otherwise it refuses rather than reverting someone's edit. Without
+  a backup it refuses instead of editing TOML in place, and it deletes a `.codex/`
+  directory it created only when that directory is empty.
+- **Contract**: `bind` and `verify` report `trust` (`trusted` | `untrusted` |
+  `unknown` | `n/a`) and `effective` separately from `ok`/`changed`. The `unit`
+  object now also carries the engine's `source` locator, so a caller can see which
+  unit was read (`#mcpServers/<name>` vs `#mcp_servers/<name>`).
 
 ## Non-goals
 
