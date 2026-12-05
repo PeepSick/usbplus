@@ -1,8 +1,9 @@
 # Marketplace — design
 
-Status: design **settled** — the five schema decisions below are accepted, so stage 0
-(schema + validator, no network) is next, then the frozen corpus, then stage 1.
-**No code in this change.**
+Status: **stages 0 and 1 shipped** on main. Stage 0 is the data contract
+(`packages/market`, 82 assertions); stage 1 is the verification layer
+(`usb market index|show|verify`, 26 assertions, offline). Stage 2 (install/remove and
+provenance) is next; no code for it exists yet.
 
 Predecessors: [`docs/coding-agent-binding.md`](coding-agent-binding.md) (the adapter
 contract), [`docs/coding-agent-binding-codex.md`](coding-agent-binding-codex.md) (the
@@ -225,10 +226,10 @@ back to a vulnerable release.
 
 | Stage | Scope | Gate |
 |---|---|---|
-| 0 | schema + validator for both levels (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes, a manifest signed by a key the root does not delegate, out-of-scope claims |
-| — | **frozen adversarial corpus** | schema fixed, fixtures byte-exact before any stage-1 code |
-| 1 | signed root + publisher manifests + `market index/show/verify`, **offline bundle verification** | tampered root/manifest, wrong key, wrong fingerprint, revoked publisher, root rollback, unsigned file, scope escape, and an unverifiable bundle all refused |
-| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift |
+| 0 | schema + validator for both levels (no network) | rejects Gate B, unknown agent ids, out-of-range requires, missing hashes, a manifest signed by a key the root does not delegate, out-of-scope claims | **shipped** — `packages/market`, `scripts/check-market-schema.mjs` (82) |
+| — | **frozen adversarial corpus** | schema fixed, fixtures byte-exact before any stage-1 code | **built into** `scripts/check-market-cli.mjs`: inline, byte-exact fixtures for every refusal |
+| 1 | signed root + publisher manifests + `market index/show/verify`, **offline bundle verification** | tampered root/manifest, wrong key, wrong fingerprint, revoked publisher, root rollback, unsigned file, scope escape, and an unverifiable bundle all refused | **shipped** — `usb market`, `scripts/check-market-cli.mjs` (26) |
+| 2 | `market install/remove` delegating to the existing paths | byte-level install/remove parity with direct install; leftover-free remove; provenance written, survives, and `market verify` detects drift | next |
 
 Stage 1 does not start before stage 0's schema is frozen (and its corpus with it).
 Stage 2 does not start before stage 1 verifies offline. GUARDIAN is **not** part of any
@@ -237,10 +238,12 @@ stage.
 ## Frozen fixtures
 
 The Codex work proved the value of freezing the adversarial corpus before coding. The
-schema decisions are now settled, so the corpus is frozen **next** — before stage 1
-code — covering at least: detached-signature absent, publisher fingerprint mismatch,
-entry signed by another publisher's key, scope escape (adapter claiming an unknown
-agent id, plugin claiming remediation), root sequence rollback, revoked publisher,
+schema decisions were settled first, and the corpus then landed **with** stage 1's
+gate rather than as a separate file set: `scripts/check-market-cli.mjs` builds every
+fixture inline, byte-exact, and asserts the refusal. It covers at least:
+detached-signature absent, publisher fingerprint mismatch, entry signed by another
+publisher's key, scope escape (an adapter claiming an agent id outside scope),
+root sequence rollback, revoked publisher,
 and a bundle whose artifact hash disagrees with its manifest.
 
 ## Non-goals
