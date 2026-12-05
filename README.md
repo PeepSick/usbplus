@@ -10,6 +10,7 @@ USB+ helps developers discover, inspect, verify and connect AI capabilities acro
 - **Verified Marketplace** — Signed artifacts, publisher delegation, offline verification, provenance and rollback protection.
 - **Plugin Lifecycle** — Validated installation, integrity verification and controlled removal.
 - **Skills Ecosystem** — One portable skill format across 16 targets.
+- **GUARDIAN Adapter** — Findings exported as evidence; GUARDIAN imports it and binds its own approvals to the finding. USB never remediates.
 
 One bridge for agent security, trust and interoperability.
 
@@ -39,7 +40,7 @@ One bridge for agent security, trust and interoperability.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · MIT</sub>
+  <sub>v1.2.0 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · GUARDIAN adapter (evidence in, remediation out) · MIT</sub>
 </p>
 
 <p align="center">
@@ -104,6 +105,10 @@ usb secscan --repo owner/repo
 usb mcprobe --yes .         # consent required; nothing is contacted without it
 usb repo-scan --json        # usb-scanner-report/v1, exit 0/1/2
 ```
+
+<p align="center">
+  <img src="public/usb-trust-demo.gif" alt="USB trust layer walkthrough: a read-only repo scan reports findings, secscan returns one contract verdict with file:line evidence, and usb findings export writes usb-findings/v1 evidence that GUARDIAN binds its approval to" width="820">
+</p>
 
 Read more: [The Trust Layer](#the-trust-layer) · [Repository Scanner](#repository-scanner).
 
@@ -912,7 +917,9 @@ Trust Layer (`secscan` contract verification, `mcprobe` runtime observation, MCP
 server), agent binding on six surfaces (Claude Code, Cursor, VS Code, Codex, Gemini
 CLI, OpenCode), the verified Marketplace (signed roots and publisher manifests, offline
 bundles, provenance, drift, rollback), the plugin lifecycle, and the 529-skill /
-16-target skills ecosystem underneath.
+16-target skills ecosystem underneath. The **GUARDIAN adapter** ships stages 1–2: USB
+exports `usb-findings/v1` evidence and GUARDIAN binds its own approvals to the finding
+via `evidence_ref` — remediation never leaves GUARDIAN.
 **Lineage:** the project shipped v0.x as Universal Skill Bridge; that line is frozen
 and stays online at [PeepSick/usb](https://github.com/PeepSick/usb) for existing
 installs.
@@ -974,7 +981,6 @@ shared contract core. Phased, design-first:
 | MCP tools (`usb_repo_scan` family) | shipped |
 | Plugin: artifact + install/verify/remove lifecycle | shipped |
 | Agent binding: Claude Code · Cursor · VS Code · Codex · Gemini CLI · OpenCode | shipped (Gate A: bind only; Codex trust-gated) |
-| Other agent surfaces (Gemini CLI, OpenCode) | next |
 | Marketplace distribution | stages 0–2 shipped (contract, signed-root/manifest + offline-bundle verification, install/provenance/drift/remove) |
 | GUARDIAN adapter | stages 1–2 shipped — USB exports `usb-findings/v1` evidence, GUARDIAN imports it and binds approvals to the finding (`evidence_ref`); remediation only through GUARDIAN's approval/policy/recovery (`docs/guardian-adapter-design.md`) |
 
