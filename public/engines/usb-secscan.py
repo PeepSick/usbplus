@@ -32,11 +32,12 @@ Authority Signals   linguistic patterns that grant vague or silent agency
 Structural Checks   is this a well-formed skill at all (S-rules)?
 
 MCP config layer    server entries in well-known project configs (.mcp.json,
-                    .cursor/mcp.json, .vscode/mcp.json) are scanned with the
-                    same contract model: the entry NAME is the declaration,
-                    its command/args/url/env are observed behavior and
-                    requested authority. A config that cannot be parsed is
-                    reported (S101) instead of silently skipped.
+                    .cursor/mcp.json, .vscode/mcp.json, and Codex's
+                    .codex/config.toml) are scanned with the same contract
+                    model: the entry NAME is the declaration, its
+                    command/args/url/env are observed behavior and requested
+                    authority. A config that cannot be parsed is reported
+                    (S101) instead of silently skipped.
 
 Verdicts (deterministic, one per skill)
 ---------------------------------------
@@ -91,6 +92,15 @@ import os
 import re
 import sys
 from pathlib import Path, PurePosixPath
+
+# Codex keeps MCP servers in TOML. tomllib is the stdlib parser only from
+# Python 3.11, so the import is optional: on anything older the TOML layer
+# refuses (S101) instead of crashing the whole engine or falling back to a
+# hand-rolled parser - a lenient TOML reader here would be a security bug.
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - exercised only on Python < 3.11
+    tomllib = None
 
 VERSION = "1.5.0"
 TOOL = "usb-secscan"
@@ -153,12 +163,16 @@ MCP_GENERIC_PATH_SEGMENTS = frozenset((
 # server entries from well-known JSON files. Discovery is filename-based and
 # deterministic - no content sniffing.
 #
-# Project scope: the three relpaths below are probed under every scanned
-# root directory. User scope (--system): mcp_system_sources() lists the
+# Project scope: the relpaths below are probed under every scanned root
+# directory. `.codex/config.toml` is Codex's project config (TOML); it is read
+# only in trusted projects by Codex itself, which is a binding-time concern and
+# not something the scanner needs to model - a config we can read is a config we
+# report on. User scope (--system): mcp_system_sources() lists the
 # per-runtime config FILES in the user's home; ~/.claude.json is tolerated
 # as a state dump - its top-level mcpServers key may be absent, which means
 # zero servers rather than a finding.
-MCP_CONFIG_RELPATHS = (".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json")
+MCP_CONFIG_RELPATHS = (".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json",
+                       ".codex/config.toml")
 MCP_CONFIG_BASENAMES = {
     ".mcp.json", "mcp.json", ".claude.json", "mcp_config.json",
     "claude_desktop_config.json",
@@ -1802,6 +1816,115 @@ def parse_mcp_config(lines):
     return servers, []
 
 
+# --- Codex TOML config layer -------------------------------------------------
+# Codex stores MCP servers as TOML tables: [mcp_servers.<name>] with a stdio
+# body (command/args/env) or an HTTP body (url). Read-only and stdlib-only:
+# tomllib parses, and nothing here ever rewrites or re-serializes a file.
+#
+# Deliberate differences from the JSON layer:
+#   - the locator uses the TOML key's own spelling, "<config>#mcp_servers/<name>",
+#     rather than reusing the JSON "#mcpServers" normalization;
+#   - an option this engine does not understand is S101, never a guess: a shape
+#     we cannot read cannot produce a contract we would then reason about;
+#   - a disabled entry is S101, because it makes no claim in effect;
+#   - the BOM is NOT stripped before parsing. TOML rejects a BOM, and silently
+#     accepting one would hide a file the runtime may refuse to load.
+CODEX_SERVER_KEYS = frozenset({
+    "command", "args", "env", "url", "http_headers", "env_http_headers",
+    "enabled", "enabled_tools", "disabled_tools",
+    "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec",
+})
+TOML_LOCATOR_KEY = "mcp_servers"
+
+
+def parse_mcp_toml_config(text, lines):
+    """-> (servers_dict_or_None, structural_findings), same contract as
+    parse_mcp_config, for Codex's TOML shape."""
+    if tomllib is None:
+        return None, [_s101(
+            1, "", "Codex TOML config cannot be read on this Python",
+            "the TOML layer uses the stdlib tomllib, which exists from Python "
+            "3.11; this interpreter is older. Refusing rather than guessing "
+            "with a different parser")]
+    try:
+        doc = tomllib.loads(text)
+    except (ValueError, UnicodeDecodeError) as exc:
+        # TOMLDecodeError is a ValueError; its message carries "at line N" on
+        # every version that ships with tomllib.
+        match = re.search(r"at line (\d+)", str(exc))
+        line = int(match.group(1)) if match else 1
+        quote = lines[line - 1] if 0 < line <= len(lines) else ""
+        return None, [_s101(
+            line, trim_quote(quote), "MCP config is not valid TOML",
+            f"{exc} - the runtime will silently load zero servers from "
+            "this file")]
+    if not isinstance(doc, dict):
+        return None, [_s101(
+            1, trim_quote(lines[0] if lines else ""),
+            "MCP config root is not a TOML table",
+            "runtimes expect tables keyed 'mcp_servers'")]
+    servers = doc.get(TOML_LOCATOR_KEY)
+    if servers is None:
+        return None, []
+    if not isinstance(servers, dict):
+        return None, [_s101(
+            1, trim_quote(lines[0] if lines else ""),
+            "MCP server table is not a TOML table",
+            "'mcp_servers' must map server names to tables")]
+    return servers, []
+
+
+def _anchor_toml_line(lines, server_name):
+    """Anchor at the table header, bare or quoted (both are the same key)."""
+    needles = (
+        f"[mcp_servers.{server_name}]",
+        f'[mcp_servers."{server_name}"]',
+        f"[mcp_servers.'{server_name}']",
+    )
+    for lineno, ln in enumerate(lines, start=1):
+        compact = ln.replace(" ", "")
+        for needle in needles:
+            if needle in compact:
+                return lineno
+    return 1
+
+
+def codex_entry_findings(name, entry, anchor):
+    """-> (structural_findings, entry_for_the_shared_artifact_builder).
+
+    Fail-closed by construction: an entry this engine cannot fully understand
+    yields findings and NO artifact, so no capability is invented for it.
+    """
+    found = []
+    quote = trim_quote(f"[mcp_servers.{name}]")
+    unknown = sorted(set(entry) - CODEX_SERVER_KEYS)
+    if unknown:
+        found.append(_s101(
+            anchor, quote, "unrecognized Codex MCP server option",
+            "unknown keys: " + ", ".join(unknown) + " - this engine does not "
+            "guess what an unrecognized option does, so no contract is read"))
+    has_cmd = isinstance(entry.get("command"), str) and entry["command"].strip()
+    has_url = isinstance(entry.get("url"), str) and entry["url"].strip()
+    if has_cmd and has_url:
+        found.append(_s101(
+            anchor, quote, "Codex MCP server declares both command and url",
+            "a Codex server is stdio or HTTP, never both; which one the runtime "
+            "picks is not something this engine will guess"))
+    if entry.get("enabled") is False:
+        found.append(_s101(
+            anchor, quote, "Codex MCP server entry is disabled",
+            "'enabled = false' means the entry makes no claim in effect; "
+            "enable it or remove it"))
+    translated = dict(entry)
+    # Codex's allowlist is the only tool declaration the format carries; it is
+    # translated to the shared 'tools' field so the existing depth-stage-2
+    # logic applies unchanged. disabled_tools is a restriction, not a claim,
+    # so it is deliberately not folded into the declaration.
+    if "enabled_tools" in entry and "tools" not in entry:
+        translated["tools"] = entry["enabled_tools"]
+    return found, translated
+
+
 def _anchor_line(lines, server_name):
     needle = f'"{server_name}"'
     for lineno, ln in enumerate(lines, start=1):
@@ -1962,14 +2085,25 @@ def build_mcp_units(root_kind, display_root, rel, path: Path, stats,
     if b"\x00" in raw[:8192]:
         stats.skipped_binary += 1
         return []
-    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+    raw_text = raw.decode("utf-8", errors="replace")
+    text = raw_text.lstrip("\ufeff")
     lines = text.splitlines()
     # File roots (user-scope configs) pass rel="" so the config's own
     # display label is used verbatim - no doubled basename.
     parts = [p for p in (display_root, rel) if p and p != "."]
     cfg_display = "/".join(parts) if parts else "."
 
-    servers, structural = parse_mcp_config(lines)
+    is_toml = path.suffix.lower() == ".toml"
+    if is_toml:
+        # TOML is parsed from the RAW text: a BOM must reach the parser so the
+        # file is refused, rather than stripped into a config the runtime may
+        # reject. Line numbers stay aligned with the file.
+        toml_lines = raw_text.splitlines()
+        servers, structural = parse_mcp_toml_config(raw_text, toml_lines)
+        locator_key = TOML_LOCATOR_KEY
+    else:
+        servers, structural = parse_mcp_config(lines)
+        locator_key = "mcpServers"
     if servers is None:
         return [McpUnit(root_kind, cfg_display, artifact=None,
                         structural=structural)]
@@ -1982,18 +2116,31 @@ def build_mcp_units(root_kind, display_root, rel, path: Path, stats,
 
     units = []
     for name in names:
-        anchor = _anchor_line(lines, name)
-        locator = f"{cfg_display}#mcpServers/{name}"
+        if is_toml:
+            anchor = _anchor_toml_line(toml_lines, name)
+        else:
+            anchor = _anchor_line(lines, name)
+        locator = f"{cfg_display}#{locator_key}/{name}"
         entry = servers[name]
         if not isinstance(entry, dict):
             units.append(McpUnit(
                 root_kind, locator, server_name=name, artifact=None,
                 structural=[_s101(
                     anchor, trim_quote(f'"{name}"'),
-                    "MCP server entry is not a JSON object",
+                    "MCP server entry is not a TOML table" if is_toml
+                    else "MCP server entry is not a JSON object",
                     "each server entry must map fields like command, args, "
                     "env or url; the runtime ignores this entry")]))
             continue
+        if is_toml:
+            # Fail-closed: an entry whose shape this engine cannot fully
+            # understand produces findings and no artifact, so no capability
+            # is ever invented for it.
+            extra, entry = codex_entry_findings(name, entry, anchor)
+            if extra:
+                units.append(McpUnit(root_kind, locator, server_name=name,
+                                     artifact=None, structural=extra))
+                continue
         has_cmd = isinstance(entry.get("command"), str) and entry["command"].strip()
         has_url = isinstance(entry.get("url"), str) and entry["url"].strip()
         if not has_cmd and not has_url:

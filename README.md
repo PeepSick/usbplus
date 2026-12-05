@@ -205,9 +205,10 @@ are part of that bundle's claim, not claims of their own, while standalone
 capability contracts of their own kind.
 
 MCP server configs get the same contract treatment at the **config layer**.
-Well-known project files (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`
-- both `mcpServers` and VS Code's `servers` root key) yield one unit per
-server entry: the entry *name* is the declaration, its command/args/url/env
+Well-known project files (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`,
+and Codex's `.codex/config.toml` with its `mcp_servers` tables — both the
+`mcpServers` and VS Code's `servers` root key for the JSON ones) yield one unit
+per server entry: the entry *name* is the declaration, its command/args/url/env
 are observed behavior and requested authority. A remote `url` is network
 egress by existing; a `curl … | sh` bootstrap is undeclared process control;
 requesting an env token is recorded as authority scope and never branded
@@ -828,7 +829,8 @@ shared contract core. Phased, design-first:
    implementation-source registration idioms at depth stage 3 — built against
    real repositories, with OpenWork's `.opencode` configs as the first target
    corpus (`usb secscan` handles `.mcp.json`, `.cursor/mcp.json`,
-   `.vscode/mcp.json`, `--system` covers user-scope configs)
+   `.vscode/mcp.json` and Codex's `.codex/config.toml`, `--system` covers
+   user-scope configs)
 6. **Agent & command contracts** — dedicated adapters on the same core
    (today they are verified through the skill adapter; this gives them
    their own declared-vs-observed contracts)
