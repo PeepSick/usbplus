@@ -1032,4 +1032,14 @@ name are **not** covered — rebranded forks must use a different name. See
 
 </details>
 
+## Sponsors & Partnerships
+
+USB+ welcomes strategic partnerships with organizations interested in supporting the
+development of open infrastructure, developer tooling, and open-source ecosystems.
+
+For commercial partnerships, sponsorship opportunities, and institutional
+collaboration, please contact PeepSick.
+
+Commercial inquiries: [levent@peepsick.com](mailto:levent@peepsick.com)
+
 <sub>USB · Universal Systems Bridge v1.2.0 · Building in public · Operated by Peepsick Limited (UK) · 2026</sub>
