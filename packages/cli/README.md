@@ -138,10 +138,18 @@ are local and require `python3` (stdlib only).
 usb mcp    # start the MCP stdio server (for AI agents)
 ```
 
-Exposes `usb_scan`, `usb_mcprobe`, and the Repository Scanner tools —
+Exposes `usb_scan`, `usb_mcprobe`, the Repository Scanner tools —
 `usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`,
-`usb_repo_scan_report` — as MCP tools. Requires `python3` and the `mcp` Python
-package (`mcp>=1.26.0,<2.0.0`; the 2.x line removed the server API this builds on).
+`usb_repo_scan_report` — and six read-only Trust Layer tools: `usb_verify`,
+`usb_diff`, `usb_sbom`, `usb_findings_export`, `usb_market_show` and
+`usb_market_verify`. Requires `python3` and the `mcp` Python package
+(`mcp>=1.26.0,<2.0.0`; the 2.x line removed the server API this builds on).
+
+The MCP surface is **read-only by construction**: nothing that installs, updates,
+repairs, binds or writes to a workspace is exposed. `usb_diff` compares two local
+versions only (its slug form downloads the catalog), and `usb_findings_export`
+writes a temporary file, returns the `usb-findings/v1` document inline and deletes
+it.
 
 ### Plugins
 
