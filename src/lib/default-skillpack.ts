@@ -43,7 +43,7 @@ export const DEFAULT_PACK = {
   name: "Universal Systems Bridge Catalog",
   description:
     "A fully original, from-scratch catalog across 16 provider targets: 65 hand-researched engineering domains systematically expanded across 8 workflows (Audit, Plan, Build, Script, Diagnose, Harden, Explain, Tune) into 529 skills, plus 9 hand-written core orchestration skills. Every skill has a distinct trigger phrase, protocol prompt, input/output contract and examples — zero external dependencies.",
-  version: "1.2.0",
+  version: "1.3.0",
   author: "Universal Systems Bridge",
 };
 
@@ -53,7 +53,7 @@ export const DEFAULT_PACK = {
 // repeated requests hash identically. Offline tooling that has no DB access
 // (bin/gen-installer.ts) uses this constant instead — bump it only when
 // DEFAULT_PACK.version changes.
-export const DEFAULT_PACK_RELEASED_AT = "2025-01-01T00:00:00.000Z";
+export const DEFAULT_PACK_RELEASED_AT = "2026-12-08T00:00:00.000Z";
 
 export const DEFAULT_ADAPTERS: AgentAdapter[] = [
   {
