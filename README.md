@@ -40,7 +40,7 @@ One bridge for agent security, trust and interoperability.
 </p>
 
 <p align="center">
-  <sub>v1.2.0 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · GUARDIAN adapter (evidence in, remediation out) · MIT</sub>
+  <sub>v1.3.0 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · GUARDIAN adapter (evidence in, remediation out) · 12 MCP tools · MIT</sub>
 </p>
 
 <p align="center">
@@ -918,12 +918,13 @@ PR; a second workflow repeats the live-site checks daily on a schedule.
 
 ### Status
 
-**v1.2.0** — current release. Universal Systems Bridge: the Repository Scanner, the
+**v1.3.0** — current release. Universal Systems Bridge: the Repository Scanner, the
 Trust Layer (`secscan` contract verification, `mcprobe` runtime observation, MCP
 server), agent binding on six surfaces (Claude Code, Cursor, VS Code, Codex, Gemini
 CLI, OpenCode), the verified Marketplace (signed roots and publisher manifests, offline
-bundles, provenance, drift, rollback), the plugin lifecycle, and the 529-skill /
-16-target skills ecosystem underneath. The **GUARDIAN adapter** ships stages 1–2: USB
+bundles, provenance, drift, rollback), the plugin lifecycle, **twelve MCP tools** (six of
+them read-only Trust tools), and the 529-skill / 16-target skills ecosystem underneath.
+The **GUARDIAN adapter** ships stages 1–2: USB
 exports `usb-findings/v1` evidence and GUARDIAN binds its own approvals to the finding
 via `evidence_ref` — remediation never leaves GUARDIAN.
 **Lineage:** the project shipped v0.x as Universal Skill Bridge; that line is frozen
@@ -1042,4 +1043,4 @@ collaboration, please contact PeepSick.
 
 Commercial inquiries: [levent@peepsick.com](mailto:levent@peepsick.com)
 
-<sub>USB · Universal Systems Bridge v1.2.0 · Building in public · Operated by Peepsick Limited (UK) · 2026</sub>
+<sub>USB · Universal Systems Bridge v1.3.0 · Building in public · Operated by Peepsick Limited (UK) · 2026</sub>
