@@ -1,6 +1,21 @@
-# Release Notes — USB v1.2.0
+# Release Notes — USB v1.3.0
 
-**Release date:** 2026-11-14
+**Release date:** 2026-12-08
+
+## What's new in v1.3.0
+
+**From a skill installer to the security, trust and interoperability layer.**
+
+- **Repository Scanner.** `usb repo-scan` (alias `usb scan`): one read-only engine shared by the CLI, `@peepsick/usb-sdk/scanner`, four MCP tools and the plugin. Files are opened `r` only, symlinks are never followed, report schema `usb-scanner-report/v1`, exit 0/1/2.
+- **Six agent bindings.** `usb agent bind|verify|remove|list` for Claude Code, Cursor, VS Code, Codex (TOML, trust-gated), Gemini CLI and OpenCode. **Bind only** — no execution, authorization or remediation.
+- **Verified Marketplace (stages 0–2).** `usb market index|show|verify|install|remove`: pinned authority key, publisher delegation, offline bundles, provenance, drift reported (never repaired), rolled-back root refused.
+- **GUARDIAN adapter (stages 1–2).** `usb findings export --format guardian` writes `usb-findings/v1` evidence; USB never applies it, GUARDIAN imports it and binds its own approval to the finding.
+- **Read-only Trust tools over MCP.** `usb_verify`, `usb_diff`, `usb_sbom`, `usb_findings_export`, `usb_market_show`, `usb_market_verify` — twelve MCP tools total, none of them mutating.
+- **Plugin lifecycle.** `usb plugin install|verify|remove|list` with an enforced read-only contract; installed is not runnable.
+- **Installer trust chain.** Signed installers, a signed trust bundle with key ids and rotation windows, and a local high-water mark that refuses a rolled-back trust state.
+- npm: `@peepsick/usb-cli` 1.3.0 (`@peepsick/usb-sdk` unchanged at 1.0.5); catalog 1.3.0 with the same 529 skills.
+
+Full release: <https://github.com/PeepSick/usbplus/releases/tag/v1.3.0>
 
 ## What's new in v1.2.0
 
