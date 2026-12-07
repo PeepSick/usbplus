@@ -4,6 +4,22 @@ All notable changes to USB — Universal Systems Bridge will be documented in th
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] — 2026-12-08
+
+CLI package release (`@peepsick/usb-cli`). The served catalog stays at 1.2.0.
+
+### Added
+- **Repository Scanner.** `usb repo-scan` (alias `usb scan`): a read-only secret scanner with one engine shared by the CLI, `@peepsick/usb-sdk/scanner`, four MCP tools (`usb_repo_scan`, `usb_repo_scan_profiles`, `usb_repo_scan_findings`, `usb_repo_scan_report`) and the plugin. Files are opened `r` only, symlinks are never followed, and the report is `usb-scanner-report/v1`.
+- **Agent binding on six surfaces.** `usb agent bind|verify|remove|list` for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), VS Code (`.vscode/mcp.json`, `servers` + `type`), Codex (`.codex/config.toml`, TOML, trust-gated), Gemini CLI (`.gemini/settings.json`) and OpenCode (`opencode.json`, local argv). **Bind only**: a bound agent may call the scanner, never execute repository code or authorize a fix.
+- **Plugin lifecycle.** `usb plugin install|verify|remove|list`, with a validator-enforced read-only contract (`filesystem: read-only`, `network: false`, `execute: false`, `remediation: false`). Installed is not runnable.
+- **Verified Marketplace (stages 0–2).** `usb market index|show|verify|install|remove`: one pinned authority key, a signed root that delegates publisher keys, offline bundle verification, a provenance ledger, drift reported (never repaired) and a rolled-back root refused. Install delegates to the existing writers and never binds.
+- **GUARDIAN adapter (stages 1–2).** `usb findings export --format guardian` writes `usb-findings/v1` evidence with stable ids, redacted evidence and `{type, target}` proposals only. USB never applies it; GUARDIAN imports it and binds its own approval to the finding.
+- **Read-only Trust tools over MCP.** `usb_verify`, `usb_diff` (two local versions), `usb_sbom`, `usb_findings_export` (document returned inline), `usb_market_show` and `usb_market_verify`. No mutating command is exposed to agents.
+- **Installer trust chain.** Signed catalog installers, a signed trust bundle with key ids and rotation windows, and a local high-water mark that refuses a rolled-back trust state.
+
+### Changed
+- `README.md` and `packages/cli/README.md` now describe the full 12-tool MCP surface, the six shipped agent surfaces, and the boundary: USB exports evidence, GUARDIAN owns remediation.
+
 ## [1.2.0] — 2026-11-14
 
 ### Added
