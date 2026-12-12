@@ -59,6 +59,8 @@
 #   usb findings export --format guardian
 #                                  Export scan findings as usb-findings/v1 evidence
 #                                  for GUARDIAN (offline, read-only, no execution)
+#   usb mesh init|up|status|agents Local Agent Mesh runtime (127.0.0.1 only;
+#                                  phase 1 has no vendor agent support)
 #   usb version                    Show USB pack version
 #   usb --help                     Show this help
 #
@@ -2390,6 +2392,40 @@ cmd_findings() {
   node "$entry" "$@"
 }
 
+# --- agent mesh (local coordination runtime) ---------------------------------
+# `usb mesh init|up|status|agents` delegates to the independent mesh package.
+# Phase 1 is local only: 127.0.0.1, no vendor adapters and no execution or
+# remediation authority. The package is additive; removing it leaves only this
+# verb unavailable (exit 2), never a broken CLI.
+usb_mesh_entry() {
+  if [ -n "${USB_MESH_BIN:-}" ]; then
+    [ -f "$USB_MESH_BIN" ] || { err "USB_MESH_BIN points at a missing file"; return 1; }
+    printf '%s' "$USB_MESH_BIN"
+    return 0
+  fi
+  local candidate="$USB_SELF_DIR/usb-mesh.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  candidate="$USB_SELF_DIR/../mesh/bin/usb-mesh.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  candidate="$USB_SELF_DIR/../../mesh/bin/usb-mesh.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  return 1
+}
+
+cmd_mesh() {
+  if ! command -v node >/dev/null 2>&1; then
+    err "usb mesh needs node on PATH (the Agent Mesh runtime is part of the shared TypeScript SDK)"
+    exit 2
+  fi
+  local entry
+  if ! entry=$(usb_mesh_entry); then
+    err "the USB Agent Mesh package is not installed next to this CLI"
+    err "  (expected packages/mesh/bin/usb-mesh.mjs; set USB_MESH_BIN to override)"
+    exit 2
+  fi
+  node "$entry" "$@"
+}
+
 case "${1:-}" in
   install)        shift; cmd_install "$@" ;;
   uninstall)      shift; cmd_uninstall "$@" ;;
@@ -2477,6 +2513,9 @@ case "${1:-}" in
   findings)
     shift
     cmd_findings "$@" ;;
+  mesh)
+    shift
+    cmd_mesh "$@" ;;
   version|-V|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *)
