@@ -20,6 +20,33 @@ a SHA-256 audit chain, plus `usb mesh init|up|status|agents`.
 | Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop |
 | CLI | `usb mesh init`, `up`, `status`, `agents` |
 
+## Local security model (phase 1)
+
+`127.0.0.1` is not an authorization boundary. A page on another origin can be rebound to
+loopback, and any local process can open a socket, so the daemon enforces:
+
+| Control | Behaviour |
+|---|---|
+| **Host allowlist** | `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`; anything else is `403 host_not_allowed` (DNS rebinding). |
+| **Origin allowlist** | HTTP/WS requests that carry an `Origin` must match the daemon's loopback origin; `403 origin_not_allowed` otherwise. A missing `Origin` is a native CLI/adapter client and is allowed. |
+| **JSON-only bodies** | POST bodies must be `application/json`; `415 content_type_must_be_json`. This forces a CORS preflight cross-site and kills the `text/plain` simple-request CSRF shape. The daemon sends no CORS headers. |
+| **Operator token** | `operator.token` is `0600`; only its SHA-256 hash is stored in `store.json` / `daemon.json`; it is never written to the event log or audit chain and never logged. Reading it refuses a file with group/other bits (`POSIX`). Operator routes are rate-limited. |
+| **Agent auth** | Registration uses a signed proof; every message is signature-verified before it is stored; sessions are scoped and short-lived; an agent token is refused on operator routes. |
+| **Audit** | Refusals are audited (`unauthorized`, `rate_limited`, …) in the SHA-256 chain. |
+
+**Residual risks, stated honestly:**
+
+- Any process running as the **same OS user** can read `operator.token`; `0600` protects
+  against other users, not same-user malware. A future phase can bind the token to an OS
+  keychain or check peer credentials on a Unix socket.
+- Windows has no POSIX mode bits; the `0600` intent relies on the per-user profile ACL and
+  is documented, not enforced.
+- There is no TLS on loopback and none is planned; remote operation is phase 7.
+
+Regression coverage lives in `scripts/check-mesh-1.mjs`: host spoof, cross-origin HTTP,
+`text/plain` CSRF, cross-origin WS upgrade, world-readable token refusal, token leakage in
+discovery/event/audit files.
+
 ## What does not exist yet
 
 - Message delivery, acknowledgement, retry, dead-letter and history (phase 2).

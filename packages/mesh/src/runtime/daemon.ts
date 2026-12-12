@@ -156,6 +156,7 @@ export class MeshDaemon implements DaemonHandle {
   private readonly connections = new Map<WebSocket, ConnectionState>();
   private readonly messageLimiter = new RateLimiter(LIMITS.messages_per_second, 1000);
   private readonly registrationLimiter = new RateLimiter(LIMITS.registration_per_minute, 60_000);
+  private readonly operatorLimiter = new RateLimiter(60, 60_000);
   private readonly nonceSeen = new Map<string, number>();
   private readonly trustedPublishers: Map<string, string>;
   private readonly server: http.Server;
@@ -541,6 +542,11 @@ export class MeshDaemon implements DaemonHandle {
       const pathname = url.pathname;
       const method = request.method ?? "GET";
 
+      // 127.0.0.1 alone is not a trust boundary: a page on evil.example can be
+      // rebound to loopback and then look same-origin. Require the Host the
+      // daemon was reached on to be one of its own loopback authorities.
+      this.validateHostAndOrigin(request);
+
       if (method === "GET" && pathname === "/healthz") {
         this.sendJson(response, 200, {
           ok: true,
@@ -833,6 +839,12 @@ export class MeshDaemon implements DaemonHandle {
   // --- WebSocket ------------------------------------------------------------
 
   private handleUpgrade(request: http.IncomingMessage, socket: Socket, head: Buffer): void {
+    try {
+      this.validateHostAndOrigin(request);
+    } catch {
+      this.rejectUpgrade(socket, 403, "Forbidden");
+      return;
+    }
     const url = new URL(request.url ?? "/", `http://${this.host}:${this.port}`);
     if (url.pathname !== "/mesh/v1/socket") {
       this.rejectUpgrade(socket, 404, "Not Found");
@@ -1325,6 +1337,10 @@ export class MeshDaemon implements DaemonHandle {
   }
 
   private requireOperator(request: http.IncomingMessage): void {
+    const rate = this.operatorLimiter.take(request.socket.remoteAddress ?? "unknown", Date.now());
+    if (!rate.ok) {
+      throw new MeshError("rate_limited", "operator_rate_limited", 429, rate.retry_after_s);
+    }
     const token = tokenFromAuthorizationHeader(request.headers.authorization);
     if (!token) throw new MeshError("unauthorized", "operator_token_required", 401);
     if (!tokenMatches(token, this.operatorTokenHash)) {
@@ -1332,7 +1348,39 @@ export class MeshDaemon implements DaemonHandle {
     }
   }
 
+  /**
+   * Loopback is not an authorization boundary. DNS rebinding makes a hostile
+   * page look same-origin at http://evil.example:<port> while the socket lands
+   * here, so the Host must be one of this daemon's own authorities. Browser
+   * requests must also carry an origin this daemon serves; a missing Origin is
+   * a native client (CLI/adapter) and is allowed.
+   */
+  private validateHostAndOrigin(request: http.IncomingMessage): void {
+    const port = String(this.port);
+    const authorities = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
+    const host = (request.headers.host ?? "").toLowerCase();
+    if (!authorities.has(host)) {
+      throw new MeshError("unauthorized", "host_not_allowed", 403);
+    }
+    const origin = request.headers.origin;
+    if (origin === undefined) return;
+    const origins = new Set([
+      `http://127.0.0.1:${port}`,
+      `http://localhost:${port}`,
+      `http://[::1]:${port}`,
+    ]);
+    if (!origins.has(origin.toLowerCase())) {
+      throw new MeshError("unauthorized", "origin_not_allowed", 403);
+    }
+  }
+
   private async readJsonBody(request: http.IncomingMessage): Promise<unknown> {
+    // A JSON content type forces a CORS preflight for cross-site requests and
+    // rejects the text/plain "simple request" CSRF shape.
+    const contentType = request.headers["content-type"];
+    if (typeof contentType !== "string" || !/^application\/json(\s*;|$)/i.test(contentType.trim())) {
+      throw new MeshError("invalid_envelope", "content_type_must_be_json", 415);
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of request) {

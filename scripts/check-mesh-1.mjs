@@ -12,9 +12,11 @@
 // Run: node scripts/check-mesh-1.mjs
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { WebSocket } from "ws";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = path.join(root, "packages", "mesh");
@@ -82,6 +84,41 @@ async function withTimeout(promise, ms, label) {
   }
 }
 
+/** Raw HTTP so the test controls Host/Origin/Content-Type (fetch cannot). */
+function rawHttp(baseUrl, method, pathname, { headers = {}, body } = {}) {
+  const url = new URL(baseUrl);
+  return new Promise((resolve) => {
+    const request = http.request(
+      { hostname: url.hostname, port: url.port, path: pathname, method, headers },
+      (response) => {
+        let text = "";
+        response.on("data", (chunk) => { text += chunk.toString(); });
+        response.on("end", () => resolve({ status: response.statusCode ?? 0, text }));
+      },
+    );
+    request.on("error", (error) => resolve({ status: 0, text: error.message }));
+    if (body !== undefined) request.write(body);
+    request.end();
+  });
+}
+
+/** Attempt a WebSocket upgrade with a chosen Origin; resolves how it ended. */
+function wsAttempt(url, { origin, authorization } = {}) {
+  return new Promise((resolve) => {
+    const headers = {};
+    if (origin) headers.origin = origin;
+    if (authorization) headers.authorization = authorization;
+    const ws = new WebSocket(url, { headers });
+    const timer = setTimeout(() => { ws.terminate(); resolve("timeout"); }, 4000);
+    ws.on("open", () => { clearTimeout(timer); ws.close(); resolve("open"); });
+    ws.on("unexpected-response", (_request, response) => {
+      clearTimeout(timer);
+      resolve(`http_${response.statusCode}`);
+    });
+    ws.on("error", (error) => { clearTimeout(timer); resolve(`error_${error.message}`); });
+  });
+}
+
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "usb-mesh-1-"));
 const home = path.join(sandbox, "home");
 const stateRoot = path.join(home, ".usb-mesh");
@@ -136,9 +173,29 @@ async function main() {
     const dirMode = fs.statSync(workspace.state_dir).mode & 0o777;
     const tokenMode = fs.statSync(path.join(workspace.state_dir, "operator.token")).mode & 0o777;
     check("state dir is 0700 and operator.token is 0600", dirMode === 0o700 && tokenMode === 0o600, `dir=${dirMode.toString(8)} token=${tokenMode.toString(8)}`);
+    const tokenPath = path.join(workspace.state_dir, "operator.token");
+    fs.chmodSync(tokenPath, 0o644);
+    let openTokenRefused = false;
+    try {
+      mesh.readOperatorToken(workspace.state_dir);
+    } catch {
+      openTokenRefused = true;
+    }
+    fs.chmodSync(tokenPath, 0o600);
+    check(
+      "reading a world-readable operator.token is refused (mode check, not a warning)",
+      openTokenRefused,
+    );
   } else {
     check("state dir and operator.token are owner-only (POSIX modes not exposed on win32)", true);
   }
+  const tokenLeakFiles = ["daemon.json", "events.jsonl", "audit.jsonl"]
+    .map((name) => path.join(workspace.state_dir, name))
+    .filter((file) => fs.existsSync(file));
+  check(
+    "the operator token is never written to discovery, event or audit files",
+    tokenLeakFiles.every((file) => !fs.readFileSync(file, "utf8").includes(workspace.operator_token)),
+  );
 
   let nonLoopbackRefused = false;
   try {
@@ -435,6 +492,51 @@ async function main() {
       && snapshotWithToken.status === 200
       && typeof snapshotWithToken.body?.checksum_sha256 === "string",
     `${snapshotWithoutToken.status}/${snapshotWithToken.status}`,
+  );
+
+  // 8b. Local-origin hardening: DNS rebinding, CSRF and WS origin ----------
+  const loopbackOrigin = new URL(daemon.httpUrl).origin;
+  const hostSpoof = await rawHttp(daemon.httpUrl, "GET", "/healthz", {
+    headers: { host: "evil.example" },
+  });
+  check(
+    "a non-loopback Host header is refused (DNS rebinding)",
+    hostSpoof.status === 403 && hostSpoof.text.includes("host_not_allowed"),
+    `${hostSpoof.status} ${hostSpoof.text.slice(0, 120)}`,
+  );
+  const originOk = await rawHttp(daemon.httpUrl, "GET", "/healthz", {
+    headers: { origin: loopbackOrigin },
+  });
+  const originSpoof = await rawHttp(daemon.httpUrl, "GET", "/healthz", {
+    headers: { origin: "https://evil.example" },
+  });
+  check(
+    "a cross-origin browser request is refused; the loopback origin is allowed",
+    originOk.status === 200 && originSpoof.status === 403
+      && originSpoof.text.includes("origin_not_allowed"),
+    `${originOk.status}/${originSpoof.status}`,
+  );
+  const simpleRequest = await rawHttp(daemon.httpUrl, "POST", "/mesh/v1/agents/register", {
+    headers: { "content-type": "text/plain" },
+    body: JSON.stringify({}),
+  });
+  check(
+    "a text/plain body is refused before routing (simple-request CSRF)",
+    simpleRequest.status === 415 && simpleRequest.text.includes("content_type_must_be_json"),
+    `${simpleRequest.status}`,
+  );
+  const wsEvil = await wsAttempt(daemon.wsUrl, {
+    origin: "https://evil.example",
+    authorization: `Bearer ${clientA.sessionToken}`,
+  });
+  const wsLoopback = await wsAttempt(daemon.wsUrl, {
+    origin: loopbackOrigin,
+    authorization: `Bearer ${clientA.sessionToken}`,
+  });
+  check(
+    "a cross-origin WebSocket upgrade is refused; a loopback origin is accepted",
+    wsEvil === "http_403" && wsLoopback === "open",
+    `${wsEvil}/${wsLoopback}`,
   );
 
   const cliBin = path.join(pkg, "bin", "usb-mesh.mjs");

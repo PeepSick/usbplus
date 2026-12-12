@@ -155,7 +155,29 @@ export function loadIdentity(stateRoot: string): AgentIdentity | null {
 }
 
 export function readOperatorToken(stateDir: string): string | null {
-  return readTokenFile(path.join(stateDir, "operator.token"));
+  const file = path.join(stateDir, "operator.token");
+  assertOwnerOnly(file);
+  return readTokenFile(file);
+}
+
+/**
+ * Refuse to read a secret other local users can read. POSIX modes are the only
+ * check available without platform ACL APIs; Windows relies on the default
+ * per-user ACL and is documented as a residual risk.
+ */
+function assertOwnerOnly(file: string): void {
+  if (process.platform === "win32") return;
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return;
+  }
+  if ((stat.mode & 0o077) !== 0) {
+    throw new Error(
+      `${file} must be owner-only (0600), found ${(stat.mode & 0o777).toString(8)}; refusing to read the operator token`,
+    );
+  }
 }
 
 function readTokenFile(file: string): string | null {
