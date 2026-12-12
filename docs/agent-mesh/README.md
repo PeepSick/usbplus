@@ -1,0 +1,87 @@
+# USB Agent Mesh — design
+
+**USB Agent Mesh is the universal coordination layer for autonomous AI agents.**
+Different vendors' coding agents — Claude Code, Codex, OpenCode, Gemini CLI, Cursor — run
+on the same machine, in the same repository, without knowing about each other. They edit
+the same files, take the same ports, run the same tests and never see each other's work.
+Agent Mesh gives them one coordination runtime: identity, presence, messaging, shared
+resource leases, tasks, decisions and an operator Command Center.
+
+Status: **design frozen, implementation not started.** This directory is the design PR.
+No runtime code exists yet; the plan maps every later PR to a phase and an acceptance
+gate from the product requirements.
+
+## Read in this order
+
+| Document | What it decides |
+|---|---|
+| [design-brief.md](design-brief.md) | The frozen decisions D1–D10, repository facts, naming rules |
+| [architecture.md](architecture.md) | Repository assessment, package boundary, runtime topology, failure modes, threat model |
+| [protocol.md](protocol.md) | Message envelope, 21 message types, delivery/ordering/replay semantics, transport bindings |
+| [schema.md](schema.md) | Entities, invariants, file-store layout, future Postgres mapping |
+| [adapters.md](adapters.md) | `AgentAdapter` contract, capability negotiation, per-agent compatibility matrix, verification bar |
+| [ui.md](ui.md) | Command Center information architecture, data contracts, offline/empty states |
+| [plan.md](plan.md) | Phase → PR plan with acceptance gates, tests, risks, definition of done |
+
+Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
+[0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
+[0004 Command Center UI](adr/ADR-0004-command-center-ui.md) ·
+[0005 identity & trust](adr/ADR-0005-identity-and-trust.md) ·
+[0006 capability negotiation](adr/ADR-0006-capability-negotiation.md) ·
+[0007 security in the core](adr/ADR-0007-security-in-core.md).
+
+## Shape of the system
+
+```
+agents (Claude Code, Codex, OpenCode, …)
+   │  adapter clients: WebSocket (real-time) · MCP tools (access surface) · CLI (one-shot)
+   ▼
+usb-mesh daemon (one per workspace, 127.0.0.1)
+   identity · presence · event bus · delivery/replay · resources & leases
+   tasks · decisions · audit chain · adapter manifest verification
+   │
+   ├── append-only JSONL event log + snapshot   (~/.usb-mesh/<workspace>/)
+   └── HTTP + SSE ──► Next.js Command Center    (/mesh, /api/mesh/*)
+```
+
+- **Not MCP-only.** MCP is how an agent reaches the mesh when it can only call tools;
+  delivery, ordering, acknowledgements, locks and replay belong to the mesh runtime.
+- **Not a dashboard.** The UI renders runtime events; when the daemon is down it says so.
+- **Local-first.** No network is required for local coordination. Distributed mode is a
+  later phase and may not weaken local defaults.
+- **No execution, no remediation.** The mesh coordinates; it never runs repository code,
+  applies fixes or inherits permissions between agents. The existing plugin contract and
+  the GUARDIAN boundary stay intact.
+
+## Three boundaries that must not move
+
+1. **Mesh adapters are agent connectors.** The 16 install targets in the catalog are
+   "runtime targets", never "adapters" — the word already means something else in USB+.
+2. **The mesh never becomes a remediation layer.** GUARDIAN owns approval and recovery;
+   the mesh only coordinates who is doing what, where.
+3. **A permanent capability, not a patch.** Agent Mesh is a first-class module beside
+   scanner / plugin / market / trust. The existing MCP surfaces — 12 read-only `usb_*`
+   tools over stdio plus the 4 catalog tools over HTTP — and the Trust Security chain are
+   preserved unchanged; mesh tools are additive (`mesh_*`), and removing the package must
+   leave USB+ fully working.
+
+## Phases at a glance
+
+| Phase | Delivers | Real support claim |
+|---|---|---|
+| 1 | runtime, identity, presence, heartbeat, event log, replay | two simulated transport clients only |
+| 2 | direct/team/broadcast/task messaging, acks, retry, history | two independent clients exchanging real messages |
+| 3 | file/port/process resources, locks, leases, conflict detection | conflict refused and owner visible |
+| 4 | task registry, assignment, dependencies, handoff, decisions | three agents on dependent tasks |
+| 5 | Command Center UI | operator sees and controls the real runtime |
+| 6 | universal adapter ecosystem | four agent families verified in real runtimes |
+| 7 | distributed mesh & hardening | designed, not shipped in v1 |
+
+Every phase ships as its own PR with an offline suite (`scripts/check-mesh-<phase>.mjs`)
+wired into the existing `cli` CI job. See [plan.md](plan.md) for gates and evidence rules.
+
+## Explicitly out of scope for v1
+
+Model training or provider APIs; reading agents' internal reasoning; forcing agent
+behaviour; full feature parity across vendors; removing human approval; a visual-only
+simulation; multi-machine coordination (designed for, deferred).
