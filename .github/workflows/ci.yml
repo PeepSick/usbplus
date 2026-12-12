@@ -22,6 +22,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Typecheck mesh package (phase 1 core runtime)
+        run: npx tsc -p packages/mesh/tsconfig.json
+
       - name: Type check
         run: npm run typecheck
 
@@ -143,6 +146,11 @@ jobs:
         # Gate A only: binds the scanner to an agent, never grants execution.
         # Also proves the written config still reads as a clean contract.
         run: node scripts/check-agent-bind.mjs
+
+      - name: Agent Mesh core runtime (phase 1, two simulated transport clients)
+        # Local daemon, Ed25519 identity, presence/heartbeat, event log, replay,
+        # audit chain. Simulated clients only: no vendor agent support yet.
+        run: node scripts/check-mesh-1.mjs
 
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt

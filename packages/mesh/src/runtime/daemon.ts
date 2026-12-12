@@ -1,0 +1,1418 @@
+/**
+ * The local mesh daemon (design-brief D1/D3/D8, architecture.md §5).
+ *
+ * One process per workspace. Binds 127.0.0.1 only (ephemeral port by default).
+ * HTTP JSON for registration and one-shot reads, WebSocket for long-lived
+ * transport clients, SSE is a later phase. The daemon owns presence, heartbeat
+ * leases, event append/replay and the audit chain. Sessions are scoped agent
+ * tokens; operator routes accept only the local operator token (D5). There is no
+ * `child_process`, no repository execution and no non-loopback listener here.
+ *
+ * Phase 1 stores messages and verifies provenance but does not implement
+ * delivery/ack/retry semantics; those are phase 2.
+ */
+import fs from "node:fs";
+import http from "node:http";
+import type { Socket } from "node:net";
+import path from "node:path";
+import WebSocket, { WebSocketServer } from "ws";
+import { AuditChain } from "../audit/chain.js";
+import { verifySignedAdapterManifest } from "../identity/manifest.js";
+import type { Session } from "./sessions.js";
+import { SessionManager } from "./sessions.js";
+import { verifyEnvelopeProvenance, verifyRegistrationProof } from "../identity/signing.js";
+import { publicKeyFromStored } from "../identity/signing.js";
+import { tokenFromAuthorizationHeader, tokenMatches } from "../identity/session.js";
+import {
+  DAEMON_AGENT_ID,
+  DAEMON_VERSION,
+  ERROR_SCHEMA,
+  LIMITS,
+  MESH_PROTOCOL_VERSION,
+  OPERATOR_AGENT_ID,
+  STATE_SCHEMA,
+  STATUS_SCHEMA,
+  WELCOME_LIMITS,
+  WELCOME_SCHEMA,
+} from "../protocol/constants.js";
+import { canonicalByteLength } from "../protocol/canonical.js";
+import { decodeCursor, encodeCursor } from "../protocol/cursor.js";
+import type { Envelope } from "../protocol/envelope.js";
+import { MeshError } from "../protocol/errors.js";
+import type { PresenceState } from "../protocol/enums.js";
+import { isMessageType } from "../protocol/message-types.js";
+import { validateEnvelope } from "../protocol/validate.js";
+import { isPresenceState, PresenceTracker } from "./presence.js";
+import { HeartbeatScheduler } from "./heartbeat.js";
+import { RateLimiter } from "./rate-limit.js";
+import { EventBus } from "./bus.js";
+import {
+  DaemonLockedError,
+  openFileStore,
+  type FileStore,
+} from "../store/filestore.js";
+import { acquireDaemonLock as acquireLockFile, releaseDaemonLock as releaseLockFile } from "../store/lock.js";
+import { defaultStateRoot, fileBytes } from "../store/fsutil.js";
+import { readOperatorToken, resolveStateDir } from "../store/workspace.js";
+import { nowIso } from "../protocol/ids.js";
+import type { MeshEvent, MeshState } from "../store/types.js";
+
+const LOOPBACK_HOST = "127.0.0.1";
+
+export interface DaemonOptions {
+  stateRoot?: string;
+  stateDir?: string;
+  workspaceId?: string;
+  port?: number;
+  /** Only `127.0.0.1` is accepted; anything else is a configuration error. */
+  host?: string;
+  heartbeatTtlMs?: number;
+  heartbeatSweepMs?: number;
+  idleAfterMs?: number;
+  sessionTtlMs?: number;
+  operatorToken?: string;
+  daemonVersion?: string;
+  /** Caller-pinned publisher keys for signed adapter manifests (phase 6). */
+  trustedPublishers?: Map<string, string>;
+}
+
+export interface DaemonAddress {
+  host: string;
+  port: number;
+  family: string;
+}
+
+export interface DaemonStatus {
+  schema: typeof STATUS_SCHEMA;
+  protocol_version: string;
+  daemon_version: string;
+  workspace_id: string;
+  pid: number;
+  host: string;
+  port: number;
+  started_at: string;
+  uptime_s: number;
+  agents_online: number;
+  sessions_active: number;
+  events: number;
+  messages_stored: number;
+  cursor: string;
+  store: {
+    schema_version: number;
+    bytes: number;
+    log_seq: number;
+    tail_truncated: boolean;
+  };
+  audit: { ok: boolean; entries: number; last_hash: string };
+}
+
+export interface DaemonHandle {
+  readonly store: FileStore;
+  readonly audit: AuditChain;
+  readonly workspaceId: string;
+  readonly host: string;
+  readonly port: number;
+  readonly httpUrl: string;
+  readonly wsUrl: string;
+  state(): MeshState;
+  status(): DaemonStatus;
+  address(): DaemonAddress;
+  stop(): Promise<void>;
+}
+
+interface ConnectionState {
+  ws: WebSocket;
+  session: Session;
+  hello: boolean;
+  cursor: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+}
+
+export class MeshDaemon implements DaemonHandle {
+  readonly store: FileStore;
+  readonly audit: AuditChain;
+  readonly workspaceId: string;
+  readonly host: string;
+  private boundPort = 0;
+
+  private readonly options: Required<Pick<DaemonOptions, "heartbeatTtlMs" | "heartbeatSweepMs" | "idleAfterMs" | "sessionTtlMs">> & DaemonOptions;
+  private readonly daemonVersion: string;
+  private readonly startedAtMs: number;
+  private readonly stateDir: string;
+  private readonly operatorTokenHash: string;
+  private readonly bus: EventBus;
+  private readonly tracker: PresenceTracker;
+  private readonly sessions = new SessionManager();
+  private readonly connections = new Map<WebSocket, ConnectionState>();
+  private readonly messageLimiter = new RateLimiter(LIMITS.messages_per_second, 1000);
+  private readonly registrationLimiter = new RateLimiter(LIMITS.registration_per_minute, 60_000);
+  private readonly nonceSeen = new Map<string, number>();
+  private readonly trustedPublishers: Map<string, string>;
+  private readonly server: http.Server;
+  private readonly wss: WebSocketServer;
+  private readonly unsubscribeBus: () => void;
+  private readonly sweepScheduler: HeartbeatScheduler;
+  private readonly lockScheduler: HeartbeatScheduler;
+  private stopped = false;
+  private stopPromise: Promise<void> | null = null;
+
+  private constructor(
+    options: DaemonOptions,
+    store: FileStore,
+    audit: AuditChain,
+    operatorTokenHash: string,
+  ) {
+    this.options = {
+      ...options,
+      heartbeatTtlMs: options.heartbeatTtlMs ?? 45_000,
+      heartbeatSweepMs: options.heartbeatSweepMs ?? 5_000,
+      idleAfterMs: options.idleAfterMs ?? 60_000,
+      sessionTtlMs: options.sessionTtlMs ?? 15 * 60_000,
+    };
+    this.store = store;
+    this.audit = audit;
+    this.workspaceId = store.workspaceId;
+    this.host = LOOPBACK_HOST;
+    this.daemonVersion = options.daemonVersion ?? DAEMON_VERSION;
+    this.startedAtMs = Date.now();
+    this.stateDir = store.stateDir;
+    this.operatorTokenHash = operatorTokenHash;
+    this.trustedPublishers = options.trustedPublishers ?? new Map();
+    this.bus = new EventBus(store);
+    this.tracker = new PresenceTracker(store.state(), this.startedAtMs, this.options.heartbeatTtlMs);
+    this.unsubscribeBus = this.bus.subscribe((event) => this.broadcast(event));
+    this.server = http.createServer((request, response) => {
+      void this.handleHttp(request, response);
+    });
+    this.wss = new WebSocketServer({ noServer: true, clientTracking: false });
+    this.server.on("upgrade", (request, socket, head) => {
+      this.handleUpgrade(request, socket as Socket, head);
+    });
+    this.sweepScheduler = new HeartbeatScheduler(this.options.heartbeatSweepMs, () => this.sweep());
+    this.lockScheduler = new HeartbeatScheduler(10_000, () => this.store.refreshDaemonLock());
+  }
+
+  static async start(options: DaemonOptions = {}): Promise<MeshDaemon> {
+    if (options.host !== undefined && options.host !== LOOPBACK_HOST) {
+      throw new Error(`the mesh daemon binds ${LOOPBACK_HOST} only; refusing host ${options.host}`);
+    }
+    const stateDir = resolveDaemonStateDir(options);
+    if (!fs.existsSync(path.join(stateDir, "store.json"))) {
+      throw new Error(`no USB mesh store at ${stateDir}; run "usb mesh init" first`);
+    }
+
+    // Lock before opening the store: a second daemon must not read (and possibly
+    // torn-tail-truncate) a log another process is appending to.
+    let lock: { lockPath: string; reclaimed: boolean };
+    try {
+      lock = acquireLockFile(stateDir, {
+        daemon_version: options.daemonVersion ?? DAEMON_VERSION,
+        workspace_id: options.workspaceId,
+      });
+    } catch (error) {
+      if (error instanceof DaemonLockedError) throw error;
+      throw error;
+    }
+
+    let store: FileStore;
+    try {
+      store = openFileStore({ stateDir, workspaceId: options.workspaceId });
+    } catch (error) {
+      releaseLockFile(lock.lockPath);
+      throw error;
+    }
+    let audit: AuditChain;
+    try {
+      audit = new AuditChain({ file: path.join(stateDir, "audit.jsonl") });
+    } catch (error) {
+      store.close();
+      releaseLockFile(lock.lockPath);
+      throw error;
+    }
+    store.adoptDaemonLock(lock.lockPath);
+
+    const operatorToken = options.operatorToken
+      ?? process.env.USB_MESH_OPERATOR_TOKEN
+      ?? readOperatorToken(stateDir);
+    if (!operatorToken) {
+      store.close();
+      audit.close();
+      store.releaseDaemonLock();
+      throw new Error(`no operator token for ${stateDir}; run "usb mesh init" or set USB_MESH_OPERATOR_TOKEN`);
+    }
+    if (!tokenMatches(operatorToken, store.storeFile.operator_token_hash)) {
+      store.close();
+      audit.close();
+      store.releaseDaemonLock();
+      throw new Error("operator token does not match the stored hash");
+    }
+
+    const reclaimed = lock.reclaimed;
+
+    const daemon = new MeshDaemon(options, store, audit, store.storeFile.operator_token_hash);
+    try {
+      const bound = await daemon.bind(options.port ?? 0);
+      daemon.boundPort = bound.port;
+      daemon.writeDaemonInfo();
+      daemon.bus.append({
+        type: "daemon.started",
+        actor: DAEMON_AGENT_ID,
+        payload: {
+          pid: process.pid,
+          port: daemon.port,
+          host: daemon.host,
+          protocol_version: MESH_PROTOCOL_VERSION,
+          daemon_version: daemon.daemonVersion,
+        },
+      });
+      audit.append({
+        actor: DAEMON_AGENT_ID,
+        action: "daemon.started",
+        entity_type: "daemon",
+        entity_id: daemon.workspaceId,
+        detail: { pid: process.pid, port: daemon.port, host: daemon.host },
+      });
+      if (store.tailTruncated) {
+        audit.append({
+          actor: DAEMON_AGENT_ID,
+          action: "store.tail_truncated",
+          entity_type: "store",
+          entity_id: daemon.workspaceId,
+          detail: {
+            truncated_bytes: store.tailTruncated.truncated_bytes,
+            at_seq: store.tailTruncated.at_seq,
+          },
+        });
+      }
+      if (reclaimed) {
+        audit.append({
+          actor: DAEMON_AGENT_ID,
+          action: "daemon.lock_reclaimed",
+          entity_type: "daemon",
+          entity_id: daemon.workspaceId,
+          detail: { pid: process.pid },
+        });
+      }
+      daemon.closeStaleSessions();
+      daemon.sweepScheduler.start();
+      daemon.lockScheduler.start();
+      return daemon;
+    } catch (error) {
+      await daemon.stop().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  // --- public surface -------------------------------------------------------
+
+  get port(): number {
+    return this.boundPort;
+  }
+
+  get httpUrl(): string {
+    return `http://${this.host}:${this.port}`;
+  }
+
+  get wsUrl(): string {
+    return `ws://${this.host}:${this.port}/mesh/v1/socket?workspace=${this.workspaceId}`;
+  }
+
+  state(): MeshState {
+    return this.store.state();
+  }
+
+  address(): DaemonAddress {
+    const address = this.server.address();
+    if (address === null || typeof address === "string") {
+      return { host: this.host, port: this.port, family: "IPv4" };
+    }
+    return { host: address.address, port: address.port, family: address.family };
+  }
+
+  status(): DaemonStatus {
+    const state = this.store.state();
+    const now = Date.now();
+    const agentsOnline = Object.values(state.agents).filter((agent) =>
+      agent.presence_state !== "DISCONNECTED"
+      && agent.presence_state !== "STOPPED"
+      && agent.presence_state !== "ERROR").length;
+    const audit = this.audit.verify();
+    return {
+      schema: STATUS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      daemon_version: this.daemonVersion,
+      workspace_id: this.workspaceId,
+      pid: process.pid,
+      host: this.host,
+      port: this.port,
+      started_at: nowIso(this.startedAtMs),
+      uptime_s: Math.max(0, Math.round((now - this.startedAtMs) / 1000)),
+      agents_online: agentsOnline,
+      sessions_active: this.sessions.activeCount(),
+      events: this.store.lastSeq(),
+      messages_stored: state.counts.messages,
+      cursor: state.cursor,
+      store: {
+        schema_version: 1,
+        bytes: fileBytes(this.store.eventsPath),
+        log_seq: this.store.lastSeq(),
+        tail_truncated: this.store.tailTruncated !== null,
+      },
+      audit: { ok: audit.ok, entries: audit.entries, last_hash: audit.last_hash },
+    };
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    this.stopPromise = this.doStop();
+    return this.stopPromise;
+  }
+
+  // --- lifecycle ------------------------------------------------------------
+
+  /** Bind the HTTP listener on the configured port (called from create()). */
+  async bind(port: number): Promise<{ port: number; address: string }> {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => reject(error);
+      this.server.once("error", onError);
+      this.server.listen(port, this.host, () => {
+        this.server.off("error", onError);
+        resolve();
+      });
+    });
+    const address = this.server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("daemon did not bind a TCP address");
+    }
+    if (address.address !== LOOPBACK_HOST) {
+      await this.stop();
+      throw new Error(`daemon bound ${address.address}, expected ${LOOPBACK_HOST}`);
+    }
+    this.boundPort = address.port;
+    return { port: address.port, address: address.address };
+  }
+
+  private writeDaemonInfo(): void {
+    const file = path.join(this.stateDir, "daemon.json");
+    const body = {
+      schema: "usb-mesh-daemon/v1",
+      pid: process.pid,
+      host: this.host,
+      port: this.port,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      daemon_version: this.daemonVersion,
+      workspace_id: this.workspaceId,
+      started_at: nowIso(this.startedAtMs),
+      token_hash: this.operatorTokenHash,
+    };
+    const tmp = `${file}.tmp`;
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(body, null, 2)}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // Windows: best effort.
+    }
+  }
+
+  private closeStaleSessions(): void {
+    const state = this.store.state();
+    const now = Date.now();
+    for (const session of Object.values(state.sessions)) {
+      if (session.closed_at !== null) continue;
+      this.bus.append({
+        type: "session.closed",
+        actor: DAEMON_AGENT_ID,
+        entity_id: session.session_id,
+        payload: {
+          session_id: session.session_id,
+          agent_id: session.agent_id,
+          closed_at: nowIso(now),
+          close_reason: "daemon_restart",
+        },
+      });
+      this.audit.append({
+        actor: DAEMON_AGENT_ID,
+        action: "session.closed",
+        entity_type: "session",
+        entity_id: session.session_id,
+        detail: { reason: "daemon_restart" },
+      });
+    }
+  }
+
+  private async doStop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.sweepScheduler.stop();
+    this.lockScheduler.stop();
+    this.unsubscribeBus();
+
+    try {
+      this.bus.append({
+        type: "daemon.stopping",
+        actor: DAEMON_AGENT_ID,
+        payload: { pid: process.pid },
+      });
+      this.audit.append({
+        actor: DAEMON_AGENT_ID,
+        action: "daemon.stopping",
+        entity_type: "daemon",
+        entity_id: this.workspaceId,
+        detail: { pid: process.pid },
+      });
+    } catch {
+      // Shutdown must still release resources if the store is already failing.
+    }
+    try {
+      this.store.writeSnapshot();
+    } catch {
+      // The log is already durable; a snapshot is derived state.
+    }
+
+    for (const connection of this.connections.values()) {
+      try {
+        connection.ws.send(JSON.stringify({ frame: "bye", reason: "daemon_stopping" }));
+      } catch {
+        // Ignore a socket that is already gone.
+      }
+      try {
+        connection.ws.close(1001, "daemon_stopping");
+      } catch {
+        // Ignore.
+      }
+    }
+    for (const socket of this.connections.keys()) {
+      try {
+        socket.terminate();
+      } catch {
+        // Ignore.
+      }
+    }
+    this.connections.clear();
+    await new Promise<void>((resolve) => {
+      this.wss.close(() => resolve());
+      void delay(250).then(resolve);
+    });
+
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        this.server.close(() => resolve());
+        const withHooks = this.server as http.Server & { closeAllConnections?: () => void };
+        withHooks.closeAllConnections?.();
+      }),
+      delay(2000),
+    ]);
+
+    try {
+      fs.unlinkSync(path.join(this.stateDir, "daemon.json"));
+    } catch {
+      // Already gone.
+    }
+    this.store.releaseDaemonLock();
+    try {
+      this.audit.close();
+    } finally {
+      this.store.close();
+    }
+  }
+
+  // --- HTTP ----------------------------------------------------------------
+
+  private async handleHttp(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    try {
+      const url = new URL(request.url ?? "/", `http://${this.host}:${this.port}`);
+      const pathname = url.pathname;
+      const method = request.method ?? "GET";
+
+      if (method === "GET" && pathname === "/healthz") {
+        this.sendJson(response, 200, {
+          ok: true,
+          protocol_version: MESH_PROTOCOL_VERSION,
+          daemon_version: this.daemonVersion,
+          store_schema_version: 1,
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/agents/register") {
+        await this.handleRegister(request, response);
+        return;
+      }
+
+      const heartbeat = /^\/mesh\/v1\/agents\/([^/]+)\/heartbeat$/.exec(pathname);
+      if (method === "POST" && heartbeat) {
+        await this.handleHeartbeatHttp(decodeURIComponent(heartbeat[1]), request, response);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/messages") {
+        await this.handleSendHttp(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/messages") {
+        this.handleReadMessages(url, request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/state") {
+        this.requireOperator(request);
+        const state = this.store.state();
+        this.sendJson(response, 200, { schema: STATE_SCHEMA, protocol_version: MESH_PROTOCOL_VERSION, ...state });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/status") {
+        this.requireOperator(request);
+        this.sendJson(response, 200, this.status());
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/agents") {
+        this.requireOperator(request);
+        const state = this.store.state();
+        this.sendJson(response, 200, {
+          schema: "usb-mesh-agents/v1",
+          protocol_version: MESH_PROTOCOL_VERSION,
+          cursor: state.cursor,
+          agents: Object.values(state.agents),
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/operator/snapshot") {
+        this.requireOperator(request);
+        this.audit.append({
+          actor: OPERATOR_AGENT_ID,
+          action: "operator.snapshot",
+          entity_type: "store",
+          entity_id: this.workspaceId,
+          detail: { remote: request.socket.remoteAddress ?? null },
+        });
+        const snapshot = this.store.writeSnapshot();
+        this.sendJson(response, 200, {
+          schema: "usb-mesh-snapshot/v1",
+          snapshot_seq: snapshot.snapshot_seq,
+          cursor: snapshot.cursor,
+          checksum_sha256: snapshot.checksum_sha256,
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/operator/stop") {
+        this.requireOperator(request);
+        this.audit.append({
+          actor: OPERATOR_AGENT_ID,
+          action: "operator.stop",
+          entity_type: "daemon",
+          entity_id: this.workspaceId,
+          detail: {},
+        });
+        response.once("finish", () => {
+          void this.stop().catch(() => undefined);
+        });
+        this.sendJson(response, 200, { ok: true, stopping: true });
+        return;
+      }
+
+      this.sendJson(response, 404, {
+        schema: ERROR_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        error: { code: "not_found", detail: "unknown_route" },
+      });
+    } catch (error) {
+      this.sendError(response, error);
+    }
+  }
+
+  private async handleRegister(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    const body = await this.readJsonBody(request);
+    const proof = verifyRegistrationProof(body, { now: Date.now(), skewSeconds: LIMITS.skew_seconds });
+    if (!proof.ok) throw proof.error;
+    const agent = proof.value;
+    const now = Date.now();
+
+    const rate = this.registrationLimiter.take(agent.agent_id, now);
+    if (!rate.ok) {
+      throw new MeshError("rate_limited", "registration_rate_limited", 429, rate.retry_after_s);
+    }
+
+    let manifest: ReturnType<typeof verifySignedAdapterManifest> | null = null;
+    if (isRecord(body) && body.adapter_manifest !== undefined) {
+      manifest = verifySignedAdapterManifest(body.adapter_manifest, this.trustedPublishers);
+      if (!manifest.ok) {
+        throw new MeshError("unauthorized", `adapter_manifest_${manifest.reason}`);
+      }
+    }
+    const verifiedManifest = manifest !== null && manifest.ok ? manifest : null;
+
+    const state = this.store.state();
+    const existing = state.agents[agent.agent_id];
+    if (existing && existing.public_key !== agent.public_key) {
+      this.auditRefusal(agent.agent_id, "unauthorized", "public_key_changed", null);
+      throw new MeshError("unauthorized", "public_key_changed");
+    }
+
+    if (!existing) {
+      const event = this.bus.append({
+        type: "agent.registered",
+        actor: agent.agent_id,
+        entity_id: agent.agent_id,
+        payload: {
+          agent_id: agent.agent_id,
+          display_name: agent.display_name,
+          fingerprint: agent.fingerprint,
+          key_id: agent.key_id,
+          public_key: agent.public_key,
+          trust_level: "UNTRUSTED",
+          adapter_id: verifiedManifest?.manifest.name ?? null,
+          adapter_manifest_hash: verifiedManifest?.manifestHash ?? null,
+          capabilities: verifiedManifest?.manifest.capabilities ?? [],
+          presence_state: "DISCONNECTED",
+          created_at: nowIso(now),
+        },
+      });
+      this.audit.append({
+        actor: agent.agent_id,
+        action: "agent.registered",
+        entity_type: "agent",
+        entity_id: agent.agent_id,
+        detail: {
+          fingerprint: agent.fingerprint,
+          key_id: agent.key_id,
+          event_seq: event.seq,
+        },
+      });
+    } else if (verifiedManifest && existing.adapter_manifest_hash !== verifiedManifest.manifestHash) {
+      this.bus.append({
+        type: "agent.updated",
+        actor: agent.agent_id,
+        entity_id: agent.agent_id,
+        payload: {
+          agent_id: agent.agent_id,
+          adapter_id: verifiedManifest.manifest.name,
+          adapter_manifest_hash: verifiedManifest.manifestHash,
+        },
+      });
+      this.audit.append({
+        actor: agent.agent_id,
+        action: "agent.updated",
+        entity_type: "agent",
+        entity_id: agent.agent_id,
+        detail: { adapter_manifest_hash: verifiedManifest.manifestHash },
+      });
+    }
+
+    this.tracker.register(agent.agent_id, now);
+    const issued = this.sessions.issue({
+      agentId: agent.agent_id,
+      workspaceId: this.workspaceId,
+      transport: "HTTP",
+      ttlMs: this.options.sessionTtlMs as number,
+      nowMs: now,
+    });
+    this.bus.append({
+      type: "session.opened",
+      actor: agent.agent_id,
+      entity_id: issued.session.session_id,
+      payload: {
+        session_id: issued.session.session_id,
+        agent_id: agent.agent_id,
+        transport: "HTTP",
+        issued_at: issued.session.issued_at,
+        expires_at: issued.session.expires_at,
+      },
+    });
+    this.audit.append({
+      actor: agent.agent_id,
+      action: "session.issued",
+      entity_type: "session",
+      entity_id: issued.session.session_id,
+      detail: { transport: "HTTP" },
+    });
+
+    this.sendJson(response, 201, {
+      schema: WELCOME_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      daemon_version: this.daemonVersion,
+      workspace_id: this.workspaceId,
+      agent_id: agent.agent_id,
+      session_id: issued.session.session_id,
+      session_token: issued.token,
+      limits: WELCOME_LIMITS,
+      cursor: this.store.state().cursor,
+      reserved_ids: { daemon: DAEMON_AGENT_ID, operator: OPERATOR_AGENT_ID },
+      deprecated_types: [],
+    });
+  }
+
+  private async handleHeartbeatHttp(
+    agentId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    if (session.agent_id !== agentId) throw new MeshError("not_member", "session_agent_mismatch");
+    const body = await this.readJsonBody(request);
+    let requested: PresenceState | undefined;
+    if (isRecord(body) && body.presence_state !== undefined) {
+      if (!isPresenceState(body.presence_state)) {
+        throw new MeshError("invalid_envelope", "presence_state_invalid");
+      }
+      requested = body.presence_state;
+    }
+    const result = this.heartbeatAgent(agentId, session, requested);
+    this.sendJson(response, 200, {
+      protocol_version: MESH_PROTOCOL_VERSION,
+      agent_id: agentId,
+      state: result.state,
+      ttl_s: (this.options.heartbeatTtlMs as number) / 1000,
+      lease_expires_at: result.leaseExpiresAt,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleSendHttp(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const envelope = isRecord(body) && body.envelope !== undefined ? body.envelope : body;
+    const result = this.ingestEnvelope(session, envelope);
+    this.sendJson(response, 200, {
+      protocol_version: MESH_PROTOCOL_VERSION,
+      accepted: true,
+      deduped: result.deduped,
+      message_id: result.messageId,
+      log_seq: result.logSeq,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleReadMessages(
+    url: URL,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void {
+    this.requireSession(request);
+    const cursor = url.searchParams.get("cursor");
+    const after = cursor === null ? 0 : decodeCursor(cursor);
+    const limit = Math.min(
+      LIMITS.replay_batch,
+      Math.max(1, Number(url.searchParams.get("limit") ?? LIMITS.read_default_limit) || LIMITS.read_default_limit),
+    );
+    const state = this.store.state();
+    const items = Object.values(state.messages)
+      .filter((message) => message.log_seq > after)
+      .sort((a, b) => a.log_seq - b.log_seq)
+      .slice(0, limit);
+    const lastSeq = items.length > 0 ? items[items.length - 1].log_seq : after;
+    this.sendJson(response, 200, {
+      protocol_version: MESH_PROTOCOL_VERSION,
+      items,
+      cursor: encodeCursor(lastSeq),
+      has_more: state.seq > lastSeq,
+    });
+  }
+
+  // --- WebSocket ------------------------------------------------------------
+
+  private handleUpgrade(request: http.IncomingMessage, socket: Socket, head: Buffer): void {
+    const url = new URL(request.url ?? "/", `http://${this.host}:${this.port}`);
+    if (url.pathname !== "/mesh/v1/socket") {
+      this.rejectUpgrade(socket, 404, "Not Found");
+      return;
+    }
+    const workspace = url.searchParams.get("workspace");
+    if (workspace !== null && workspace !== this.workspaceId) {
+      this.rejectUpgrade(socket, 403, "Forbidden");
+      return;
+    }
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    const session = this.sessions.authenticate(token);
+    if (!session) {
+      this.rejectUpgrade(socket, 401, "Unauthorized");
+      return;
+    }
+    this.wss.handleUpgrade(request, socket, head, (ws) => {
+      const connection: ConnectionState = {
+        ws,
+        session,
+        hello: false,
+        cursor: encodeCursor(this.store.lastSeq()),
+      };
+      this.connections.set(ws, connection);
+      ws.on("message", (data) => {
+        this.handleSocketMessage(connection, data).catch((error) => {
+          this.sendSocketError(connection, error);
+        });
+      });
+      ws.on("close", () => {
+        this.connections.delete(ws);
+      });
+      ws.on("error", () => {
+        this.connections.delete(ws);
+      });
+    });
+  }
+
+  private rejectUpgrade(socket: Socket, status: number, reason: string): void {
+    try {
+      socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    } finally {
+      socket.destroy();
+    }
+  }
+
+  private async handleSocketMessage(connection: ConnectionState, data: Buffer | string): Promise<void> {
+    const text = typeof data === "string" ? data : data.toString("utf8");
+    if (Buffer.byteLength(text, "utf8") > LIMITS.max_envelope_bytes * 2) {
+      connection.ws.close(1009, "payload_too_large");
+      return;
+    }
+    let frame: unknown;
+    try {
+      frame = JSON.parse(text);
+    } catch {
+      throw new MeshError("invalid_envelope", "frame_not_json");
+    }
+    if (!isRecord(frame) || typeof frame.frame !== "string") {
+      throw new MeshError("invalid_envelope", "frame_missing");
+    }
+    switch (frame.frame) {
+      case "hello":
+        this.handleHello(connection, frame);
+        return;
+      case "heartbeat":
+        this.handleHeartbeatFrame(connection, frame);
+        return;
+      case "send":
+        this.handleSendFrame(connection, frame);
+        return;
+      case "subscribe":
+      case "resume":
+        this.handleReplayFrame(connection, frame);
+        return;
+      case "ping":
+        this.sendFrame(connection, { frame: "pong", now: nowIso() });
+        return;
+      case "ack":
+        this.sendFrame(connection, {
+          frame: "ack_receipt",
+          message_id: typeof frame.message_id === "string" ? frame.message_id : null,
+          status: "RECEIVED",
+        });
+        return;
+      default:
+        throw new MeshError("invalid_envelope", `unknown_frame:${String(frame.frame)}`);
+    }
+  }
+
+  private handleHello(connection: ConnectionState, frame: Record<string, unknown>): void {
+    if (connection.hello) throw new MeshError("conflict", "hello_already_sent");
+    const version = frame.protocol_version;
+    const min = typeof frame.min_protocol_version === "number" ? frame.min_protocol_version : 1;
+    const max = typeof frame.max_protocol_version === "number" ? frame.max_protocol_version : 1;
+    if (version !== undefined && version !== MESH_PROTOCOL_VERSION) {
+      throw new MeshError("version_unsupported", String(version));
+    }
+    if (min > 1 || max < 1) throw new MeshError("version_unsupported", `range_${min}_${max}`);
+    connection.hello = true;
+    this.sendFrame(connection, {
+      frame: "welcome",
+      protocol_version: MESH_PROTOCOL_VERSION,
+      daemon_version: this.daemonVersion,
+      workspace_id: this.workspaceId,
+      agent_id: connection.session.agent_id,
+      session_id: connection.session.session_id,
+      limits: WELCOME_LIMITS,
+      cursor: encodeCursor(this.store.lastSeq()),
+      reserved_ids: { daemon: DAEMON_AGENT_ID, operator: OPERATOR_AGENT_ID },
+      deprecated_types: [],
+    });
+  }
+
+  private handleHeartbeatFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    let requested: PresenceState | undefined;
+    if (frame.presence_state !== undefined) {
+      if (!isPresenceState(frame.presence_state)) {
+        throw new MeshError("invalid_envelope", "presence_state_invalid");
+      }
+      requested = frame.presence_state;
+    }
+    const result = this.heartbeatAgent(connection.session.agent_id, connection.session, requested);
+    this.sendFrame(connection, {
+      frame: "presence",
+      agent_id: connection.session.agent_id,
+      state: result.state,
+      ttl_s: (this.options.heartbeatTtlMs as number) / 1000,
+      lease_expires_at: result.leaseExpiresAt,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleSendFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    const result = this.ingestEnvelope(connection.session, frame.envelope);
+    this.sendFrame(connection, {
+      frame: "ack_receipt",
+      message_id: result.messageId,
+      status: "RECEIVED",
+      log_seq: result.logSeq,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleReplayFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    const cursor = typeof frame.cursor === "string"
+      ? frame.cursor
+      : encodeCursor(this.store.lastSeq());
+    const page = this.store.replay(cursor);
+    connection.cursor = page.cursor;
+    this.sendFrame(connection, { frame: "subscribed", cursor });
+    for (const event of page.items) {
+      this.sendFrame(connection, { frame: "event", event });
+    }
+  }
+
+  private requireHello(connection: ConnectionState): void {
+    if (!connection.hello) throw new MeshError("unauthorized", "hello_required");
+  }
+
+  private sendSocketError(connection: ConnectionState, error: unknown): void {
+    const meshError = error instanceof MeshError
+      ? error
+      : new MeshError("invalid_envelope", "internal_error");
+    try {
+      this.sendFrame(connection, {
+        frame: "error",
+        error: meshError.toJSON(),
+        protocol_version: MESH_PROTOCOL_VERSION,
+      });
+      if (meshError.code === "unauthorized") connection.ws.close(4401, "unauthorized");
+      else if (meshError.code === "replay_detected") connection.ws.close(4409, "replay_detected");
+      else if (meshError.code === "version_unsupported") connection.ws.close(4426, "version_unsupported");
+      else if (meshError.code === "payload_too_large") connection.ws.close(1009, "payload_too_large");
+    } catch {
+      // Socket already gone.
+    }
+  }
+
+  private sendFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    if (connection.ws.readyState !== WebSocket.OPEN) return;
+    connection.ws.send(JSON.stringify(frame));
+  }
+
+  private broadcast(event: MeshEvent): void {
+    if (!BROADCAST_EVENT_TYPES.has(event.type)) return;
+    const frame = JSON.stringify({ frame: "event", event });
+    for (const connection of this.connections.values()) {
+      if (!connection.hello) continue;
+      if (connection.ws.readyState !== WebSocket.OPEN) continue;
+      try {
+        connection.ws.send(frame);
+      } catch {
+        // A slow or dead subscriber is dropped by its close handler.
+      }
+    }
+  }
+
+  // --- presence and heartbeat ----------------------------------------------
+
+  private heartbeatAgent(
+    agentId: string,
+    session: Session,
+    requested: PresenceState | undefined,
+  ): { state: PresenceState; leaseExpiresAt: string; change: boolean } {
+    const now = Date.now();
+    const result = this.tracker.heartbeat(
+      agentId,
+      session.session_id,
+      requested,
+      now,
+      this.options.heartbeatTtlMs as number,
+    );
+    if (result.change) {
+      this.appendPresenceChange(result.change, "heartbeat");
+    }
+    this.bus.append({
+      type: "heartbeat.recorded",
+      actor: agentId,
+      entity_id: agentId,
+      payload: {
+        agent_id: agentId,
+        at: nowIso(now),
+        state: result.state,
+        session_id: session.session_id,
+        ttl_s: (this.options.heartbeatTtlMs as number) / 1000,
+      },
+    });
+    if (result.state === "STOPPED") {
+      for (const closed of this.sessions.closeAgentSessions(agentId, "presence_stopped", now)) {
+        this.appendSessionClosed(closed, "presence_stopped", now);
+      }
+    }
+    return {
+      state: result.state,
+      leaseExpiresAt: new Date(result.leaseExpiresAtMs).toISOString(),
+      change: result.change !== null,
+    };
+  }
+
+  private appendPresenceChange(
+    change: { agent_id: string; from: PresenceState; to: PresenceState; reason: string },
+    reason: string,
+  ): void {
+    this.bus.append({
+      type: "presence.changed",
+      actor: DAEMON_AGENT_ID,
+      entity_id: change.agent_id,
+      payload: {
+        agent_id: change.agent_id,
+        from: change.from,
+        to: change.to,
+        reason: change.reason || reason,
+      },
+    });
+    this.audit.append({
+      actor: DAEMON_AGENT_ID,
+      action: "presence.changed",
+      entity_type: "agent",
+      entity_id: change.agent_id,
+      detail: { from: change.from, to: change.to, reason: change.reason || reason },
+    });
+  }
+
+  private appendSessionClosed(session: Session, reason: string, nowMs: number): void {
+    this.bus.append({
+      type: "session.closed",
+      actor: DAEMON_AGENT_ID,
+      entity_id: session.session_id,
+      payload: {
+        session_id: session.session_id,
+        agent_id: session.agent_id,
+        closed_at: nowIso(nowMs),
+        close_reason: reason,
+      },
+    });
+    this.audit.append({
+      actor: DAEMON_AGENT_ID,
+      action: "session.closed",
+      entity_type: "session",
+      entity_id: session.session_id,
+      detail: { reason },
+    });
+  }
+
+  private sweep(): void {
+    if (this.stopped) return;
+    const now = Date.now();
+    const sweep = this.tracker.sweep(
+      now,
+      this.options.heartbeatTtlMs as number,
+      this.options.idleAfterMs as number,
+    );
+    for (const change of sweep.changes) {
+      this.appendPresenceChange(change, change.reason);
+    }
+    for (const lease of sweep.expiredLeases) {
+      this.bus.append({
+        type: "lease.expired",
+        actor: DAEMON_AGENT_ID,
+        entity_id: lease.agent_id,
+        payload: {
+          agent_id: lease.agent_id,
+          lease: "presence",
+          last_heartbeat_at: lease.last_heartbeat_at,
+          expired_at: nowIso(now),
+        },
+      });
+      this.audit.append({
+        actor: DAEMON_AGENT_ID,
+        action: "lease.expired",
+        entity_type: "agent",
+        entity_id: lease.agent_id,
+        detail: { lease: "presence", last_heartbeat_at: lease.last_heartbeat_at },
+      });
+    }
+    for (const session of this.sessions.sweepExpired(now)) {
+      this.appendSessionClosed(session, "expired", now);
+    }
+  }
+
+  // --- message ingest (store only; delivery is phase 2) ---------------------
+
+  private ingestEnvelope(
+    session: Session,
+    input: unknown,
+  ): { deduped: boolean; messageId: string | null; logSeq: number | null } {
+    const now = Date.now();
+    const validation = validateEnvelope(input, {
+      workspaceId: this.workspaceId,
+      requireSignature: true,
+      now,
+    });
+    if (!validation.ok) {
+      this.auditRefusal(session.agent_id, validation.error.code, validation.error.detail ?? null, messageIdOf(input));
+      throw validation.error;
+    }
+    const envelope: Envelope = validation.envelope;
+    if (envelope.sender_agent_id !== session.agent_id) {
+      this.auditRefusal(session.agent_id, "unauthorized", "sender_session_mismatch", envelope.message_id);
+      throw new MeshError("unauthorized", "sender_session_mismatch");
+    }
+
+    const rate = this.messageLimiter.take(session.agent_id, now);
+    if (!rate.ok) {
+      throw new MeshError("rate_limited", "message_rate_limited", 429, rate.retry_after_s);
+    }
+
+    const state = this.store.state();
+    const keyring = new Map<string, string>();
+    for (const agent of Object.values(state.agents)) {
+      keyring.set(agent.key_id, agent.public_key);
+    }
+    const provenance = verifyEnvelopeProvenance(envelope, (keyId) => {
+      const stored = keyring.get(keyId);
+      return stored === undefined ? null : publicKeyFromStored(stored);
+    });
+    if (!provenance.ok) {
+      this.auditRefusal(envelope.sender_agent_id, "unauthorized", provenance.detail ?? "signature_invalid", envelope.message_id);
+      throw new MeshError("unauthorized", provenance.detail ?? "signature_invalid");
+    }
+
+    const nonceKey = `${envelope.sender_agent_id}|${envelope.nonce}`;
+    const seenAt = this.nonceSeen.get(nonceKey);
+    if (seenAt !== undefined && now - seenAt <= LIMITS.nonce_window_s * 1000) {
+      this.auditRefusal(envelope.sender_agent_id, "replay_detected", "nonce_reused", envelope.message_id);
+      throw new MeshError("replay_detected", "nonce_reused");
+    }
+    this.pruneNonces(now);
+
+    const existing = state.messages[envelope.message_id];
+    if (existing) {
+      if (existing.sender_agent_id !== envelope.sender_agent_id) {
+        this.auditRefusal(envelope.sender_agent_id, "replay_detected", "message_id_owned_by_other_sender", envelope.message_id);
+        throw new MeshError("replay_detected", "message_id_owned_by_other_sender");
+      }
+      this.nonceSeen.set(nonceKey, now);
+      return { deduped: true, messageId: envelope.message_id, logSeq: existing.log_seq };
+    }
+
+    if (!isMessageType(envelope.message_type)) {
+      throw new MeshError("unknown_type", envelope.message_type);
+    }
+    const event = this.bus.append({
+      type: "message.stored",
+      actor: envelope.sender_agent_id,
+      entity_id: envelope.message_id,
+      scope: {
+        channel_id: envelope.channel_id ?? null,
+        task_id: envelope.task_id ?? null,
+      },
+      payload: {
+        message_id: envelope.message_id,
+        message_type: envelope.message_type,
+        sender_agent_id: envelope.sender_agent_id,
+        recipient_agent_id: envelope.recipient_agent_id,
+        timestamp: envelope.timestamp,
+        received_at: nowIso(now),
+        delivery_status: "PENDING",
+        acknowledgement_required: envelope.acknowledgement_required ?? false,
+      },
+    });
+    this.nonceSeen.set(nonceKey, now);
+    this.audit.append({
+      actor: envelope.sender_agent_id,
+      action: "message.accepted",
+      entity_type: "message",
+      entity_id: envelope.message_id,
+      detail: { message_type: envelope.message_type, log_seq: event.seq },
+    });
+    if (envelope.message_type === "PRESENCE") {
+      this.applyPresenceEnvelope(envelope, session);
+    }
+    return { deduped: false, messageId: envelope.message_id, logSeq: event.seq };
+  }
+
+  private applyPresenceEnvelope(envelope: Envelope, session: Session): void {
+    const action = envelope.payload.action;
+    const now = Date.now();
+    try {
+      if (action === "REGISTER" || action === "HEARTBEAT") {
+        const requested = typeof envelope.payload.state === "string" && isPresenceState(envelope.payload.state)
+          ? envelope.payload.state
+          : undefined;
+        const result = this.tracker.heartbeat(
+          envelope.sender_agent_id,
+          session.session_id,
+          requested,
+          now,
+          this.options.heartbeatTtlMs as number,
+        );
+        if (result.change) this.appendPresenceChange(result.change, "presence_envelope");
+        return;
+      }
+      if (action === "LEAVE") {
+        const change = this.tracker.setState(envelope.sender_agent_id, "STOPPED", "presence_leave", now);
+        this.appendPresenceChange(change, "presence_leave");
+        for (const closed of this.sessions.closeAgentSessions(envelope.sender_agent_id, "presence_leave", now)) {
+          this.appendSessionClosed(closed, "presence_leave", now);
+        }
+        return;
+      }
+      if (action === "UPDATE" && typeof envelope.payload.state === "string" && isPresenceState(envelope.payload.state)) {
+        const change = this.tracker.setState(
+          envelope.sender_agent_id,
+          envelope.payload.state,
+          "presence_update",
+          now,
+        );
+        this.appendPresenceChange(change, "presence_update");
+      }
+    } catch (error) {
+      if (error instanceof MeshError) throw error;
+    }
+  }
+
+  private pruneNonces(now: number): void {
+    if (this.nonceSeen.size < 5000) return;
+    const cutoff = now - LIMITS.nonce_window_s * 1000;
+    for (const [key, timestamp] of this.nonceSeen) {
+      if (timestamp < cutoff) this.nonceSeen.delete(key);
+    }
+  }
+
+  private auditRefusal(actor: string, code: string, detail: string | null, messageId: string | null): void {
+    try {
+      this.audit.append({
+        actor,
+        action: "message.refused",
+        entity_type: "message",
+        entity_id: messageId,
+        detail: { code, detail },
+      });
+    } catch {
+      // Auditing a refusal must not mask the refusal itself.
+    }
+  }
+
+  // --- auth and helpers -----------------------------------------------------
+
+  private requireSession(request: http.IncomingMessage): Session {
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    if (!token) throw new MeshError("unauthorized", "session_token_required", 401);
+    const session = this.sessions.authenticate(token);
+    if (!session) throw new MeshError("unauthorized", "session_token_invalid", 403);
+    return session;
+  }
+
+  private requireOperator(request: http.IncomingMessage): void {
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    if (!token) throw new MeshError("unauthorized", "operator_token_required", 401);
+    if (!tokenMatches(token, this.operatorTokenHash)) {
+      throw new MeshError("unauthorized", "operator_token_invalid", 403);
+    }
+  }
+
+  private async readJsonBody(request: http.IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of request) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buffer.length;
+      if (size > LIMITS.max_envelope_bytes * 4) {
+        throw new MeshError("payload_too_large", "body_too_large");
+      }
+      chunks.push(buffer);
+    }
+    if (size === 0) return {};
+    const text = Buffer.concat(chunks).toString("utf8");
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new MeshError("invalid_envelope", "body_not_json");
+    }
+  }
+
+  private sendJson(response: http.ServerResponse, status: number, body: unknown): void {
+    if (response.writableEnded) return;
+    const text = JSON.stringify(body);
+    response.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "connection": "close",
+      "x-usb-mesh-protocol": MESH_PROTOCOL_VERSION,
+      "content-length": Buffer.byteLength(text),
+    });
+    response.end(text);
+  }
+
+  private sendError(response: http.ServerResponse, error: unknown): void {
+    const meshError = error instanceof MeshError
+      ? error
+      : new MeshError("invalid_envelope", "internal_error", 500);
+    const status = meshError.httpStatus;
+    const body: Record<string, unknown> = {
+      schema: ERROR_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      cursor: (() => {
+        try {
+          return this.store.state().cursor;
+        } catch {
+          return encodeCursor(0);
+        }
+      })(),
+      error: meshError.toJSON(),
+    };
+    if (meshError.retryAfterS !== undefined) body.retry_after_s = meshError.retryAfterS;
+    this.sendJson(response, status, body);
+  }
+}
+
+const BROADCAST_EVENT_TYPES = new Set([
+  "presence.changed",
+  "lease.expired",
+  "message.stored",
+  "session.opened",
+  "session.closed",
+  "agent.registered",
+  "agent.updated",
+  "daemon.stopping",
+  "operator.snapshot",
+]);
+
+function messageIdOf(input: unknown): string | null {
+  if (!isRecord(input)) return null;
+  return typeof input.message_id === "string" ? input.message_id : null;
+}
+
+function resolveDaemonStateDir(options: DaemonOptions): string {
+  if (options.stateDir !== undefined) return path.resolve(options.stateDir);
+  if (options.workspaceId !== undefined) {
+    const root = path.resolve(options.stateRoot ?? defaultStateRoot());
+    return path.join(root, options.workspaceId);
+  }
+  return resolveStateDir({ stateRoot: options.stateRoot });
+}
+
+export async function startDaemon(options: DaemonOptions = {}): Promise<MeshDaemon> {
+  return MeshDaemon.start(options);
+}

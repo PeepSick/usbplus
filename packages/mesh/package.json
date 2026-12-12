@@ -1,0 +1,44 @@
+{
+  "name": "@peepsick/usb-mesh",
+  "version": "0.1.0",
+  "description": "USB Agent Mesh core runtime (phase 1): protocol envelopes, Ed25519 agent identity, append-only FileStore, local daemon with presence/heartbeat and a SHA-256 audit chain. No agent support yet.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "usb-mesh": "./bin/usb-mesh.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "typescript": "*",
+    "@types/node": "22.19.15"
+  },
+  "license": "MIT",
+  "author": "PeepSick Labs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeepSick/usbplus.git",
+    "directory": "packages/mesh"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
