@@ -45,6 +45,12 @@ export function tokenMatches(token: string, expectedHashHex: string): boolean {
 
 export function tokenFromAuthorizationHeader(header: string | string[] | undefined): string | null {
   if (typeof header !== "string") return null;
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  return match ? match[1] : null;
+  // Linear scan instead of /^Bearer\s+(.+)$/i: the regex backtracks on many
+  // spaces (CodeQL js/polynomial-redos), and the header is untrusted input.
+  const value = header.trim();
+  const space = value.indexOf(" ");
+  if (space <= 0) return null;
+  if (value.slice(0, space).toLowerCase() !== "bearer") return null;
+  const token = value.slice(space + 1).trim();
+  return token.length > 0 ? token : null;
 }
