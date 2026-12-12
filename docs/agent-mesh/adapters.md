@@ -1,0 +1,300 @@
+# Agent adapters — contract, capability negotiation, trust and the compatibility matrix
+
+Status: **design only.** No adapter runtime exists yet. This fixes the contract phase 6 implements
+and the honesty rules every adapter is reviewed against (D6). Where it and
+[design-brief.md](design-brief.md) disagree, the brief wins — including its terminology: **adapter
+means agent connector**, `DEFAULT_ADAPTERS` entries are install targets, mesh tools are `mesh_*`.
+
+## 1. What an adapter is, and what it is not
+
+| Kind | Who runs it | How it reaches the runtime | What it may honestly claim |
+|---|---|---|---|
+| **process adapter** | a connector process (shipped or third-party) | WebSocket (D3), HTTP for one-shot reads | push delivery, subscriptions, `healthCheck`, sub-second presence |
+| **surface adapter** | nothing — a manifest plus the agent's own tool calls | `mesh_*` MCP tools, request/response only | pull delivery only; presence and delivery are `degraded` by construction |
+
+An adapter is **not** an install target, a launcher, a permission grant, an execution path or a
+remediation path: it never runs repository code (D6), never applies a fix, never holds
+`execute` or `remediation` authority (D11).
+
+**Additive by contract (D11).**
+
+- **The existing surface is untouched.** The 12 read-only `usb_*` tools stay as they are,
+  `scripts/check-mcp.py` keeps passing, and mesh tools are additive under `mesh_*` only.
+- **Mesh adapters are not plugins.** Own schema (`usb-mesh-adapter/v1`), own registry, own review
+  path; the permission vocabulary is *borrowed* from the plugin baseline, not its validator,
+  artifacts or install path.
+- **Gate A is unchanged.** The six shipped bindings (`packages/cli/bin/usb-agent-bind.mjs`) keep
+  their scope, refusals and `usb-agent-binding/v1` output; an adapter adds a coordination identity
+  and never rewrites, widens or replaces a binding.
+- **Trust is extended, never bypassed.** Adapter identity, manifest signatures and message provenance
+  use the same Ed25519 + SHA-256, fail-closed conventions as the trust bundle and signed installers;
+  the mesh adds its own hash-chained audit and weakens nothing.
+- **Removable.** Removing `@peepsick/usb-mesh` leaves USB+ fully working: nothing existing imports
+  it, and no existing tool signature, plugin rule or trust decision may change to make an adapter
+  work.
+
+## 2. The `AgentAdapter` contract
+
+17 PRD methods on the surfaces fixed in D3 and [protocol.md](protocol.md). Family names below
+are descriptive; normative envelope type strings live in protocol.md.
+
+| Method | Purpose | Surface | Required? | When absent |
+|---|---|---|---|---|
+| `initialize` | exchange manifest, protocol version, workspace binding; receive session token | WS `hello` / `mesh_register` | **required** | refused at manifest validation |
+| `connect` | open the transport, attach the session | WS upgrade / `mesh_register` | **required** | refused; a surface adapter's `connect` is its first `mesh_register` |
+| `disconnect` | release the session and its leases | WS close / `PRESENCE{LEAVE}` | **required** | runtime reclaims after lease TTL; `unclean-disconnect` |
+| `getIdentity` | return `agent_id` + publisher key id | `mesh_register` response | **required** | refused; no anonymous participants |
+| `getCapabilities` | return the declared set with states | manifest + `mesh_register` echo | **required** | refused; no declarations means rejection, not defaults |
+| `getPresence` | read the roster (8 states) for self and peers | `mesh_state` / `mesh_heartbeat` | **required** | last-seen only, shown `DISCONNECTED`, never `ONLINE` |
+| `sendMessage` | submit a signed envelope | `mesh_send` | **required** | refused at negotiation |
+| `receiveMessage` | pull or receive pending messages | `mesh_inbox` / `mesh_read` | **required** | refused; a one-way adapter is `unsupported` for messaging |
+| `publishEvent` | emit a machine event (`REPORT`, `ALERT`) | `mesh_send` | optional | messaging still works; no anomaly/progress events |
+| `subscribeEvents` | register a push subscription with a cursor | WS `subscribe` frame only | optional | no push; surface adapters must poll (`mesh_read`) |
+| `requestResource` | acquire a lock/lease on a file, port or process | `mesh_lock` | **required** | refused; the agent may work, but not as a mesh participant |
+| `releaseResource` | release or downgrade a held lease | `mesh_unlock` | **required** | runtime reclaims at expiry; releases show as `implicit` |
+| `reportActivity` | heartbeat with an activity kind (`editing`, `testing`, `idle`) | `mesh_heartbeat` | optional | liveness only; the UI activity column reads `unknown` |
+| `assignTask` | accept or reject an offered task | `mesh_task_assign` / `mesh_task_update` | optional | the assignment is recorded; the agent shows `unclaimed` |
+| `reportTaskStatus` | progress / blocked / done with evidence | `mesh_task_update` / `REPORT{TASK_STATUS}` | optional | `tasks.report` is `unsupported`; the task stays `IN_PROGRESS` |
+| `handoffTask` | transfer ownership with a context note | `HANDOFF` via `mesh_send` | optional | runtime-mediated: old ownership closes, the target claims again |
+| `healthCheck` | answer a liveness probe out of band | WS ping / `GET /health` | optional | health inferred from heartbeat, declared `degraded` with that reason |
+
+- A missing optional method is **declared `unsupported` in the manifest**, with a reason — never an
+  empty implementation that resolves successfully. A required method that resolves while doing
+  nothing is a **defect**, not a degradation: indistinguishable from silent failure (D6).
+- `receiveMessage` is pull for surface adapters and push for process adapters; the latency class is
+  declared (`delivery: push | poll`). Mutating methods carry the session token and are idempotent
+  under `message_id`/`request_id` replay (D7); adapters do not own ordering.
+
+## 3. Capability negotiation
+
+### 3.1 Three states, a reason, an evidence field
+
+| State | Meaning | Required fields |
+|---|---|---|
+| `supported` | implemented and exercised against the real agent/runtime | `evidence`: what proved it (transcript id, date, environment) |
+| `degraded` | works with a stated limitation | `reason` **and** `evidence` for the part that does work |
+| `unsupported` | not available | `reason` |
+
+States are lower-case in prose and manifest JSON; `schema.md` stores them upper-case with
+`verification_method` (`RUNTIME_OBSERVED`|`FIXTURE`|`DECLARED`). `evidence` answers **how was this
+verified?** — e.g. `runtime:claude-code/2.1.7 ws-session 2026-12-11` or `operator-attested`; `mock`,
+`assumed` and `per upstream docs` are not evidence, so a capability resting on them is `unsupported`
+(D10). Three defect classes block review: **silent failure** (call succeeds, effect missing, nothing
+reported); **claimed-but-unimplemented** (`supported` with no evidence, or evidence from a fixture
+that never crossed a process boundary); **downgrade drift** (`supported` at handshake, `degraded` in
+practice, no event recorded when it changed).
+
+### 3.2 Handshake flow
+
+```
+adapter process                    mesh daemon
+  initialize(manifest) ───────────▶ verify signature · integrity · publisher key
+                                    check protocol version range and capability vocabulary
+  ◀──────────── session offer ───── issue short-lived scoped token (D4)
+  connect(session) ───────────────▶ bind workspace + project + agent_id
+  ◀──────── negotiated set ──────── record the negotiation in the audit chain, publish it to the UI
+```
+
+- **Manifest first, session second.** No session before the manifest verifies.
+- **No implicit grants.** Session scopes are the intersection of what the manifest declares and
+  what the operator approved; asking again cannot widen them. A failed handshake is a refusal:
+  it writes an audit entry and surfaces as an explicit error, never as a partially connected agent.
+
+### 3.3 Version negotiation
+
+| Mismatch | Behaviour |
+|---|---|
+| adapter protocol version **below** the runtime minimum | refuse, name both versions and the minimum |
+| adapter version **above** the runtime's known maximum | refuse, do not "try anyway" |
+| ranges overlap | negotiate the highest common version and record it in the session |
+| manifest `adapter_version` ≠ the running adapter | refuse — the artifact verified is not the artifact running |
+| unknown protocol version string | refuse (a version we cannot parse is not one we support) |
+
+### 3.4 Refusal paths
+
+Every refusal is fail-closed, leaves mesh state untouched, returns a stable code and names the
+next step. A refusal is **not** a degradation: "cannot verify" never reports as "connected with
+limits".
+
+| Code | Condition |
+|---|---|
+| `E_MANIFEST_SIGNATURE` | signature invalid, unknown publisher, or unsigned |
+| `E_MANIFEST_INTEGRITY` | `integrity_hash` does not match the adapter artifact |
+| `E_MANIFEST_SCHEMA` | missing/unknown field, or a permission above baseline |
+| `E_PROTOCOL_VERSION` | no common version (§3.3) |
+| `E_CAPABILITY_UNDECLARED` | a call for a capability the manifest did not declare |
+| `E_TRUST_INSUFFICIENT` | operation above the trust level (EXCLUSIVE lock below VERIFIED) |
+| `E_SCOPE_VIOLATION` | session bound elsewhere, or a path outside the session scope |
+| `E_REPLAY` | stale nonce/timestamp, or a replayed `message_id` with a different body |
+
+## 4. Adapter manifest (signed)
+
+Schema id `usb-mesh-adapter/v1`; one JSON document, canonicalized (JCS/RFC 8785) before signing.
+It is a mesh artifact — not a `usb-plugin/v1` manifest and not a trust-bundle entry; it
+references the bundle for its publisher key and nothing else.
+
+| Field | Type | Rule |
+|---|---|---|
+| `adapter_id` | string | `[a-z0-9][a-z0-9-]{0,63}`; stable across versions; not a path |
+| `adapter_version` | semver | must equal the running artifact's version |
+| `supported_agents` | string[] | agent ids served (`claude-code`, `codex`, …); `*` forbidden |
+| `supported_protocol_versions` | string[] | explicit ranges; no `*` |
+| `capabilities` | object | capability id → `{ state, reason?, evidence? }` (§3.1) |
+| `required_permissions` | object | subset of the plugin baseline vocabulary; anything wider is an error |
+| `entrypoint` | string | the adapter's launch command, **not** an agent command; no metacharacters, no absolute path |
+| `integrity_hash` | string | SHA-256 over the adapter's files, sorted by path |
+| `publisher_identity` | string | key id in the trust bundle (`scripts/build-trust-bundle.mjs` format) |
+| `signature` | string | base64 Ed25519 over the canonical document excluding `signature` |
+| id vocabulary (used by `capabilities`) | enum | closed dotted set: `presence`, `messaging.direct`, `events.publish`, `events.subscribe`, `resources.lock`, `tasks.claim`, `tasks.report`, `tasks.handoff`, `observation.file_write`, `observation.process`, `identity.attestation` |
+
+```json
+{ "schema": "usb-mesh-adapter/v1", "adapter_id": "claude-code-mcp", "adapter_version": "0.1.0",
+  "supported_agents": ["claude-code"], "supported_protocol_versions": [">=1.0 <2.0"],
+  "capabilities": {
+    "presence": { "state": "degraded", "reason": "refreshed only when the agent calls a mesh tool" },
+    "messaging.direct": { "state": "degraded", "reason": "pull delivery; latency = poll interval" } },
+  "required_permissions": { "filesystem": "read-only", "network": false, "execute": false, "remediation": false },
+  "entrypoint": "usb mesh adapter run claude-code-mcp", "integrity_hash": "<sha256>",
+  "publisher_identity": "usb-mesh-publisher:peepsick", "signature": "<base64 ed25519>" }
+```
+
+### 4.1 Validation rules
+
+1. **Ed25519 only.** The signature verifies against an active key id in the pinned trust bundle
+   (`../trust-operations.md` for rotation and revocation). **Unsigned means refused** — no
+   `allowUnsignedAdapter` hatch; a local adapter is signed with a locally generated publisher key.
+2. **Least privilege.** `required_permissions` is validated against the plugin baseline vocabulary
+   — borrowed vocabulary, separate validator. `execute` and `remediation` are not merely defaulted
+   false; `true` is an error, and a manifest carrying an engine or scanner is rejected the way
+   `validatePluginManifest` rejects `engine`/`scanner`/`binary`.
+3. **No execute, no remediation, ever.** Mesh authority excludes running repository code and
+   applying fixes (D4, D6, D11); a capability id implying either is rejected as unknown.
+4. **Entrypoint containment.** It launches the adapter, not the agent, and may not reference a
+   path outside the adapter package.
+5. **Closed capability vocabulary.** Unknown ids are errors, so a third-party adapter cannot
+   invent a capability the runtime will never enforce.
+6. **Integrity after signature.** A signed manifest describing different bytes than the ones
+   running is the attack this field exists to catch.
+
+## 5. Third-party adapter development
+
+Adapters are written against `@peepsick/usb-mesh` (D1: ESM, TypeScript, no native deps, Node >= 18).
+
+| Subpath | Contents |
+|---|---|
+| `/adapter` | `AgentAdapter` interface, base class with correct defaults, capability helpers |
+| `/protocol` | envelope types, schema validation, version constants |
+| `/manifest` | manifest schema, canonicalization, signing/verification helpers |
+| `/testing` | offline conformance harness: a fake runtime that fails on undeclared calls |
+
+The harness is a test double: it proves **contract** conformance only, never `supported` evidence (§3.1).
+
+### 5.1 ADK workflow
+
+| Step | Command (proposed) | Gate |
+|---|---|---|
+| 1. create | `usb mesh adapter init <id>` | skeleton compiles on Node 18, no dependencies added |
+| 2. declare | edit `capabilities` in `adapter.manifest.json` | every entry has a state; `supported` starts `unsupported` |
+| 3. test | `usb mesh adapter test` | contract suite passes; undeclared calls fail |
+| 4. verify | `usb mesh adapter verify --runtime` | a real session against the real agent; records evidence |
+| 5. manifest + sign | `usb mesh adapter manifest --sign --key <path>` | capabilities frozen into the manifest, canonicalized, signed, `integrity_hash` recomputed |
+| 6. review | PR against §5.3 | matrix row added or updated in §6 |
+
+Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, and the manifest says why.
+### 5.2 What an adapter may never do
+
+- run repository code, tests or the agent's own toolchain;
+- remediate, apply fixes, or approve anything on the operator's behalf;
+- gain execution or remediation authority by any route (D11), or inherit it from another agent;
+- read another workspace's store, event log or messages (session scopes are the boundary);
+- self-approve its manifest, capabilities or trust level, hold the operator token (D5), or act
+  as the UI;
+- write an agent's permission/allowlist settings (`mcpAllowlist`, `mcp__` rules) — an operator
+  grant, as [coding-agent-binding.md](../coding-agent-binding.md) already fixes;
+- claim `supported` from a mock, a unit test or upstream documentation.
+
+### 5.3 Review checklist
+
+| # | Check |
+|---|---|
+| 1 | manifest validates; signature verifies against an active trust-bundle key |
+| 2 | `required_permissions` is exactly the baseline; `execute`/`remediation` absent or false |
+| 3 | every `supported` capability cites real-runtime evidence; none cites a mock |
+| 4 | every `degraded` capability states the limitation and what still works |
+| 5 | every required method is implemented; no method resolves to a no-op; undeclared capability calls are refused (`E_CAPABILITY_UNDECLARED`) |
+| 6 | adapter never spawns the agent or repository code (review greps `spawn`/`exec`) |
+| 7 | session token is in memory or an OS keychain, never in a repo file |
+| 8 | disconnect **and crash** both release leases (test the crash path) |
+| 9 | no `usb_*` tool, binding or plugin rule is modified to make the adapter work (D11) |
+| 10 | the adapter is not installable through the plugin path; nothing imports the mesh |
+| 11 | §6 matrix row updated; no cell improved without evidence |
+| 12 | conformance suite added as `scripts/check-mesh-adapter-<id>.mjs` in the `cli` CI job |
+
+## 6. Compatibility matrix
+
+- "Mechanism available today" is a **repository fact**: which MCP config writer already ships
+  (`packages/cli/bin/usb-agent-bind.mjs`, six agents) versus which have none. Those bindings are
+  untouched here (D11) — a mesh adapter is a second, separate artifact.
+- No cell is `supported` today: phase 6 has not run. Where a cell above says `supported`, it is the
+  design ceiling for that family, not evidence; everything else is `degraded` or `unsupported`.
+- `verification status` separates the **binding** (verified by `scripts/check-agent-bind.mjs`)
+  from the **mesh adapter** (unverified everywhere). Trust is a ceiling: `RESTRICTED` until an
+  operator approves, and no agent identity reaches `TRUSTED`, because USB cannot attest the
+  process holding the key (ADR-0005).
+
+| Agent | Integration mechanism available today | Presence | Direct messaging | Task claim/report | Resource locks | File-write interception | Process/port observation | Handoff | Trust level | Verification status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Claude Code** | shipped writer, project `.mcp.json` (`mcpServers`); no hook writer, no socket | `degraded` — heartbeat only while a mesh tool is called | `degraded` — pull via `mesh_inbox`; latency ≥ poll interval | `degraded` — agent must call `mesh_task_assign`/`mesh_task_update` | `advisory` — enforced among mesh clients only | `unsupported` — the agent's own writes are never seen (D6) | `unsupported` from the adapter; runtime-side consented observation only | `degraded` — message + reassignment, no context transfer | `RESTRICTED` (ceiling `VERIFIED`) | binding verified; **mesh adapter unverified** |
+| **OpenAI Codex CLI** | shipped writer, project `.codex/config.toml` (TOML, trust-gated) | `degraded` as above, **plus** inert unless the project is Codex-trusted | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified (20 frozen fixtures); **mesh adapter unverified** |
+| **OpenCode** | shipped writer, `opencode.json` (`mcp`, local argv) | `degraded` | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; **mesh adapter unverified** |
+| **Gemini CLI** | shipped writer, `.gemini/settings.json` (`mcpServers`) | `degraded` | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; **mesh adapter unverified** |
+| **Cursor** | shipped writer, `.cursor/mcp.json` (`mcpServers`) | `degraded` | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; **mesh adapter unverified** |
+| **GitHub Copilot** | only the editor surface is writable (`.vscode/mcp.json`, `servers`); no writer for the Copilot CLI or cloud agent | `unsupported` for the agent itself — the editor's MCP client is not the agent identity | `degraded` through the editor surface | `unsupported` | `advisory` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | no fixture; **unsupported today** |
+| **Aider** | none — no MCP client USB targets, no writer; instructions-only integration is documentation, not binding | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | **unsupported** — nothing to verify |
+| **Continue** | upstream MCP support exists, but USB ships no writer and no fixture | `unsupported` today | `unsupported` today | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | **unsupported today** — writer gap, not a protocol limit |
+| **Custom MCP agents** | the mesh MCP surface itself (`mesh_*` tools, D3) | `degraded` by construction | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | harness-covered; **real-runtime unverified** |
+| **Custom CLI agents** | `@peepsick/usb-mesh/adapter` over WebSocket — the only push-capable family | **`supported` (design ceiling)** — heartbeat while the process lives; `idle` reported separately | **`supported` (design ceiling)** — push delivery | **`supported` (design ceiling)** | `enforced` between mesh clients; `advisory` for direct file writes | `unsupported` — no interception | `supported` only if the adapter owns the child process, else `unsupported` | **`supported` (design ceiling)** | `VERIFIED` ceiling after operator approval | **unverified** — no real-runtime evidence yet |
+
+- **MCP is a degraded mode, not parity.** A surface adapter pulls; delivery, ordering, ack and
+  replay guarantees still hold, but the agent learns about them late.
+- **No agent can be stopped from editing a file.** Locks are advisory against non-mesh-aware
+  tooling; only a mesh-aware client is refused at `mesh_lock`. And **"cannot call a tool" means
+  "cannot report anything"**: an agent with no tool surface cannot report presence by itself, and
+  a config-file heuristic is not presence.
+
+## 7. Verification plan per adapter family
+
+Phase 6's gate is "four agent families connect and communicate in real runtimes" ([plan.md](plan.md)).
+
+| Family | Members | What proves it | Evidence recorded |
+|---|---|---|---|
+| **A — config-bound MCP** | Claude Code, Codex, OpenCode, Gemini CLI, Cursor | real session in a throwaway repo: register, send, receive, claim a task, take and release an `EXCLUSIVE` lock | `evidence/<adapter>/<date>/`: session id, event-log excerpt, audit-chain segment, manifest hash, adapter and agent version, OS |
+| **B — SDK/socket** | custom CLI agents on `@peepsick/usb-mesh/adapter` | two independent processes exchange a signed message and complete a handoff | same, plus the adapter's conformance run |
+| **C — MCP-polling-only** | custom MCP agents, and any family-A member with polling forced | a message is delivered within N poll intervals and acked exactly once | same, plus measured latency distribution — the number that justifies `degraded` |
+| **D — one-shot CLI** | `usb mesh` as the agent's only integration | a send/receive round trip from shell, then the row downgraded to what it can actually do | same, plus the capabilities this family does not get |
+
+Evidence rules: a run using a fake runtime, fixture transport or stub agent proves **contract**
+conformance only, is filed separately, and can never be cited as `supported`. Every `supported`
+cell names its evidence directory in the manifest. A member that fails is marked `unsupported`
+(or `degraded` with the exact failing operation) — never quietly dropped. The gate is met when A,
+B, C and D each have one member with a recorded real-runtime run; if a family cannot produce one,
+the gate is **not** met and the plan is amended, not the evidence.
+
+Explicitly out of reach: proving the agent *chose* to call a mesh tool; proving an agent refrained
+from a direct file write after a lock conflict; proving attendance while an agent sits idle at a
+prompt with no tool calls; proving any behaviour of a vendor's cloud-side agent from a local run.
+
+## 8. Degradations and limits
+
+| Limit | Consequence | How it is surfaced |
+|---|---|---|
+| No file-write interception | the mesh never learns that an agent edited a locked file | conflict is caught only when another mesh client tries the lock; UI says "advisory" |
+| Locks are cooperative | non-mesh-aware tools (editors, `git`, test runners) ignore them | labelled `advisory`; `EXCLUSIVE` needs VERIFIED+ and stays advisory to third parties |
+| MCP polling tail, heartbeat while idle | an agent that is alive but has not called a tool for 45 s (3 missed heartbeats) reads `DISCONNECTED`; detection latency is one poll interval (default 5 s, minimum 2 s) | the roster keeps `DISCONNECTED` for a live process; the UI must not render a silent-but-live agent as stopped (wording owned by [ui.md](ui.md)) |
+| Local transport only | no multi-machine coordination in v1 (D8) | a remote attempt is refused at version/scope check |
+| No attestation of the agent process | `TRUSTED` is unreachable for agent identities | trust ceilings in §6 are explicit; `TRUSTED` is for operator-owned components |
+| Nothing existing depends on the mesh | removing the package leaves the six bindings and 12 `usb_*` tools working | asserted by a removal test in the phase gate (D11) |
+
+Open items owned elsewhere: plugin trust-bundle reuse vs a mesh-scoped root (architect — ADR-0005
+assumes reuse); the UI label for a silent-but-live agent (plan-ui, [ui.md](ui.md)); whether a
+hook-based presence probe for Claude Code is admissible under "no execution" (lead + adapters).
