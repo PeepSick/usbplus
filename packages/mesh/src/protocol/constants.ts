@@ -48,3 +48,6 @@ export const STATE_SCHEMA = "usb-mesh-state/v1";
 export const STATUS_SCHEMA = "usb-mesh-status/v1";
 export const WELCOME_SCHEMA = "usb-mesh-welcome/v1";
 export const ERROR_SCHEMA = "usb-mesh-error/v1";
+export const MESSAGES_SCHEMA = "usb-mesh-messages/v1";
+export const CHANNELS_SCHEMA = "usb-mesh-channels/v1";
+export const ACK_SCHEMA = "usb-mesh-ack/v1";

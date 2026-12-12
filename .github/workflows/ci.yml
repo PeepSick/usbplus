@@ -152,6 +152,12 @@ jobs:
         # audit chain. Simulated clients only: no vendor agent support yet.
         run: node scripts/check-mesh-1.mjs
 
+      - name: Agent Mesh communication engine (phase 2, simulated clients)
+        # Direct/team messaging, acknowledgement, retry/backoff, dead-letter,
+        # cursor history and the mesh_* MCP surface. Simulated clients only:
+        # no vendor agent support is claimed.
+        run: node scripts/check-mesh-2.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

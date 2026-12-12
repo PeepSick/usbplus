@@ -2,9 +2,15 @@
  * `@peepsick/usb-mesh/client` — loopback HTTP + WebSocket client.
  *
  * Phase 1: registration with a signed proof, one WebSocket per client, presence
- * heartbeat and event subscription, and one-shot envelope send (stored, not
- * delivered). The client holds no delivery state and no operator authority; the
- * operator token is only read for explicit operator helpers used by the CLI.
+ * heartbeat and event subscription, and one-shot envelope send.
+ *
+ * Phase 2 adds the delivery surface: `send`, `inbox`, `ack`, `history`, and a
+ * reconnect that recovers from the HTTP cursor ("Last-Event-ID" semantics). The
+ * client holds no delivery authority: the daemon owns delivery state, the
+ * client reads it and never maintains its own delivery claim. Duplicate
+ * suppression is the receiver's `message_id` check, and `inbox` may legitimately
+ * return the same message again after a disconnect (at-least-once, never
+ * exactly-once).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -18,14 +24,15 @@ import type { Envelope } from "./protocol/envelope.js";
 import { createEnvelope } from "./protocol/envelope.js";
 import type { MeshErrorDetail } from "./protocol/errors.js";
 import type { PresenceState } from "./protocol/enums.js";
+import type { AckStatus } from "./protocol/messages.js";
 import {
   MESH_PROTOCOL_VERSION,
   WELCOME_SCHEMA,
 } from "./protocol/constants.js";
-import { encodeCursor } from "./protocol/cursor.js";
+import { decodeCursor, encodeCursor } from "./protocol/cursor.js";
 import { isProcessAlive } from "./store/fsutil.js";
 import { readOperatorToken, resolveStateDir } from "./store/workspace.js";
-import type { MeshEvent } from "./store/types.js";
+import type { MessageRecord, MeshEvent } from "./store/types.js";
 
 export interface DaemonInfo {
   schema: "usb-mesh-daemon/v1";
@@ -68,12 +75,40 @@ export interface MeshClientOptions {
   displayName?: string;
   /** Optional daemon URL override; by default it is read from daemon.json. */
   url?: string;
+  /** Resume a previous inbox/history position after connecting. */
+  resumeCursor?: string;
 }
 
 export interface HeartbeatResponse {
   state: PresenceState;
   lease_expires_at: string;
   ttl_s: number;
+  cursor: string;
+}
+
+export interface SendReceipt {
+  message_id: string;
+  log_seq: number;
+  scope_seq: number;
+  channel_kind: string;
+  delivery_status: string;
+  deduped: boolean;
+  cursor: string;
+}
+
+export interface InboxPage {
+  box: "inbox" | "history";
+  items: MessageRecord[];
+  cursor: string;
+  has_more: boolean;
+  pending: number;
+}
+
+export interface AckResponse {
+  message_id: string;
+  deduped: boolean;
+  delivery_status: string;
+  ack: { status: AckStatus; code: string | null; note: string | null; acked_at: string };
   cursor: string;
 }
 
@@ -128,13 +163,32 @@ export function daemonBaseUrl(info: DaemonInfo): string {
   return `http://${info.host}:${info.port}`;
 }
 
+function maxCursor(a: string, b: string): string {
+  let left = 0;
+  let right = 0;
+  try {
+    left = decodeCursor(a);
+  } catch {
+    left = 0;
+  }
+  try {
+    right = decodeCursor(b);
+  } catch {
+    right = 0;
+  }
+  return encodeCursor(Math.max(left, right));
+}
+
 export class MeshClient {
   readonly identity: AgentIdentity;
-  readonly welcome: Welcome;
-  readonly sessionToken: string;
-  readonly info: DaemonInfo;
-  private readonly socket: WebSocket;
+  readonly stateDir: string;
+  private currentInfo: DaemonInfo;
+  private currentWelcome: Welcome;
+  private socket: WebSocket;
   private readonly eventListeners = new Set<(event: MeshEvent) => void>();
+  private readonly messageListeners = new Set<
+    (envelope: Envelope, meta: { log_seq: number; scope_seq: number; channel_kind: string }) => void
+  >();
   private readonly eventWaiters: Array<{
     predicate: (event: MeshEvent) => boolean;
     resolve: (event: MeshEvent) => void;
@@ -145,26 +199,55 @@ export class MeshClient {
   private heartbeatWaiter: ((value: HeartbeatResponse) => void) | null = null;
   private closed = false;
   private lastError: MeshErrorDetail | null = null;
+  private cursorValue: string;
 
-  private constructor(info: DaemonInfo, welcome: Welcome, identity: AgentIdentity, socket: WebSocket) {
-    this.info = info;
-    this.welcome = welcome;
+  private constructor(
+    info: DaemonInfo,
+    welcome: Welcome,
+    identity: AgentIdentity,
+    socket: WebSocket,
+    stateDir: string,
+  ) {
+    this.currentInfo = info;
+    this.currentWelcome = welcome;
     this.identity = identity;
-    this.sessionToken = welcome.session_token;
     this.socket = socket;
+    this.stateDir = stateDir;
+    this.cursorValue = welcome.cursor ?? encodeCursor(0);
     this.attachSocket();
   }
 
+  get welcome(): Welcome {
+    return this.currentWelcome;
+  }
+
+  get info(): DaemonInfo {
+    return this.currentInfo;
+  }
+
+  get sessionToken(): string {
+    return this.currentWelcome.session_token;
+  }
+
   get agentId(): string {
-    return this.welcome.agent_id;
+    return this.currentWelcome.agent_id;
   }
 
   get workspaceId(): string {
-    return this.welcome.workspace_id;
+    return this.currentWelcome.workspace_id;
   }
 
   get httpUrl(): string {
-    return daemonBaseUrl(this.info);
+    return daemonBaseUrl(this.currentInfo);
+  }
+
+  /** Last cursor this client has read, used as the resume pointer. */
+  get cursor(): string {
+    return this.cursorValue;
+  }
+
+  get connected(): boolean {
+    return !this.closed && this.socket.readyState === WebSocket.OPEN;
   }
 
   static async connect(options: MeshClientOptions = {}): Promise<MeshClient> {
@@ -173,28 +256,53 @@ export class MeshClient {
     const info = readDaemonInfo(stateDir);
     if (!info) throw new MeshOfflineError(`no live USB mesh daemon for ${stateDir}`);
     const identity = options.identity ?? generateIdentity();
-    const proof = createRegistrationProof(identity, options.displayName ?? "simulated mesh client");
-    const registration = await requestJson(`${daemonBaseUrl(info)}/mesh/v1/agents/register`, {
-      method: "POST",
-      body: proof,
-    });
-    if (registration.status !== 201 || !isRecord(registration.body)) {
-      throw new Error(`mesh registration failed (${registration.status}): ${registration.text}`);
-    }
-    const welcome = registration.body as unknown as Welcome;
-    if (welcome.schema !== WELCOME_SCHEMA) {
-      throw new Error(`unexpected registration response schema ${String(welcome.schema)}`);
-    }
+    const welcome = await register(info, identity, options.displayName ?? "simulated mesh client");
 
-    const wsUrl = options.url
-      ?? `ws://${info.host}:${info.port}/mesh/v1/socket?workspace=${encodeURIComponent(info.workspace_id)}`;
+    const wsUrl = options.url ?? socketUrl(info);
     const socket = new WebSocket(wsUrl, {
       headers: { authorization: `Bearer ${welcome.session_token}` },
     });
-    const client = new MeshClient(info, welcome, identity, socket);
+    const client = new MeshClient(info, welcome, identity, socket, stateDir);
     await client.waitForOpen();
     await client.hello();
+    if (options.resumeCursor !== undefined) {
+      client.cursorValue = maxCursor(client.cursorValue, options.resumeCursor);
+      client.socket.send(JSON.stringify({ frame: "resume", cursor: client.cursorValue }));
+    }
     return client;
+  }
+
+  /**
+   * Re-register and reconnect, resuming from the last read cursor. Sessions are
+   * short-lived; a fresh session is the normal path after a disconnect, and the
+   * cursor (not the session) is what carries delivery position.
+   */
+  async reconnect(options: { resumeCursor?: string } = {}): Promise<Welcome> {
+    const resumeCursor = options.resumeCursor
+      ?? this.cursorValue;
+    this.closed = true;
+    try {
+      this.socket.removeAllListeners();
+      this.socket.close(1000, "client_reconnect");
+    } catch {
+      // Already gone.
+    }
+    this.rejectPending(new Error("mesh reconnecting"));
+    const info = readDaemonInfo(this.stateDir);
+    if (!info) throw new MeshOfflineError(`no live USB mesh daemon for ${this.stateDir}`);
+    this.currentInfo = info;
+    this.currentWelcome = await register(info, this.identity, "simulated mesh client");
+    this.closed = false;
+    this.socket = new WebSocket(
+      socketUrl(info),
+      { headers: { authorization: `Bearer ${this.currentWelcome.session_token}` } },
+    );
+    this.attachSocket();
+    await this.waitForOpen();
+    await this.hello();
+    this.cursorValue = maxCursor(this.cursorValue, resumeCursor);
+    this.socket.send(JSON.stringify({ frame: "resume", cursor: this.cursorValue }));
+    return this.currentWelcome;
   }
 
   private waitForOpen(): Promise<void> {
@@ -233,13 +341,15 @@ export class MeshClient {
         protocol_version: MESH_PROTOCOL_VERSION,
         min_protocol_version: 1,
         max_protocol_version: 1,
-        cursor: null,
+        cursor: this.cursorValue,
       }));
     });
   }
 
   private attachSocket(): void {
-    this.socket.on("message", (raw) => {
+    const socket = this.socket;
+    socket.on("message", (raw) => {
+      if (socket !== this.socket) return;
       let frame: unknown;
       try {
         frame = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
@@ -283,6 +393,24 @@ export class MeshClient {
           }
           break;
         }
+        case "message": {
+          const envelope = frame.envelope as Envelope;
+          if (!isRecord(envelope)) break;
+          const meta = {
+            log_seq: Number(frame.log_seq ?? 0),
+            scope_seq: Number(frame.scope_seq ?? 0),
+            channel_kind: String(frame.channel_kind ?? "DIRECT"),
+          };
+          this.cursorValue = maxCursor(this.cursorValue, encodeCursor(meta.log_seq));
+          for (const listener of this.messageListeners) {
+            try {
+              listener(envelope, meta);
+            } catch {
+              // A listener cannot break the transport.
+            }
+          }
+          break;
+        }
         case "ack_receipt": {
           const messageId = typeof frame.message_id === "string" ? frame.message_id : null;
           if (messageId !== null) {
@@ -294,10 +422,7 @@ export class MeshClient {
         }
         case "error": {
           this.lastError = (frame.error as MeshErrorDetail) ?? null;
-          for (const [key, pending] of this.pending) {
-            this.pending.delete(key);
-            pending.reject(new Error(`mesh error: ${JSON.stringify(this.lastError)}`));
-          }
+          this.rejectPending(new Error(`mesh error: ${JSON.stringify(this.lastError)}`));
           break;
         }
         case "bye": {
@@ -308,17 +433,22 @@ export class MeshClient {
           break;
       }
     });
-    this.socket.on("close", () => {
+    socket.on("close", () => {
+      if (socket !== this.socket) return;
       this.closed = true;
-      for (const [key, pending] of this.pending) {
-        this.pending.delete(key);
-        pending.reject(new Error("mesh websocket closed"));
-      }
-      for (const waiter of this.eventWaiters.splice(0)) {
-        clearTimeout(waiter.timer);
-        waiter.reject(new Error("mesh websocket closed"));
-      }
+      this.rejectPending(new Error("mesh websocket closed"));
     });
+  }
+
+  private rejectPending(error: Error): void {
+    for (const [key, pending] of this.pending) {
+      this.pending.delete(key);
+      pending.reject(error);
+    }
+    for (const waiter of this.eventWaiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
   }
 
   /** Presence heartbeat over the real WebSocket transport. */
@@ -337,8 +467,8 @@ export class MeshClient {
     });
   }
 
-  /** Send one signed envelope; phase 1 stores it and returns the receipt. */
-  async send(envelope: Envelope): Promise<{ message_id: string; log_seq: number; cursor: string }> {
+  /** Send one signed envelope over the live socket. */
+  async send(envelope: Envelope): Promise<SendReceipt> {
     if (this.closed) throw new Error("mesh client is closed");
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -352,6 +482,10 @@ export class MeshClient {
           resolve({
             message_id: String(record.message_id ?? envelope.message_id),
             log_seq: Number(record.log_seq ?? 0),
+            scope_seq: Number(record.scope_seq ?? 0),
+            channel_kind: String(record.channel_kind ?? "DIRECT"),
+            delivery_status: String(record.delivery_status ?? "PENDING"),
+            deduped: record.deduped === true,
             cursor: String(record.cursor ?? encodeCursor(0)),
           });
         },
@@ -375,7 +509,8 @@ export class MeshClient {
     channel_id?: string | null;
     correlation_id?: string | null;
     acknowledgement_required?: boolean;
-  }): Promise<{ message_id: string; log_seq: number; cursor: string }> {
+    expiry?: string | null;
+  }): Promise<SendReceipt> {
     const envelope = signEnvelope(createEnvelope({
       sender_agent_id: this.agentId,
       recipient_agent_id: input.recipient_agent_id,
@@ -387,19 +522,108 @@ export class MeshClient {
       channel_id: input.channel_id,
       correlation_id: input.correlation_id,
       acknowledgement_required: input.acknowledgement_required,
+      expiry: input.expiry,
     }), this.identity);
     return this.send(envelope);
+  }
+
+  /**
+   * Read this agent's inbox: messages addressed to it that still await an
+   * acknowledgement. A message stays here until `ack` is called, so a reconnect
+   * without a cursor recovers the backlog by construction.
+   */
+  async inbox(options: { limit?: number; cursor?: string; channelId?: string; status?: string } = {}): Promise<InboxPage> {
+    const page = await this.readMessages("inbox", options);
+    this.advanceCursor(page.cursor);
+    return page;
+  }
+
+  /** Read visible history after the cursor (includes own sent messages). */
+  async history(options: { limit?: number; cursor?: string; channelId?: string; taskId?: string } = {}): Promise<InboxPage> {
+    const page = await this.readMessages("history", options);
+    this.advanceCursor(page.cursor);
+    return page;
+  }
+
+  private async readMessages(
+    box: "inbox" | "history",
+    options: { limit?: number; cursor?: string; channelId?: string; taskId?: string; status?: string },
+  ): Promise<InboxPage> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const params = new URLSearchParams({ box });
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.cursor !== undefined) params.set("cursor", options.cursor);
+    if (options.channelId !== undefined) params.set("channel_id", options.channelId);
+    if (options.taskId !== undefined) params.set("task_id", options.taskId);
+    if (options.status !== undefined) params.set("status", options.status);
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/messages?${params.toString()}`, {
+      token: this.sessionToken,
+    });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw new Error(`mesh ${box} failed (${response.status}): ${response.text}`);
+    }
+    const body = response.body;
+    return {
+      box: body.box === "history" ? "history" : "inbox",
+      items: Array.isArray(body.items) ? (body.items as MessageRecord[]) : [],
+      cursor: typeof body.cursor === "string" ? body.cursor : this.cursorValue,
+      has_more: body.has_more === true,
+      pending: typeof body.pending === "number" ? body.pending : 0,
+    };
+  }
+
+  /** Acknowledge one message (the protocol ACKNOWLEDGEMENT over HTTP). */
+  async ack(
+    messageId: string,
+    status: AckStatus = "RECEIVED",
+    extra: { code?: string; note?: string } = {},
+  ): Promise<AckResponse> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/messages/${encodeURIComponent(messageId)}/ack`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { status, code: extra.code, note: extra.note },
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw new Error(`mesh ack failed (${response.status}): ${response.text}`);
+    }
+    const body = response.body;
+    const ack = isRecord(body.ack) ? body.ack : {};
+    const ackStatus: AckStatus = ack.status === "ACCEPTED" || ack.status === "REJECTED" ? ack.status : "RECEIVED";
+    return {
+      message_id: String(body.message_id ?? messageId),
+      deduped: body.deduped === true,
+      delivery_status: String(body.delivery_status ?? "ACKED"),
+      ack: {
+        status: ackStatus,
+        code: typeof ack.code === "string" ? ack.code : null,
+        note: typeof ack.note === "string" ? ack.note : null,
+        acked_at: String(ack.acked_at ?? ""),
+      },
+      cursor: String(body.cursor ?? this.cursorValue),
+    };
   }
 
   /** Resume from an opaque cursor; returned events may overlap with prior ones. */
   async replay(cursor: string): Promise<void> {
     if (this.closed) throw new Error("mesh client is closed");
+    this.cursorValue = maxCursor(this.cursorValue, cursor);
     this.socket.send(JSON.stringify({ frame: "resume", cursor }));
   }
 
   onEvent(listener: (event: MeshEvent) => void): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
+  }
+
+  onMessage(
+    listener: (envelope: Envelope, meta: { log_seq: number; scope_seq: number; channel_kind: string }) => void,
+  ): () => void {
+    this.messageListeners.add(listener);
+    return () => this.messageListeners.delete(listener);
   }
 
   waitForEvent(predicate: (event: MeshEvent) => boolean, timeoutMs = 5000): Promise<MeshEvent> {
@@ -429,6 +653,34 @@ export class MeshClient {
       });
     });
   }
+
+  private advanceCursor(cursor: string): void {
+    this.cursorValue = maxCursor(this.cursorValue, cursor);
+  }
+}
+
+function socketUrl(info: DaemonInfo): string {
+  return `ws://${info.host}:${info.port}/mesh/v1/socket?workspace=${encodeURIComponent(info.workspace_id)}`;
+}
+
+async function register(
+  info: DaemonInfo,
+  identity: AgentIdentity,
+  displayName: string,
+): Promise<Welcome> {
+  const proof = createRegistrationProof(identity, displayName);
+  const registration = await requestJson(`${daemonBaseUrl(info)}/mesh/v1/agents/register`, {
+    method: "POST",
+    body: proof,
+  });
+  if (registration.status !== 201 || !isRecord(registration.body)) {
+    throw new Error(`mesh registration failed (${registration.status}): ${registration.text}`);
+  }
+  const welcome = registration.body as unknown as Welcome;
+  if (welcome.schema !== WELCOME_SCHEMA) {
+    throw new Error(`unexpected registration response schema ${String(welcome.schema)}`);
+  }
+  return welcome;
 }
 
 export interface OperatorOptions {

@@ -1,24 +1,28 @@
 # @peepsick/usb-mesh
 
-USB Agent Mesh core runtime. **Phase 1 only**: protocol envelopes, Ed25519 agent
-identity, an append-only `FileStore`, a loopback daemon with presence/heartbeat and
-a SHA-256 audit chain, plus `usb mesh init|up|status|agents`.
+USB Agent Mesh core runtime. **Phases 1–2**: protocol envelopes, Ed25519 agent
+identity, an append-only `FileStore`, a loopback daemon with presence/heartbeat,
+a SHA-256 audit chain, and the phase-2 communication engine — direct/team/task/
+broadcast/supervisor messages, per-recipient inboxes, acknowledgements,
+retry/backoff, dead-lettering, history paging and the `mesh_*` MCP surface.
 
-> **There is no agent support in phase 1.** The test suite connects two *simulated
-> transport clients* with real Ed25519 identities over the real local WebSocket
-> transport. They are not Claude Code, Codex or any vendor agent, and no output,
-> README or suite may claim otherwise. Real adapters are phase 6.
+> **There is no agent support in phases 1–2.** The test suites connect
+> *simulated transport clients* with real Ed25519 identities over the real local
+> WebSocket/HTTP transport. They are not Claude Code, Codex or any vendor agent,
+> and no output, README or suite may claim otherwise. Real adapters are phase 6.
 
 ## What exists
 
-| Area | Phase 1 |
+| Area | Phase 1–2 |
 |---|---|
-| Protocol | `usb-mesh-protocol/v1` envelope, 21 frozen message types, presence/task/lock/trust enums, validators, opaque cursors |
+| Protocol | `usb-mesh-protocol/v1` envelope, 21 frozen message types, presence/task/lock/trust enums, validators, opaque cursors; channel kinds DIRECT/TEAM/TASK/BROADCAST/SUPERVISOR |
 | Identity | Ed25519 keypairs, `agent_id = usb-mesh:<base32 fingerprint>`, signed envelopes, signed adapter-manifest verification shape (no adapter implementations) |
-| Store | `MeshStore` interface, `FileStore`: `events.jsonl` fsync per append, `snapshot-<seq>.json`, `indexes/`, `daemon.lock` via `O_EXCL`, torn-tail recovery, replay, event-id dedupe |
+| Store | `MeshStore` interface, `FileStore`: `events.jsonl` fsync per append, `snapshot-<seq>.json`, `indexes/`, `deadletters.jsonl`, `daemon.lock` via `O_EXCL`, torn-tail recovery, replay, event-id dedupe |
+| Delivery | per-recipient inbox, `POST /mesh/v1/messages/<id>/ack` + WS `ack`, at-least-once, retry/backoff, dead-letter after N attempts, `message_id` idempotency, ordering only inside `workspace+channel`/`task`, history paging |
 | Audit | SHA-256 hash chain (`prev_hash`/`hash`), verification, tamper-detection test hook |
-| Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop |
-| CLI | `usb mesh init`, `up`, `status`, `agents` |
+| Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop, team channel registry |
+| MCP | `usb mesh mcp --agent <id>`: stdio JSON-RPC exposing only `mesh_register`, `mesh_heartbeat`, `mesh_send`, `mesh_inbox`, `mesh_ack`, `mesh_status` |
+| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp` |
 
 ## Local security model (phase 1)
 
@@ -49,11 +53,13 @@ discovery/event/audit files.
 
 ## What does not exist yet
 
-- Message delivery, acknowledgement, retry, dead-letter and history (phase 2).
 - Resource locks, leases and conflicts (phase 3).
 - Tasks, dependencies, handoff and decisions (phase 4).
 - `/mesh` Command Center UI (phase 5).
-- Any real vendor adapter, MCP `mesh_*` tool or Postgres backend (phase 6/7).
+- Any real vendor adapter or `mesh_lock`/`mesh_task*`/`mesh_decision*` tool (phase 3–6).
+- Trust-level gating of BROADCAST: registration cannot reach `VERIFIED` until a trust
+  path exists, so phase 2 accepts broadcasts from registered agents and rate-limits them.
+- A Postgres backend (phase 7).
 
 Nothing in the mesh grants execution, authorization or remediation authority.
 The existing 12 read-only `usb_*` MCP tools and the plugin contract are untouched.
@@ -75,6 +81,14 @@ node packages/mesh/bin/usb-mesh.mjs up
 # 4. In another shell
 node packages/mesh/bin/usb-mesh.mjs status --json
 node packages/mesh/bin/usb-mesh.mjs agents
+
+# 5. Phase 2 messaging (the local CLI identity is used as the sender)
+node packages/mesh/bin/usb-mesh.mjs send --to usb-mesh:<fingerprint> --text "hello" --ack
+node packages/mesh/bin/usb-mesh.mjs inbox --json
+
+# 6. MCP access surface and project-scope binding
+node packages/mesh/bin/usb-mesh.mjs mcp --agent claude-code
+node packages/mesh/bin/usb-mesh.mjs bind --agent claude-code --project .
 ```
 
 Via the product CLI, once the package is built:
@@ -111,24 +125,37 @@ await b.heartbeat("ONLINE");
 b.onEvent((event) => console.log(event.type, event.payload));
 // a disappears without heartbeats → lease expiry → presence.changed DISCONNECTED
 
+// Phase 2: direct messaging with an explicit acknowledgement
+const sent = await a.sendMessage({
+  recipient_agent_id: b.agentId,
+  message_type: "MESSAGE",
+  payload: { text: "hello" },
+  acknowledgement_required: true,
+});
+const page = await b.inbox();
+await b.ack(sent.message_id, "RECEIVED");
+
 await a.close();
 await b.close();
 await daemon.stop();
 ```
 
-Message ingest in phase 1 verifies provenance, stores the envelope and audits
-accept/refuse. It does **not** deliver, acknowledge, retry or route; those
-semantics belong to the runtime in phase 2 and are not claimed here.
+Message ingest verifies provenance, classifies the channel and stores the
+envelope; the runtime then owns delivery. `inbox` may return the same message
+again after a disconnect — delivery is at-least-once and duplicate suppression is
+the receiver's `message_id` check, never an exactly-once claim.
 
 ## Tests
 
 ```bash
 node scripts/check-mesh-1.mjs
+node scripts/check-mesh-2.mjs
 ```
 
-The suite is offline, uses a sandboxed `HOME`/temp directory, builds the package
-first, and prints:
+Both suites are offline, use a sandboxed `HOME`/temp directory, build the package
+first, and print:
 
 ```text
 phase 1: two simulated transport clients, not agent support
+phase 2: two simulated transport clients, direct messaging and recovery (no vendor agent support claimed)
 ```
