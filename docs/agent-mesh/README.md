@@ -23,6 +23,7 @@ gate from the product requirements.
 | [ui.md](ui.md) | Command Center information architecture, data contracts, offline/empty states |
 | [plan.md](plan.md) | Phase → PR plan with acceptance gates, tests, risks, definition of done |
 | [security-validation-plan.md](security-validation-plan.md) | Adversarial-security inventory, OpenBot reference/gap analysis, Command Center IA, PR A–F plan |
+| [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
