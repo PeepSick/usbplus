@@ -23,7 +23,7 @@ import { tokenFromAuthorizationHeader } from "./identity/session.js";
 import type { Envelope } from "./protocol/envelope.js";
 import { createEnvelope } from "./protocol/envelope.js";
 import type { MeshErrorDetail } from "./protocol/errors.js";
-import type { LockMode, PresenceState } from "./protocol/enums.js";
+import type { LockMode, PresenceState, Priority, TaskStatus } from "./protocol/enums.js";
 import type { AckStatus } from "./protocol/messages.js";
 import {
   MESH_PROTOCOL_VERSION,
@@ -34,9 +34,14 @@ import { isProcessAlive } from "./store/fsutil.js";
 import { readOperatorToken, resolveStateDir } from "./store/workspace.js";
 import type {
   ConflictRecord,
+  CouncilRecord,
+  DecisionVersionRecord,
+  HandoffPacket,
+  HandoffRecord,
   MessageRecord,
   MeshEvent,
   ResourceLockRecord,
+  TaskRecord,
   TransferRecord,
 } from "./store/types.js";
 import type { ResourceView } from "./resources/manager.js";
@@ -881,6 +886,357 @@ export class MeshClient {
       throw errorFromResponse(response, "mesh transfer accept");
     }
     return response.body.transfer as TransferRecord;
+  }
+
+  // --- phase 4: tasks, handoff, decisions, councils -------------------------
+
+  /** Operator-only: create a task (optionally with dependencies and an assignee). */
+  async createTask(input: {
+    title: string;
+    description?: string;
+    projectId?: string;
+    taskId?: string;
+    priority?: Priority;
+    dependencies?: string[];
+    requiredCapabilities?: string[];
+    resources?: string[];
+    assignTo?: string;
+  }): Promise<TaskRecord> {
+    const body = await this.operatorCall("POST", "/mesh/v1/tasks", {
+      title: input.title,
+      description: input.description,
+      project_id: input.projectId,
+      task_id: input.taskId,
+      priority: input.priority,
+      dependencies: input.dependencies,
+      required_capabilities: input.requiredCapabilities,
+      resources: input.resources,
+      assign_to: input.assignTo,
+    });
+    return body.task as TaskRecord;
+  }
+
+  async listTasks(filter: {
+    status?: string;
+    assignedAgent?: string;
+    projectId?: string;
+    dependency?: string;
+  } = {}): Promise<TaskRecord[]> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const params = new URLSearchParams();
+    if (filter.status !== undefined) params.set("status", filter.status);
+    if (filter.assignedAgent !== undefined) params.set("assigned_agent", filter.assignedAgent);
+    if (filter.projectId !== undefined) params.set("project_id", filter.projectId);
+    if (filter.dependency !== undefined) params.set("dependency", filter.dependency);
+    const suffix = params.toString().length > 0 ? `?${params.toString()}` : "";
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/tasks${suffix}`, {
+      token: this.sessionToken,
+    });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh task list");
+    }
+    return Array.isArray(response.body.tasks) ? (response.body.tasks as TaskRecord[]) : [];
+  }
+
+  async getTask(taskId: string): Promise<{ task: TaskRecord; handoff: HandoffRecord | null; handoffs: HandoffRecord[] }> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/tasks/${encodeURIComponent(taskId)}`,
+      { token: this.sessionToken },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh task get");
+    }
+    return {
+      task: response.body.task as TaskRecord,
+      handoff: isRecord(response.body.handoff) ? (response.body.handoff as unknown as HandoffRecord) : null,
+      handoffs: Array.isArray(response.body.handoffs) ? (response.body.handoffs as HandoffRecord[]) : [],
+    };
+  }
+
+  /** Operator-only: assign (or, with `reassign`, replace) the owner. */
+  async assignTask(taskId: string, agentId: string, options: { reassign?: boolean } = {}): Promise<TaskRecord> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/tasks/${encodeURIComponent(taskId)}/assign`,
+      { agent_id: agentId, reassign: options.reassign === true },
+    );
+    return body.task as TaskRecord;
+  }
+
+  /** Agent claim on an unassigned, ready task (the second claim is refused). */
+  async claimTask(taskId: string): Promise<TaskRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/tasks/${encodeURIComponent(taskId)}/claim`,
+      { method: "POST", token: this.sessionToken, body: {} },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh task claim");
+    }
+    return response.body.task as TaskRecord;
+  }
+
+  /** Owner-only status move; completion requires IN_PROGRESS plus a result. */
+  async setTaskStatus(
+    taskId: string,
+    status: TaskStatus,
+    options: {
+      result?: { summary: string; detail?: string } | string;
+      artifacts?: Array<{ kind: string; locator: string; sha256?: string }>;
+      reason?: string;
+    } = {},
+  ): Promise<TaskRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/tasks/${encodeURIComponent(taskId)}/status`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { status, result: options.result, artifacts: options.artifacts, reason: options.reason },
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh task status");
+    }
+    return response.body.task as TaskRecord;
+  }
+
+  async offerHandoff(
+    taskId: string,
+    toAgentId: string,
+    packet: HandoffPacket,
+    reason?: string,
+  ): Promise<HandoffRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/tasks/${encodeURIComponent(taskId)}/handoff`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { to: toAgentId, packet, reason },
+      },
+    );
+    if (response.status !== 201 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh task handoff");
+    }
+    return response.body.handoff as HandoffRecord;
+  }
+
+  async acceptHandoff(taskId: string, handoffId?: string): Promise<{ task: TaskRecord; handoff: HandoffRecord }> {
+    return this.respondHandoff(taskId, "accept-handoff", { handoffId });
+  }
+
+  async declineHandoff(
+    taskId: string,
+    options: { handoffId?: string; reason?: string } = {},
+  ): Promise<{ task: TaskRecord; handoff: HandoffRecord }> {
+    return this.respondHandoff(taskId, "decline-handoff", options);
+  }
+
+  private async respondHandoff(
+    taskId: string,
+    action: "accept-handoff" | "decline-handoff",
+    options: { handoffId?: string; reason?: string } = {},
+  ): Promise<{ task: TaskRecord; handoff: HandoffRecord }> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/tasks/${encodeURIComponent(taskId)}/${action}`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { handoff_id: options.handoffId, reason: options.reason },
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, `mesh ${action}`);
+    }
+    return {
+      task: response.body.task as TaskRecord,
+      handoff: response.body.handoff as HandoffRecord,
+    };
+  }
+
+  /** Operator-only: cancel a non-terminal task. */
+  async cancelTask(taskId: string, reason?: string): Promise<TaskRecord> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { reason },
+    );
+    return body.task as TaskRecord;
+  }
+
+  /** Operator-only: add a dependency edge (a cycle is refused). */
+  async addTaskDependency(taskId: string, dependsOnTaskId: string): Promise<TaskRecord> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/tasks/${encodeURIComponent(taskId)}/dependencies`,
+      { depends_on_task_id: dependsOnTaskId },
+    );
+    return body.task as TaskRecord;
+  }
+
+  /** Council member: propose an append-only, versioned decision. */
+  async proposeDecision(input: {
+    title: string;
+    statement: string;
+    alternatives: Array<{ option_id?: string; description: string; tradeoffs?: string }>;
+    councilId?: string;
+    owner?: string;
+    taskId?: string;
+    proposal?: string;
+  }): Promise<DecisionVersionRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/decisions`, {
+      method: "POST",
+      token: this.sessionToken,
+      body: {
+        title: input.title,
+        statement: input.statement,
+        proposal: input.proposal,
+        alternatives: input.alternatives,
+        council_id: input.councilId,
+        owner: input.owner,
+        task_id: input.taskId,
+      },
+    });
+    if (response.status !== 201 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh decision propose");
+    }
+    return response.body.decision as DecisionVersionRecord;
+  }
+
+  async listDecisions(): Promise<DecisionVersionRecord[]> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/decisions`, {
+      token: this.sessionToken,
+    });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh decision list");
+    }
+    return Array.isArray(response.body.decisions)
+      ? (response.body.decisions as DecisionVersionRecord[])
+      : [];
+  }
+
+  async getDecision(decisionId: string): Promise<{
+    decision: DecisionVersionRecord;
+    history: DecisionVersionRecord[];
+  }> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/decisions/${encodeURIComponent(decisionId)}`,
+      { token: this.sessionToken },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh decision get");
+    }
+    return {
+      decision: response.body.decision as DecisionVersionRecord,
+      history: Array.isArray(response.body.history)
+        ? (response.body.history as DecisionVersionRecord[])
+        : [],
+    };
+  }
+
+  /** One vote per member per version; a duplicate is refused, not overwritten. */
+  async voteDecision(
+    decisionId: string,
+    vote: "ACKNOWLEDGE" | "OBJECT",
+    options: { statement?: string; version?: number } = {},
+  ): Promise<DecisionVersionRecord> {
+    const action = vote === "OBJECT" ? "object" : "vote";
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/decisions/${encodeURIComponent(decisionId)}/${action}`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { vote, statement: options.statement, version: options.version },
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh decision vote");
+    }
+    return response.body.decision as DecisionVersionRecord;
+  }
+
+  async supersedeDecision(
+    decisionId: string,
+    input: {
+      statement: string;
+      title?: string;
+      alternatives?: Array<{ option_id?: string; description: string; tradeoffs?: string }>;
+      note?: string;
+    },
+  ): Promise<DecisionVersionRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/decisions/${encodeURIComponent(decisionId)}/supersede`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: input,
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh decision supersede");
+    }
+    return response.body.decision as DecisionVersionRecord;
+  }
+
+  /** Operator-only: create a Council with fixed membership and threshold. */
+  async createCouncil(input: {
+    name: string;
+    members: string[];
+    threshold?: "MAJORITY" | "UNANIMOUS";
+    quorum?: number;
+  }): Promise<CouncilRecord> {
+    const body = await this.operatorCall("POST", "/mesh/v1/councils", {
+      name: input.name,
+      members: input.members,
+      threshold: input.threshold,
+      quorum: input.quorum,
+    });
+    return body.council as CouncilRecord;
+  }
+
+  async listCouncils(): Promise<CouncilRecord[]> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/councils`, {
+      token: this.sessionToken,
+    });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh council list");
+    }
+    return Array.isArray(response.body.councils) ? (response.body.councils as CouncilRecord[]) : [];
+  }
+
+  async getCouncil(councilId: string): Promise<CouncilRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/councils/${encodeURIComponent(councilId)}`,
+      { token: this.sessionToken },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh council get");
+    }
+    return response.body.council as CouncilRecord;
+  }
+
+  /** Operator-only: add or remove a Council member (no agent-facing route exists). */
+  async councilMembership(
+    councilId: string,
+    action: "join" | "leave",
+    agentId: string,
+  ): Promise<CouncilRecord> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/councils/${encodeURIComponent(councilId)}/${action}`,
+      { agent_id: agentId },
+    );
+    return body.council as CouncilRecord;
   }
 
   private async operatorCall(

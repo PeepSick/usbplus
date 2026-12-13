@@ -2,7 +2,7 @@
 
 export const MESH_PROTOCOL_VERSION = "usb-mesh-protocol/v1";
 export const MESH_PROTOCOL_MAJOR = 1;
-export const DAEMON_VERSION = "0.1.0";
+export const DAEMON_VERSION = "0.4.0";
 export const STORE_SCHEMA_VERSION = 1;
 
 /** Wire limits (protocol.md §3, §12). */
@@ -55,3 +55,7 @@ export const RESOURCES_SCHEMA = "usb-mesh-resources/v1";
 export const CONFLICTS_SCHEMA = "usb-mesh-conflicts/v1";
 export const TRANSFERS_SCHEMA = "usb-mesh-transfers/v1";
 export const WORKSPACE_SCHEMA = "usb-mesh-workspace/v1";
+export const TASKS_SCHEMA = "usb-mesh-tasks/v1";
+export const HANDOFFS_SCHEMA = "usb-mesh-handoffs/v1";
+export const DECISIONS_SCHEMA = "usb-mesh-decisions/v1";
+export const COUNCILS_SCHEMA = "usb-mesh-councils/v1";

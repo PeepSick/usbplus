@@ -11,10 +11,10 @@
  *
  * Verdict rules (never relaxed to make CI green):
  *   - FAIL       any failed test or any critical failure;
- *   - INCOMPLETE no results, any of the eight suites missing/empty, or any
+ *   - INCOMPLETE no results, any of the ten suites missing/empty, or any
  *                skipped test;
  *   - PASS       only when failed = 0, skipped = 0, no critical failures, all
- *                eight suites present with at least one test each.
+ *                ten suites present with at least one test each.
  * Exit code is non-zero for everything except PASS. INCOMPLETE is never printed
  * or recorded as PASS.
  *
@@ -44,6 +44,8 @@ const REQUIRED_SUITES = [
   "mcp-tools",
   "resource-locks",
   "workspace-isolation",
+  "task-execution",
+  "council",
 ];
 
 const FALLBACK_PROTOCOL_VERSION = "usb-mesh-protocol/v1";

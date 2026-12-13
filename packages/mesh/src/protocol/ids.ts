@@ -81,7 +81,8 @@ export type IdPrefix =
   | "lck_"
   | "evt_"
   | "aud_"
-  | "cf_";
+  | "cf_"
+  | "council_";
 
 export function newId(prefix: IdPrefix): string {
   return `${prefix}${ulid()}`;
@@ -102,6 +103,7 @@ export const newLockId = (): string => newId("lck_");
 export const newConflictId = (): string => newId("cf_");
 export const newEventId = (): string => newId("evt_");
 export const newAuditId = (): string => newId("aud_");
+export const newCouncilId = (): string => newId("council_");
 
 export const ID_PATTERNS: Record<Exclude<IdPrefix, "evt_" | "aud_">, RegExp> = {
   ws_: /^ws_[0-9A-HJKMNP-TV-Z]{26}$/,
@@ -117,6 +119,7 @@ export const ID_PATTERNS: Record<Exclude<IdPrefix, "evt_" | "aud_">, RegExp> = {
   ch_: /^ch_[0-9A-HJKMNP-TV-Z]{26}$/,
   lck_: /^lck_[0-9A-HJKMNP-TV-Z]{26}$/,
   cf_: /^cf_[0-9A-HJKMNP-TV-Z]{26}$/,
+  council_: /^council_[0-9A-HJKMNP-TV-Z]{26}$/,
 };
 
 export const AGENT_ID_RE = /^usb-mesh:(?:daemon|operator|[A-Z2-7]{52})$/;

@@ -14,6 +14,7 @@
 import { STORE_SCHEMA_VERSION } from "../protocol/constants.js";
 import type { Envelope } from "../protocol/envelope.js";
 import type { LockMode, LockStatus, PresenceState, ResourceType, TrustLevel } from "../protocol/enums.js";
+import type { Priority, TaskStatus } from "../protocol/enums.js";
 import type { AckStatus, ChannelKind, ConversationKind } from "../protocol/messages.js";
 import { scopeKeyFor } from "../protocol/messages.js";
 import { encodeCursor } from "../protocol/cursor.js";
@@ -24,7 +25,18 @@ import type {
   ConflictRecord,
   ConflictResolution,
   ConflictStatus,
+  CouncilRecord,
+  CouncilThreshold,
   DeadLetterRecord,
+  DecisionAlternative,
+  DecisionObjection,
+  DecisionStatus,
+  DecisionVersionRecord,
+  DecisionVote,
+  DecisionVoteKind,
+  HandoffPacket,
+  HandoffPhase,
+  HandoffRecord,
   MessageAckRecord,
   MessageRecord,
   MeshEvent,
@@ -33,6 +45,9 @@ import type {
   ResourceRecord,
   SessionRecord,
   SnapshotEntities,
+  TaskArtifact,
+  TaskRecord,
+  TaskResult,
   TransferRecord,
 } from "./types.js";
 
@@ -53,6 +68,10 @@ export function emptyState(workspaceId: string): MeshState {
     locks: {},
     conflicts: {},
     transfers: {},
+    tasks: {},
+    handoffs: {},
+    decisions: {},
+    councils: {},
     scope_seqs: {},
     counts: {
       events: 0,
@@ -66,6 +85,11 @@ export function emptyState(workspaceId: string): MeshState {
       locks_active: 0,
       conflicts_open: 0,
       transfers: 0,
+      tasks: 0,
+      tasks_open: 0,
+      handoffs_open: 0,
+      decisions: 0,
+      councils: 0,
     },
   };
 }
@@ -115,6 +139,132 @@ function ttlForKind(kind: ConversationKind): number {
     default:
       return 30;
   }
+}
+
+function asPriority(value: unknown): Priority {
+  return value === "LOW" || value === "HIGH" || value === "CRITICAL" ? value : "NORMAL";
+}
+
+function asTaskStatus(value: unknown, fallback: TaskStatus = "CREATED"): TaskStatus {
+  return value === "CREATED"
+    || value === "QUEUED"
+    || value === "ASSIGNED"
+    || value === "IN_PROGRESS"
+    || value === "BLOCKED"
+    || value === "REVIEW"
+    || value === "COMPLETED"
+    || value === "FAILED"
+    || value === "CANCELLED"
+    ? value
+    : fallback;
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function asTaskResult(value: unknown): TaskResult | null {
+  if (!isPlainRecord(value)) return null;
+  if (typeof value.summary !== "string") return null;
+  return {
+    summary: value.summary,
+    detail: typeof value.detail === "string" ? value.detail : null,
+  };
+}
+
+function asArtifacts(value: unknown): TaskArtifact[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isPlainRecord).map((item) => ({
+    kind: asString(item.kind),
+    locator: asString(item.locator),
+    sha256: typeof item.sha256 === "string" ? item.sha256 : null,
+  }));
+}
+
+function asHandoffPacket(value: unknown): HandoffPacket {
+  const packet = isPlainRecord(value) ? value : {};
+  return {
+    task_context: asString(packet.task_context),
+    completed_work: asString(packet.completed_work),
+    remaining_work: asString(packet.remaining_work),
+    modified_files: asStringArray(packet.modified_files),
+    relevant_decisions: asStringArray(packet.relevant_decisions),
+    known_issues: asStringArray(packet.known_issues),
+    required_resources: asStringArray(packet.required_resources),
+    next_recommended_action: asString(packet.next_recommended_action),
+  };
+}
+
+function asHandoffPhase(value: unknown): HandoffPhase {
+  return value === "ACCEPTED" || value === "DECLINED" || value === "EXPIRED" ? value : "OFFERED";
+}
+
+function asAlternatives(value: unknown): DecisionAlternative[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isPlainRecord).map((item) => ({
+    option_id: asString(item.option_id),
+    description: asString(item.description),
+    tradeoffs: typeof item.tradeoffs === "string" ? item.tradeoffs : null,
+  }));
+}
+
+function asVoteKind(value: unknown): DecisionVoteKind {
+  return value === "OBJECT" ? "OBJECT" : "ACKNOWLEDGE";
+}
+
+function asObjections(value: unknown): DecisionObjection[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isPlainRecord).map((item) => ({
+    agent_id: asString(item.agent_id),
+    statement: asString(item.statement),
+    at: asString(item.at),
+    version: asNumber(item.version, 1),
+    inherited: item.inherited === true,
+  }));
+}
+
+function asThreshold(value: unknown): CouncilThreshold {
+  return value === "UNANIMOUS" ? "UNANIMOUS" : "MAJORITY";
+}
+
+/** Required acknowledgements for a membership snapshot (majority rounds up). */
+function requiredAcks(threshold: CouncilThreshold, memberCount: number): number {
+  if (memberCount <= 0) return 0;
+  return threshold === "UNANIMOUS" ? memberCount : Math.floor(memberCount / 2) + 1;
+}
+
+/**
+ * Votes are the only part of a decision version that grows after the proposal;
+ * everything a proposal states is frozen. Recomputation is deterministic from
+ * the vote list, which is what keeps replay-to-identical-state honest.
+ */
+function recomputeDecisionVotes(version: DecisionVersionRecord): void {
+  if (version.status === "SUPERSEDED") return;
+  const votes = version.votes;
+  const acks = votes.filter((vote) => vote.vote === "ACKNOWLEDGE").map((vote) => vote.agent_id);
+  const objections = votes
+    .filter((vote) => vote.vote === "OBJECT" && vote.statement !== null)
+    .map((vote) => ({
+      agent_id: vote.agent_id,
+      statement: vote.statement as string,
+      at: vote.voted_at,
+      version: vote.version,
+      inherited: false,
+    }));
+  version.acks = acks;
+  version.objections = [...version.objections.filter((item) => item.inherited), ...objections];
+  version.minority_opinions = version.objections;
+  version.passed = votes.length >= version.quorum
+    && acks.length >= requiredAcks(version.threshold, version.member_count);
+  version.status = objections.length > 0
+    ? "DISPUTED"
+    : version.passed
+      ? "ACKNOWLEDGED"
+      : "PROPOSED";
+}
+
+function decisionVersionKey(decisionId: string, version: number): string {
+  return `${decisionId}@v${version}`;
 }
 
 export function applyEvent(state: MeshState, event: MeshEvent): void {
@@ -510,6 +660,217 @@ export function applyEvent(state: MeshState, event: MeshEvent): void {
       record.accepted_by = asString(payload.accepted_by);
       break;
     }
+    // --- phase 4: tasks, dependencies, handoffs -----------------------------
+    case "task.created": {
+      const taskId = asString(payload.task_id, event.entity_id ?? "");
+      if (!taskId) break;
+      const record: TaskRecord = {
+        task_id: taskId,
+        project_id: asString(payload.project_id),
+        workspace_id: asString(payload.workspace_id, event.workspace_id),
+        title: asString(payload.title),
+        description: asStringOrNull(payload.description),
+        assigned_agent: asStringOrNull(payload.assigned_agent),
+        priority: asPriority(payload.priority),
+        status: asTaskStatus(payload.status),
+        dependencies: asStringArray(payload.dependencies),
+        required_capabilities: asStringArray(payload.required_capabilities),
+        resources: asStringArray(payload.resources),
+        created_by: asString(payload.created_by, event.actor),
+        created_at: asString(payload.created_at, event.ts),
+        started_at: asStringOrNull(payload.started_at),
+        completed_at: asStringOrNull(payload.completed_at),
+        result: asTaskResult(payload.result),
+        artifacts: asArtifacts(payload.artifacts),
+        blocking_reason: asStringOrNull(payload.blocking_reason),
+        on_agent_lost: "BLOCKED",
+        agent_lost: false,
+        version: asNumber(payload.version, 1),
+        updated_at: asString(payload.updated_at, event.ts),
+      };
+      state.tasks[taskId] = record;
+      break;
+    }
+    case "task.assigned": {
+      const taskId = asString(payload.task_id, event.entity_id ?? "");
+      const record = state.tasks[taskId];
+      if (!record) break;
+      record.assigned_agent = asStringOrNull(payload.assigned_agent);
+      record.status = "ASSIGNED";
+      record.blocking_reason = null;
+      record.version = Math.max(record.version, asNumber(payload.version, record.version + 1));
+      record.updated_at = asString(payload.at, event.ts);
+      break;
+    }
+    case "task.transitioned": {
+      const taskId = asString(payload.task_id, event.entity_id ?? "");
+      const record = state.tasks[taskId];
+      if (!record) break;
+      record.status = asTaskStatus(payload.to, record.status);
+      record.blocking_reason = asStringOrNull(payload.blocking_reason);
+      if (payload.agent_lost === true) record.agent_lost = true;
+      if (payload.on_agent_lost !== undefined) record.on_agent_lost = "BLOCKED";
+      const startedAt = asStringOrNull(payload.started_at);
+      if (startedAt !== null) record.started_at = startedAt;
+      const completedAt = asStringOrNull(payload.completed_at);
+      if (completedAt !== null) record.completed_at = completedAt;
+      const result = asTaskResult(payload.result);
+      if (result !== null) record.result = result;
+      if (payload.artifacts !== undefined) record.artifacts = asArtifacts(payload.artifacts);
+      record.version = Math.max(record.version, asNumber(payload.version, record.version + 1));
+      record.updated_at = asString(payload.at, event.ts);
+      break;
+    }
+    case "task.dependency_added": {
+      const taskId = asString(payload.task_id, event.entity_id ?? "");
+      const record = state.tasks[taskId];
+      if (!record) break;
+      record.dependencies = asStringArray(payload.dependencies);
+      record.version = Math.max(record.version, asNumber(payload.version, record.version + 1));
+      record.updated_at = asString(payload.at, event.ts);
+      break;
+    }
+    case "task.handoff_offered": {
+      const handoffId = asString(payload.handoff_id, event.entity_id ?? "");
+      if (!handoffId) break;
+      const record: HandoffRecord = {
+        handoff_id: handoffId,
+        task_id: asString(payload.task_id),
+        from_agent_id: asString(payload.from_agent_id),
+        to_agent_id: asString(payload.to_agent_id),
+        phase: "OFFERED",
+        packet: asHandoffPacket(payload.packet),
+        reason: asStringOrNull(payload.reason),
+        created_at: asString(payload.created_at, event.ts),
+        expires_at: asString(payload.expires_at, event.ts),
+        responded_at: null,
+        final_packet_hash: null,
+      };
+      state.handoffs[handoffId] = record;
+      break;
+    }
+    case "task.handoff_responded": {
+      const handoffId = asString(payload.handoff_id, event.entity_id ?? "");
+      const handoff = state.handoffs[handoffId];
+      if (!handoff) break;
+      if (handoff.phase !== "OFFERED") break;
+      handoff.phase = asHandoffPhase(payload.phase);
+      handoff.responded_at = asString(payload.responded_at, event.ts);
+      const hash = asStringOrNull(payload.final_packet_hash);
+      if (hash !== null) handoff.final_packet_hash = hash;
+      const task = state.tasks[handoff.task_id];
+      if (task && handoff.phase === "ACCEPTED") {
+        const newOwner = asStringOrNull(payload.new_assignee) ?? handoff.to_agent_id;
+        // Ownership moves; the task's own progress state does not. A task that
+        // was IN_PROGRESS stays IN_PROGRESS for its new owner, so accepting a
+        // handoff never rewrites work state.
+        task.assigned_agent = newOwner;
+        task.version = Math.max(task.version, asNumber(payload.version, task.version + 1));
+        task.updated_at = asString(payload.responded_at, event.ts);
+      }
+      break;
+    }
+    // --- phase 4: decisions and councils ------------------------------------
+    case "council.created": {
+      const councilId = asString(payload.council_id, event.entity_id ?? "");
+      if (!councilId) break;
+      const record: CouncilRecord = {
+        council_id: councilId,
+        name: asString(payload.name, councilId),
+        members: asStringArray(payload.members),
+        threshold: asThreshold(payload.threshold),
+        quorum: asNumber(payload.quorum, asStringArray(payload.members).length),
+        created_by: asString(payload.created_by, event.actor),
+        created_at: asString(payload.created_at, event.ts),
+        updated_at: asString(payload.updated_at, event.ts),
+      };
+      state.councils[councilId] = record;
+      break;
+    }
+    case "council.membership_changed": {
+      const councilId = asString(payload.council_id, event.entity_id ?? "");
+      const record = state.councils[councilId];
+      if (!record) break;
+      record.members = asStringArray(payload.members);
+      record.updated_at = asString(payload.updated_at, event.ts);
+      break;
+    }
+    case "decision.proposed":
+    case "decision.superseded": {
+      const decisionId = asString(payload.decision_id, event.entity_id ?? "");
+      if (!decisionId) break;
+      const version = asNumber(payload.version, 1);
+      const record: DecisionVersionRecord = {
+        decision_id: decisionId,
+        version,
+        council_id: asStringOrNull(payload.council_id),
+        title: asString(payload.title),
+        proposal: asString(payload.proposal, asString(payload.statement)),
+        statement: asString(payload.statement, asString(payload.proposal)),
+        alternatives: asAlternatives(payload.alternatives),
+        owner: asString(payload.owner, event.actor),
+        status: asString(payload.status, "PROPOSED") as DecisionStatus,
+        votes: [],
+        acks: [],
+        objections: asObjections(payload.objections),
+        minority_opinions: asObjections(payload.minority_opinions ?? payload.objections),
+        supersedes: asStringOrNull(payload.supersedes),
+        superseded_by: null,
+        passed: false,
+        quorum: asNumber(payload.quorum, 1),
+        threshold: asThreshold(payload.threshold),
+        member_count: asNumber(payload.member_count, 1),
+        authority: {
+          record_only: true,
+          grants_trust: false,
+          grants_resources: false,
+          overrides_operator: false,
+          executes_action: false,
+        },
+        content_hash: asString(payload.content_hash),
+        created_by: asString(payload.created_by, event.actor),
+        created_at: asString(payload.created_at, event.ts),
+        updated_at: asString(payload.updated_at, event.ts),
+        task_id: asStringOrNull(payload.task_id),
+        project_id: asStringOrNull(payload.project_id),
+      };
+      const versions = state.decisions[decisionId] ?? [];
+      if (event.type === "decision.superseded" && record.supersedes !== null) {
+        const previous = versions.find(
+          (item) => decisionVersionKey(item.decision_id, item.version) === record.supersedes,
+        );
+        if (previous) {
+          previous.superseded_by = decisionVersionKey(decisionId, version);
+          previous.status = "SUPERSEDED";
+        }
+      }
+      versions.push(record);
+      versions.sort((left, right) => left.version - right.version);
+      state.decisions[decisionId] = versions;
+      break;
+    }
+    case "decision.voted": {
+      const decisionId = asString(payload.decision_id, event.entity_id ?? "");
+      const versions = state.decisions[decisionId];
+      if (!versions) break;
+      const versionNumber = asNumber(payload.version, 1);
+      const record = versions.find((item) => item.version === versionNumber);
+      if (!record) break;
+      if (record.status === "SUPERSEDED") break;
+      const agentId = asString(payload.agent_id, event.actor);
+      if (!agentId) break;
+      const vote: DecisionVote = {
+        agent_id: agentId,
+        vote: asVoteKind(payload.vote),
+        statement: asStringOrNull(payload.statement),
+        voted_at: asString(payload.voted_at, event.ts),
+        version: versionNumber,
+      };
+      record.votes = [...record.votes.filter((item) => item.agent_id !== agentId), vote];
+      record.updated_at = asString(payload.voted_at, event.ts);
+      recomputeDecisionVotes(record);
+      break;
+    }
     default:
       // Unknown event types are additive: the reducer ignores what it does not
       // understand but the log remains authoritative. Unknown *wire* types are
@@ -542,6 +903,13 @@ export function reduceEvents(workspaceId: string, events: readonly MeshEvent[], 
       (conflict) => conflict.status === "OPEN" || conflict.status === "QUEUED",
     ).length,
     transfers: Object.keys(state.transfers).length,
+    tasks: Object.keys(state.tasks).length,
+    tasks_open: Object.values(state.tasks).filter(
+      (task) => task.status !== "COMPLETED" && task.status !== "FAILED" && task.status !== "CANCELLED",
+    ).length,
+    handoffs_open: Object.values(state.handoffs).filter((handoff) => handoff.phase === "OFFERED").length,
+    decisions: Object.keys(state.decisions).length,
+    councils: Object.keys(state.councils).length,
   };
   return state;
 }
@@ -559,6 +927,10 @@ export function snapshotEntities(state: MeshState): SnapshotEntities {
     locks: state.locks,
     conflicts: state.conflicts,
     transfers: state.transfers,
+    tasks: state.tasks,
+    handoffs: state.handoffs,
+    decisions: state.decisions,
+    councils: state.councils,
     scope_seqs: state.scope_seqs,
     counts: state.counts,
   };
