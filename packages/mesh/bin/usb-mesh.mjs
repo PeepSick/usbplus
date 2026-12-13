@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
- * `usb mesh init|up|status|agents|send|inbox|mcp|bind` — phase 2 CLI.
+ * `usb mesh init|up|status|agents|send|inbox|mcp|bind|task|decision|council` —
+ * phase 4 CLI.
  *
  * Delegated from `packages/cli/bin/usb.sh` (the sibling/env resolution pattern
  * used for `usb market`). `up` runs the daemon in the foreground; there is no
  * child_process, no self-daemonizing and no repository execution.
  *
- * `mcp` is the stdio MCP access surface (`mesh_*` tools only, phase 2).
+ * `mcp` is the stdio MCP access surface (`mesh_*` tools only, phase 4).
  * `bind` writes the project-scope MCP config for a coding agent.
- * `send`/`inbox` are thin client commands for scripted tests.
+ * `send`/`inbox`/`lock`/`transfer`/`task`/`decision`/`council` are thin client
+ * commands for scripted tests; operator verbs require the local operator token.
  *
  * The package must be built (`npx tsc -p packages/mesh/tsconfig.json`), which is
  * how this repo ships every package; if `dist/` is missing the CLI says so and
@@ -58,6 +60,45 @@ const USAGE = `usage: usb mesh <command> [options]
   transfer list [--box inbox|sent] [--json]
                           list received or sent transfers
 
+  task create --title TITLE [--description TEXT] [--priority P]
+          [--depends-on task_a,task_b] [--assign AGENT] [--task TASK_ID]
+          [--resources r1,r2] [--capabilities c1,c2] [--json]
+                          operator: create a task (BLOCKED until dependencies complete)
+  task list [--status S] [--json]
+  task show <task_id>     read one task and its handoff offers
+  task assign <task_id> --to <agent-id> [--reassign] [--json]
+                          operator: assign or replace the owner
+  task claim <task_id>    claim an unassigned, ready task as this agent
+  task status <task_id> STATUS [--result TEXT] [--reason TEXT] [--json]
+                          owner-only status move; COMPLETED needs --result
+  task handoff <task_id> --to <agent-id> --context TEXT --completed TEXT
+          --remaining TEXT --files a,b --decisions dec_... --issues a,b
+          --resources r1,r2 --next TEXT [--reason TEXT] [--json]
+                          offer the eight-part handoff packet (owner only)
+  task accept <task_id> [--handoff ho_...] [--json]
+  task decline <task_id> [--handoff ho_...] [--reason TEXT] [--json]
+  task cancel <task_id> [--reason TEXT] [--json]
+                          operator: cancel a non-terminal task
+  task depends <task_id> --depends-on <task_id> [--json]
+                          operator: add a dependency edge (a cycle is refused)
+
+  decision propose --title TITLE --statement TEXT --alternative DESC
+          [--alternative DESC ...] [--council council_...] [--owner AGENT] [--json]
+  decision vote <decision_id> [--vote ACKNOWLEDGE|OBJECT] [--statement TEXT] [--json]
+  decision object <decision_id> --statement TEXT [--json]
+  decision list [--json]
+  decision show <decision_id>
+  decision supersede <decision_id> --statement TEXT [--title TITLE] [--note TEXT] [--json]
+
+  council create --name NAME --members a,b[,c] [--threshold MAJORITY|UNANIMOUS]
+          [--quorum N] [--json]
+                          operator: fixed membership and threshold
+  council list [--json]
+  council show <council_id>
+  council join <council_id> --to <agent-id> [--json]
+  council leave <council_id> --to <agent-id> [--json]
+                          operator only: no agent can change Council membership
+
   --root DIR              state root (default $USB_MESH_HOME or ~/.usb-mesh)
   --workspace ws_...      workspace id (default: the current workspace)
   --json                  machine-readable output
@@ -66,8 +107,8 @@ Environment:
   USB_MESH_HOME           state root
   USB_MESH_OPERATOR_TOKEN operator token override (never logged)
 
-Phase 3: workspace, resource locks/leases/conflicts and managed transfers.
-Simulated clients only; no vendor agent support.
+Phase 4: task registry with a dependency DAG, handoff, append-only decisions and
+operator-managed Councils. Simulated clients only; no vendor agent support.
 `;
 
 const EXIT_USAGE = 2;
@@ -98,8 +139,33 @@ function parseArgs(argv) {
     "--name",
     "--lock-id",
     "--box",
+    "--title",
+    "--description",
+    "--priority",
+    "--status",
+    "--result",
+    "--depends-on",
+    "--assign",
+    "--context",
+    "--completed",
+    "--remaining",
+    "--files",
+    "--decisions",
+    "--issues",
+    "--resources",
+    "--next",
+    "--council",
+    "--decision",
+    "--statement",
+    "--vote",
+    "--threshold",
+    "--quorum",
+    "--members",
+    "--handoff",
+    "--note",
   ]);
-  const booleanFlags = new Set(["--json", "--ack", "--all", "--dry-run", "--sent"]);
+  const multiFlags = new Set(["--alternative"]);
+  const booleanFlags = new Set(["--json", "--ack", "--all", "--dry-run", "--sent", "--reassign"]);
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index];
     if (booleanFlags.has(arg)) {
@@ -110,6 +176,15 @@ function parseArgs(argv) {
         throw new Error(`${arg} needs a value`);
       }
       parsed.flags[arg.slice(2)] = value;
+      index += 1;
+    } else if (multiFlags.has(arg)) {
+      const value = argv[index + 1];
+      if (value === undefined) {
+        throw new Error(`${arg} needs a value`);
+      }
+      const key = arg.slice(2);
+      const existing = parsed.flags[key];
+      parsed.flags[key] = Array.isArray(existing) ? [...existing, value] : [value];
       index += 1;
     } else if (arg === "--help" || arg === "-h") {
       parsed.flags.help = true;
@@ -527,6 +602,397 @@ async function commandTransfer(flags) {
   });
 }
 
+function splitList(value) {
+  if (typeof value !== "string") return [];
+  return value.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
+}
+
+async function operatorRequest(flags, method, pathname, body) {
+  const { client } = await loadRuntime();
+  return client.operatorJson(
+    { stateRoot: flags.root, workspaceId: flags.workspace },
+    method,
+    pathname,
+    body,
+  );
+}
+
+function printTask(task, json, label = "task") {
+  if (json) {
+    print(task, true);
+    return;
+  }
+  process.stdout.write(
+    `${task.task_id}  ${task.status}  assignee=${task.assigned_agent ?? "-"}  priority=${task.priority}  deps=${task.dependencies.join(",") || "-"}\n`,
+  );
+  process.stdout.write(`  ${task.title}${task.blocking_reason ? `  (blocked: ${task.blocking_reason})` : ""}\n`);
+  if (task.result) process.stdout.write(`  result: ${task.result.summary}\n`);
+  void label;
+}
+
+async function commandTask(flags) {
+  const action = flags.rest[0];
+  const taskId = flags.rest[1] ?? flags.task;
+  if (action === undefined) fail("task needs a subcommand: create|list|show|assign|claim|status|handoff|accept|decline|cancel|depends");
+
+  if (action === "create") {
+    if (!flags.title) fail("task create needs --title");
+    const body = await operatorRequest(flags, "POST", "/mesh/v1/tasks", {
+      title: flags.title,
+      description: flags.description,
+      priority: flags.priority,
+      task_id: flags.task,
+      dependencies: splitList(flags["depends-on"]),
+      resources: splitList(flags.resources),
+      required_capabilities: splitList(flags.capabilities),
+      assign_to: flags.assign,
+    });
+    printTask(body.task, flags.json);
+    return;
+  }
+
+  if (action === "list") {
+    await withConnection(flags, async ({ connection }) => {
+      const tasks = await connection.listTasks({ status: flags.status });
+      if (flags.json) {
+        print({ tasks }, true);
+        return;
+      }
+      if (tasks.length === 0) {
+        process.stdout.write("no tasks\n");
+        return;
+      }
+      for (const task of tasks) printTask(task, false);
+    });
+    return;
+  }
+
+  if (action === "show") {
+    if (!taskId) fail("task show needs a task id");
+    await withConnection(flags, async ({ connection }) => {
+      const view = await connection.getTask(taskId);
+      if (flags.json) {
+        print(view, true);
+        return;
+      }
+      printTask(view.task, false);
+      if (view.handoff) {
+        process.stdout.write(`  open handoff ${view.handoff.handoff_id} -> ${view.handoff.to_agent_id} (expires ${view.handoff.expires_at})\n`);
+      }
+    });
+    return;
+  }
+
+  if (action === "assign") {
+    if (!taskId) fail("task assign needs a task id");
+    if (!flags.to) fail("task assign needs --to <agent-id>");
+    const body = await operatorRequest(
+      flags,
+      "POST",
+      `/mesh/v1/tasks/${encodeURIComponent(taskId)}/assign`,
+      { agent_id: flags.to, reassign: flags.reassign === true },
+    );
+    printTask(body.task, flags.json);
+    return;
+  }
+
+  if (action === "claim") {
+    if (!taskId) fail("task claim needs a task id");
+    await withConnection(flags, async ({ connection }) => {
+      printTask(await connection.claimTask(taskId), flags.json);
+    });
+    return;
+  }
+
+  if (action === "status") {
+    if (!taskId) fail("task status needs a task id");
+    const status = flags.rest[2];
+    if (!status) fail("task status needs a status (IN_PROGRESS|BLOCKED|REVIEW|COMPLETED|FAILED)");
+    await withConnection(flags, async ({ connection }) => {
+      const task = await connection.setTaskStatus(taskId, status, {
+        result: flags.result,
+        reason: flags.reason,
+      });
+      printTask(task, flags.json);
+    });
+    return;
+  }
+
+  if (action === "handoff") {
+    if (!taskId) fail("task handoff needs a task id");
+    if (!flags.to) fail("task handoff needs --to <agent-id>");
+    const packet = {
+      task_context: flags.context,
+      completed_work: flags.completed,
+      remaining_work: flags.remaining,
+      modified_files: splitList(flags.files),
+      relevant_decisions: splitList(flags.decisions),
+      known_issues: splitList(flags.issues),
+      required_resources: splitList(flags.resources),
+      next_recommended_action: flags.next,
+    };
+    const missing = [
+      ["--context", packet.task_context],
+      ["--completed", packet.completed_work],
+      ["--remaining", packet.remaining_work],
+      ["--next", packet.next_recommended_action],
+    ].filter(([, value]) => typeof value !== "string" || value.trim().length === 0).map(([flag]) => flag);
+    if (missing.length > 0) {
+      fail(`task handoff needs the eight-part packet; missing ${missing.join(", ")}`);
+    }
+    await withConnection(flags, async ({ connection }) => {
+      const handoff = await connection.offerHandoff(taskId, flags.to, packet, flags.reason);
+      if (flags.json) {
+        print(handoff, true);
+        return;
+      }
+      process.stdout.write(
+        `offered ${taskId} to ${handoff.to_agent_id} (${handoff.handoff_id}) expires ${handoff.expires_at}\n`,
+      );
+    });
+    return;
+  }
+
+  if (action === "accept" || action === "decline") {
+    if (!taskId) fail(`task ${action} needs a task id`);
+    await withConnection(flags, async ({ connection }) => {
+      const result = action === "accept"
+        ? await connection.acceptHandoff(taskId, flags.handoff)
+        : await connection.declineHandoff(taskId, { handoffId: flags.handoff, reason: flags.reason });
+      if (flags.json) {
+        print(result, true);
+        return;
+      }
+      process.stdout.write(
+        `${result.handoff.phase.toLowerCase()} ${taskId}; assignee=${result.task.assigned_agent ?? "-"}\n`,
+      );
+    });
+    return;
+  }
+
+  if (action === "cancel") {
+    if (!taskId) fail("task cancel needs a task id");
+    const body = await operatorRequest(
+      flags,
+      "POST",
+      `/mesh/v1/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { reason: flags.reason },
+    );
+    printTask(body.task, flags.json);
+    return;
+  }
+
+  if (action === "depends") {
+    if (!taskId) fail("task depends needs a task id");
+    if (!flags["depends-on"]) fail("task depends needs --depends-on <task-id>");
+    const body = await operatorRequest(
+      flags,
+      "POST",
+      `/mesh/v1/tasks/${encodeURIComponent(taskId)}/dependencies`,
+      { depends_on_task_id: flags["depends-on"] },
+    );
+    printTask(body.task, flags.json);
+    return;
+  }
+
+  fail(`unknown task subcommand ${action}`);
+}
+
+function decisionSummary(decision) {
+  const acks = decision.acks.join(",") || "-";
+  const objections = decision.objections.map((item) => item.agent_id).join(",") || "-";
+  return `${decision.decision_id}@v${decision.version}  ${decision.status}  passed=${decision.passed}  acks=${acks}  objections=${objections}`;
+}
+
+async function commandDecision(flags) {
+  const action = flags.rest[0];
+  const decisionId = flags.rest[1] ?? flags.decision;
+  if (action === undefined) fail("decision needs a subcommand: propose|vote|object|list|show|supersede");
+
+  if (action === "propose") {
+    if (!flags.title) fail("decision propose needs --title");
+    if (!flags.statement) fail("decision propose needs --statement");
+    const alternatives = Array.isArray(flags.alternative)
+      ? flags.alternative
+      : flags.alternative
+        ? [flags.alternative]
+        : [];
+    if (alternatives.length === 0) fail("decision propose needs at least one --alternative DESCRIPTION");
+    await withConnection(flags, async ({ connection }) => {
+      const decision = await connection.proposeDecision({
+        title: flags.title,
+        statement: flags.statement,
+        alternatives: alternatives.map((description, index) => ({
+          option_id: `option_${index + 1}`,
+          description,
+        })),
+        councilId: flags.council,
+        owner: flags.owner,
+        taskId: flags.task,
+      });
+      if (flags.json) {
+        print(decision, true);
+        return;
+      }
+      process.stdout.write(`${decisionSummary(decision)}\n`);
+    });
+    return;
+  }
+
+  if (action === "list") {
+    await withConnection(flags, async ({ connection }) => {
+      const decisions = await connection.listDecisions();
+      if (flags.json) {
+        print({ decisions }, true);
+        return;
+      }
+      if (decisions.length === 0) {
+        process.stdout.write("no decisions\n");
+        return;
+      }
+      for (const decision of decisions) process.stdout.write(`${decisionSummary(decision)}\n`);
+    });
+    return;
+  }
+
+  if (action === "show") {
+    if (!decisionId) fail("decision show needs a decision id");
+    await withConnection(flags, async ({ connection }) => {
+      const view = await connection.getDecision(decisionId);
+      if (flags.json) {
+        print(view, true);
+        return;
+      }
+      for (const version of view.history) {
+        process.stdout.write(`${decisionSummary(version)}\n  ${version.title}: ${version.statement}\n`);
+        for (const opinion of version.minority_opinions) {
+          process.stdout.write(`  minority ${opinion.agent_id}: ${opinion.statement}\n`);
+        }
+      }
+    });
+    return;
+  }
+
+  if (action === "vote" || action === "object") {
+    if (!decisionId) fail(`decision ${action} needs a decision id`);
+    const vote = action === "object" ? "OBJECT" : (flags.vote ?? "ACKNOWLEDGE");
+    await withConnection(flags, async ({ connection }) => {
+      const decision = await connection.voteDecision(decisionId, vote, {
+        statement: flags.statement,
+      });
+      if (flags.json) {
+        print(decision, true);
+        return;
+      }
+      process.stdout.write(`${decisionSummary(decision)}\n`);
+    });
+    return;
+  }
+
+  if (action === "supersede") {
+    if (!decisionId) fail("decision supersede needs a decision id");
+    if (!flags.statement) fail("decision supersede needs --statement");
+    await withConnection(flags, async ({ connection }) => {
+      const decision = await connection.supersedeDecision(decisionId, {
+        statement: flags.statement,
+        title: flags.title,
+        note: flags.note,
+      });
+      if (flags.json) {
+        print(decision, true);
+        return;
+      }
+      process.stdout.write(`${decisionSummary(decision)}\n`);
+    });
+    return;
+  }
+
+  fail(`unknown decision subcommand ${action}`);
+}
+
+async function commandCouncil(flags) {
+  const action = flags.rest[0];
+  const councilId = flags.rest[1] ?? flags.council;
+  if (action === undefined) fail("council needs a subcommand: create|list|show|join|leave");
+
+  if (action === "create") {
+    if (!flags.name) fail("council create needs --name");
+    const members = splitList(flags.members);
+    if (members.length === 0) fail("council create needs --members a,b[,c]");
+    const body = await operatorRequest(flags, "POST", "/mesh/v1/councils", {
+      name: flags.name,
+      members,
+      threshold: flags.threshold,
+      quorum: flags.quorum === undefined ? undefined : Number(flags.quorum),
+    });
+    if (flags.json) {
+      print(body.council, true);
+      return;
+    }
+    process.stdout.write(
+      `${body.council.council_id}  ${body.council.name}  members=${body.council.members.length}  threshold=${body.council.threshold}  quorum=${body.council.quorum}\n`,
+    );
+    return;
+  }
+
+  if (action === "list") {
+    await withConnection(flags, async ({ connection }) => {
+      const councils = await connection.listCouncils();
+      if (flags.json) {
+        print({ councils }, true);
+        return;
+      }
+      if (councils.length === 0) {
+        process.stdout.write("no councils\n");
+        return;
+      }
+      for (const council of councils) {
+        process.stdout.write(
+          `${council.council_id}  ${council.name}  members=${council.members.length}  threshold=${council.threshold}\n`,
+        );
+      }
+    });
+    return;
+  }
+
+  if (action === "show") {
+    if (!councilId) fail("council show needs a council id");
+    await withConnection(flags, async ({ connection }) => {
+      const council = await connection.getCouncil(councilId);
+      if (flags.json) {
+        print(council, true);
+        return;
+      }
+      process.stdout.write(
+        `${council.council_id}  ${council.name}  threshold=${council.threshold}  quorum=${council.quorum}\n`,
+      );
+      for (const member of council.members) process.stdout.write(`  ${member}\n`);
+    });
+    return;
+  }
+
+  if (action === "join" || action === "leave") {
+    if (!councilId) fail(`council ${action} needs a council id`);
+    if (!flags.to) fail(`council ${action} needs --to <agent-id>`);
+    const body = await operatorRequest(
+      flags,
+      "POST",
+      `/mesh/v1/councils/${encodeURIComponent(councilId)}/${action}`,
+      { agent_id: flags.to },
+    );
+    if (flags.json) {
+      print(body.council, true);
+      return;
+    }
+    process.stdout.write(
+      `${body.council.council_id}  members=${body.council.members.join(",")}\n`,
+    );
+    return;
+  }
+
+  fail(`unknown council subcommand ${action}`);
+}
+
 async function commandBind(flags) {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const { runMeshBind, BindRefusal } = await import(pathToFileURL(path.join(here, "mesh-bind.mjs")).href);
@@ -637,6 +1103,15 @@ async function main() {
         return;
       case "transfer":
         await commandTransfer(parsed.flags);
+        return;
+      case "task":
+        await commandTask(parsed.flags);
+        return;
+      case "decision":
+        await commandDecision(parsed.flags);
+        return;
+      case "council":
+        await commandCouncil(parsed.flags);
         return;
       case "mcp":
         await commandMcp(parsed.flags);

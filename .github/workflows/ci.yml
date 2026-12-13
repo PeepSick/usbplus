@@ -166,10 +166,18 @@ jobs:
         # manifests carry size + SHA-256. Simulated clients only.
         run: node scripts/check-mesh-3.mjs
 
-      - name: "Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP, locks, workspace)"
+      - name: Agent Mesh tasks, dependencies, handoff, decisions, Council (phase 4, simulated clients)
+        # Three simulated clients coordinate A -> B -> C: dependency DAG with
+        # event-driven unblocking, audited handoff (ownership only), duplicate
+        # claim/assignment refusal, false-completion refusal, owner-lost BLOCKED
+        # policy, append-only versioned decisions and a Council that cannot change
+        # trust, grant resources, override an operator denial or execute anything.
+        run: node scripts/check-mesh-4.mjs
+
+      - name: "Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP, locks, workspace, tasks, Council)"
         # USB+ mesh suites, NOT the frozen AEL baseline. Real daemon/store/audit
-        # and a real stdio MCP server; simulated clients only. Blocks merge on
-        # FAIL or INCOMPLETE (anything except PASS exits non-zero).
+        # and a real stdio MCP server; simulated clients only. Ten suites. Blocks
+        # merge on FAIL or INCOMPLETE (anything except PASS exits non-zero).
         run: node scripts/run-mesh-adversarial.mjs
 
       - name: Install the MCP python package for the MCP surface test

@@ -467,3 +467,152 @@ broadcast event. The phase-3 MCP tools are `mesh_lock`, `mesh_unlock`, `mesh_ren
 - `queue` resolution records the decision; it does not implement a waiter queue (phase 4
   schedules work). `deny` and `revoke_holder` are final for the recorded conflict.
 
+## 15. Implemented in phase 4
+
+Phase 4 implements the task machine of §6.2, the handoff packet of §6.4 and the decision
+registry of §6.5, and adds the operator-managed Council. Everything is additive: the envelope,
+the 21 frozen message types, delivery semantics and the phase-3 lock/resource surface are
+unchanged, and a task/decision/Council record is a coordination fact with **no execution
+authority**.
+
+### 15.1 Task registry and the dependency DAG
+
+Every task carries the PRD fields: `task_id`, `project_id`, `workspace_id`, `title`,
+`description`, `assigned_agent`, `priority`, `status`, `dependencies`, `required_capabilities`,
+`resources`, `created_at`, `started_at`, `completed_at`, `result`, `artifacts`, plus
+`blocking_reason`, `on_agent_lost`, `agent_lost` and a monotonic `version`.
+`required_capabilities`, `resources` and `artifacts` are **declarations**: they grant nothing
+and lock nothing. Auto-assignment ("pick the agent whose capabilities match") is not in v1.
+
+- States are the frozen nine. Terminal states are immutable.
+- **Dependency readiness is `BLOCKED`, deliberately stricter than §6.2.** `protocol.md` §6.2
+  says an unsatisfied dependency keeps a task `QUEUED`; the phase-4 deliverable requires a
+  dependency-blocked task to be visibly `BLOCKED` with `blocking_reason: "dependencies_unmet"`
+  and to become ready (`QUEUED`) event-driven when the last dependency completes. The
+  observable form is implemented here; the deviation is recorded so it is not mistaken for
+  the frozen rule.
+- **Creation refuses a cycle** (`409 conflict` / `detail: "dependency_cycle"`), a self-edge
+  and an unknown dependency (`unknown_dependency`). The operator-only edge route
+  `POST /mesh/v1/tasks/{id}/dependencies` adds one edge and is refused with the same code when
+  the edge would close a cycle or the dependent has left `CREATED`/`QUEUED`/`BLOCKED`.
+- **One assignee.** `claim` is the agent route for an unassigned, ready task; `assign` is the
+  operator route. A second claim and a second assignment are both refused with
+  `task_already_assigned`. Only the operator can create, assign, cancel or reassign; an agent
+  session is refused (`unauthorized`) on those routes.
+- **Only the current assignee** may move a task to `IN_PROGRESS`, `BLOCKED`, `REVIEW`,
+  `COMPLETED` or `FAILED`; any other agent gets `not_member` / `not_assignee`. The operator
+  may cancel any non-terminal task and may sign off `REVIEW` → `COMPLETED`.
+- **False completion is refused.** `COMPLETED` requires the current owner, status
+  `IN_PROGRESS` and a non-empty `result.summary`; the operator path requires `REVIEW`. A
+  terminal task cannot move again.
+- **Partial completion policy `on_agent_lost: BLOCKED`.** When an agent disappears
+  (`DISCONNECTED`, `STOPPED` or `ERROR`) while owning a task in `IN_PROGRESS` or `REVIEW`, the
+  daemon moves that task to `BLOCKED` with `blocking_reason: "agent_lost"`, records
+  `agent_lost: true` and audits `task.agent_lost`. The assignee is **not** changed. Recovering
+  the task is an explicit operator reassignment or a completed handoff. `ASSIGNED` tasks are
+  left assigned: the agent never started, so nothing was partially completed.
+
+### 15.2 Handoff
+
+`OFFERED → ACCEPTED | DECLINED | EXPIRED`, TTL 60 s by default (configurable for tests).
+The PRD's eight-part packet is required before an offer is accepted:
+`task_context`, `completed_work`, `remaining_work`, `modified_files`, `relevant_decisions`,
+`known_issues`, `required_resources`, `next_recommended_action`. The four narrative parts must
+be non-empty (a blank sentence carries no context); the four list parts must be present as
+arrays and may legitimately be empty. A missing part is `400` /
+`handoff_packet_<part>_required`; nothing is fabricated.
+
+Only the current owner may offer (the supervisor/operator path is the operator reassignment
+route in phase 4); a task has at most one open offer (`handoff_already_open`); only the named
+receiver may accept or decline (`not_handoff_target`); an unanswered offer expires lazily on
+the next read or operation and is audited as `task.handoff_expired`. Acceptance moves
+`assigned_agent` at that instant, keeps the task's own progress state (`IN_PROGRESS` stays
+`IN_PROGRESS`), records `final_packet_hash` and writes `task.handoff_accepted`. **A handoff
+transfers ownership only**: the receiver's trust level, permissions and resource leases are
+unchanged, and `packet.required_resources` creates no lease. Accepting is never a privilege
+transfer (D4).
+
+### 15.3 Decisions and the Council
+
+- A decision identity `dec_` has an append-only list of versions; version 1 is `PROPOSED`.
+  `statement`/`proposal`, `title`, `alternatives` and `owner` are frozen once written. Votes
+  are appended to the version they were cast on; the projection recomputes `acks`,
+  `objections`, `minority_opinions`, `passed` and the status from the vote list, so replay is
+  deterministic and no stored proposal is ever rewritten.
+- `PROPOSED → ACKNOWLEDGED | DISPUTED → SUPERSEDED`. `passed` is computed from the
+  membership snapshot taken at proposal time: `votes >= quorum` and
+  `acks >= 1` (MAJORITY) / `= member_count` (UNANIMOUS), where MAJORITY is
+  `floor(member_count / 2) + 1`. A supersede writes version N+1 naming
+  `<decision_id>@v<N>`, marks the previous version `SUPERSEDED` with `superseded_by`, and
+  carries the previous minority opinions forward marked `inherited`. History is never deleted.
+- **Council.** `POST /mesh/v1/councils` is operator-only and fixes `members`, `threshold`
+  (`MAJORITY`|`UNANIMOUS`) and `quorum` at creation. `join`/`leave` are operator-only; there
+  is **no agent-facing route** that adds a member or changes a threshold, and no decision
+  payload may carry one. Only members may propose, vote or object; a non-member is refused
+  with `not_member` / `not_council_member`. One vote per member per version: a second vote is
+  `conflict` / `duplicate_vote`, never an overwrite. Identity always comes from the
+  authenticated session; an `agent_id` in the body is ignored.
+- A decision proposed without a Council is a workspace record gated on `VERIFIED`+ (the §5
+  rule); a Council decision is gated on membership instead, because Council membership is the
+  operator's explicit delegation. That narrowing is stated rather than implied.
+- **Hard non-bypass rules.** Every version stores `authority: {record_only: true,
+  grants_trust: false, grants_resources: false, overrides_operator: false,
+  executes_action: false}`. A proposal whose body carries a structural authority request
+  (`trust_level`, `grant_resources`, `permissions`, `override_operator`, `override_approval`,
+  `execute`, `add_member`, `threshold`, `quorum`, …) is refused with `400` /
+  `council_authority_denied` and is **not stored**. A passed decision produces a record only:
+  it cannot change a trust level, grant a resource or lock, override an operator denial or a
+  Trust Security approval, add a Council member, change a threshold, or execute an action.
+  Execution, if any, is a separate operator action audited on its own. Deliberation and
+  execution are different surfaces by construction, not by convention.
+
+### 15.4 Bindings added in phase 4
+
+HTTP (agent session unless marked operator; an agent token is refused on operator routes):
+
+| Method and path | Purpose |
+|---|---|
+| `POST /mesh/v1/tasks` | operator: create (`dependencies`, `assign_to` optional) |
+| `GET /mesh/v1/tasks` | list with `status`, `assigned_agent`, `project_id`, `dependency` filters |
+| `GET /mesh/v1/tasks/{task_id}` | one task, its open handoff and its handoff history |
+| `POST /mesh/v1/tasks/{task_id}/assign` | operator: assign, or reassign with `reassign: true` |
+| `POST /mesh/v1/tasks/{task_id}/claim` | agent: claim an unassigned, ready task |
+| `POST /mesh/v1/tasks/{task_id}/status` | owner-only transition (`result` required for `COMPLETED`) |
+| `POST /mesh/v1/tasks/{task_id}/handoff` | current owner: offer the eight-part packet |
+| `POST /mesh/v1/tasks/{task_id}/accept-handoff`, `.../decline-handoff` | named receiver only |
+| `POST /mesh/v1/tasks/{task_id}/cancel` | operator: cancel a non-terminal task |
+| `POST /mesh/v1/tasks/{task_id}/dependencies` | operator: add one DAG edge (cycle refused) |
+| `POST /mesh/v1/decisions`, `GET /mesh/v1/decisions`, `GET /mesh/v1/decisions/{id}` | propose / list latest / read one with full history |
+| `POST /mesh/v1/decisions/{id}/vote`, `.../object`, `.../supersede` | one vote per member per version; append-only supersede |
+| `POST /mesh/v1/councils` | operator: create with fixed members/threshold/quorum |
+| `GET /mesh/v1/councils`, `GET /mesh/v1/councils/{id}` | read |
+| `POST /mesh/v1/councils/{id}/join`, `.../leave` | operator: membership change (audited) |
+
+WebSocket: `task.*`, `decision.*` and `council.*` events are pushed as the same `event` frame
+and can be selected with `subscribe` scopes `TASK`, `DECISION` and `COUNCIL`. The phase-4 MCP
+surface adds `mesh_task_create`, `mesh_task_assign`, `mesh_task_update`, `mesh_task_list`,
+`mesh_task_handoff`, `mesh_task_handoff_accept`, `mesh_decision_propose`, `mesh_decision_vote`,
+`mesh_decision_list`, `mesh_council_create`, `mesh_council_list` (23 `mesh_*` tools in total).
+The operator-authority tools (`mesh_task_create`, `mesh_task_assign`, `mesh_council_create`)
+read the operator token only from the MCP server's own environment; without it they fail closed
+with `operator_authority_required` and create nothing. The 12 read-only `usb_*` tools are
+untouched (D11).
+
+### 15.5 Deliberate phase-4 limits
+
+- **No project registry.** `project_id` is a required field per the schema, but v1's phase 4
+  has no projects surface; tasks default to one reserved `prj_` id and an operator may pass an
+  explicit one. It is a grouping label, not a permission boundary.
+- **No supervision or execution.** A task transition never runs a command, touches a file or
+  releases a lock; task completion does not auto-release `WRITE` leases yet (the phase-3
+  contract for that is deferred to the UI/operator surface).
+- **Cancel does not cascade.** Cancelling a task leaves its dependents `BLOCKED`; an operator
+  sees the block and decides. There is no "orphan reaper".
+- **No auto-assignment.** Capabilities are declarations; claiming/assignment stays explicit.
+- **The handoff supervisor path** (`from` a supervisor rather than the owner) is the operator
+  reassignment route in phase 4; `HANDOFF` as a wire message type is not yet emitted, the HTTP
+  route is the transport. The frozen message-type list is unchanged.
+- **No UI.** The `/mesh` board and decision registry screens are phase 5; phase 4 exposes the
+  data and the routes they will read.
+
+

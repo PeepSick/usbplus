@@ -1,21 +1,23 @@
 # @peepsick/usb-mesh
 
-USB Agent Mesh core runtime. **Phases 1–3**: protocol envelopes, Ed25519 agent
+USB Agent Mesh core runtime. **Phases 1–4**: protocol envelopes, Ed25519 agent
 identity, an append-only `FileStore`, a loopback daemon with presence/heartbeat,
 a SHA-256 audit chain, the phase-2 communication engine (direct/team/task/
 broadcast/supervisor messages, inboxes, acknowledgements, retry/backoff,
-dead-lettering, history paging, the `mesh_*` MCP surface), and phase-3
-coordination: confined per-agent workspaces, managed transfers, resource locks
-with leases/fencing and operator-resolvable conflict records.
+dead-lettering, history paging, the `mesh_*` MCP surface), phase-3 coordination
+(confined per-agent workspaces, managed transfers, resource locks with
+leases/fencing and operator-resolvable conflict records) and phase-4
+orchestration: a task registry with a dependency DAG, audited handoff, an
+append-only decision registry and operator-managed Councils.
 
-> **There is no agent support in phases 1–3.** The test suites connect
+> **There is no agent support in phases 1–4.** The test suites connect
 > *simulated transport clients* with real Ed25519 identities over the real local
 > WebSocket/HTTP transport. They are not Claude Code, Codex or any vendor agent,
 > and no output, README or suite may claim otherwise. Real adapters are phase 6.
 
 ## What exists
 
-| Area | Phase 1–3 |
+| Area | Phase 1–4 |
 |---|---|
 | Protocol | `usb-mesh-protocol/v1` envelope, 21 frozen message types, presence/task/lock/trust enums, validators, opaque cursors; channel kinds DIRECT/TEAM/TASK/BROADCAST/SUPERVISOR; canonical resource ids `<kind>:<value>` for the ten resource kinds |
 | Identity | Ed25519 keypairs, `agent_id = usb-mesh:<base32 fingerprint>`, signed envelopes, signed adapter-manifest verification shape (no adapter implementations), operator-only trust changes |
@@ -23,10 +25,12 @@ with leases/fencing and operator-resolvable conflict records.
 | Delivery | per-recipient inbox, `POST /mesh/v1/messages/<id>/ack` + WS `ack`, at-least-once, retry/backoff, dead-letter after N attempts, `message_id` idempotency, ordering only inside `workspace+channel`/`task`, history paging |
 | Workspace | `~/.usb-mesh/<ws>/agents/<agent-dir>/` (0700) + `shared/` (0700); path confinement (no absolute path, no `..`, no symlink component, no cross-agent root); `usb-mesh-transfer/v1` manifests, atomic copy into `incoming/<msg_id>/`, 25 MB limit, SHA-256, recipient accept |
 | Resources | ten kinds (`file`, `directory`, `port`, `process`, `database`, `git-branch`, `worktree`, `test-environment`, `build-environment`, `custom`); SHARED/READ coexist, WRITE/EXCLUSIVE single-holder; leases with lazy expiry and no reaper race; per-resource fencing token; conflict records + `CONFLICT` message to the holder; operator `deny`/`revoke_holder`/`queue`; operator force-unlock; operator trust route |
-| Audit | SHA-256 hash chain (`prev_hash`/`hash`), verification, tamper-detection test hook; lock/conflict/trust/workspace/transfer mutations audited |
-| Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop, team channel registry, WS `lock`/`unlock`/`renew` frames and event subscriptions |
-| MCP | `usb mesh mcp --agent <id>`: stdio JSON-RPC exposing only `mesh_register`, `mesh_heartbeat`, `mesh_send`, `mesh_inbox`, `mesh_ack`, `mesh_status`, `mesh_lock`, `mesh_unlock`, `mesh_renew`, `mesh_resources`, `mesh_transfer_send`, `mesh_transfer_list` (12 tools) |
-| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp`, `lock`, `unlock`, `renew`, `resources`, `conflicts`, `workspace`, `transfer send|list` |
+| Audit | SHA-256 hash chain (`prev_hash`/`hash`), verification, tamper-detection test hook; lock/conflict/trust/workspace/transfer/task/handoff/decision/council mutations audited |
+| Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop, team channel registry, WS `lock`/`unlock`/`renew` frames and `TASK`/`DECISION`/`COUNCIL` event subscriptions |
+| Tasks | task registry with the PRD fields; nine frozen states with validated transitions; dependency DAG that refuses cycles and self-edges; a dependency-blocked task is `BLOCKED`/`dependencies_unmet` and becomes `QUEUED` event-driven when the last dependency completes; one assignee (duplicate claim/assignment refused); owner-only status moves; false completion refused (owner, `IN_PROGRESS`, result required); operator-only create/assign/cancel/reassign; recorded `on_agent_lost: BLOCKED` policy (a lost owner is never silently reassigned); eight-part handoff packet, offer/accept/decline/expire, ownership moves with an audit entry and no trust/permission/resource transfer |
+| Decisions | append-only versioned decisions (`statement`/`proposal`, `alternatives`, `owner`, `version`, `supersedes`, votes/acks, `objections`, `minority_opinions`, `passed`); one vote per member per version, duplicate/replay refused, identity from the session only; a supersede adds a version and keeps the history and minority opinions; operator-managed Councils with fixed members, `MAJORITY`/`UNANIMOUS` threshold and quorum; no agent route can add a member or change a threshold; every version stores `authority: {record_only, grants_trust:false, grants_resources:false, overrides_operator:false, executes_action:false}` and an authority-requesting payload is refused (`council_authority_denied`) |
+| MCP | `usb mesh mcp --agent <id>`: stdio JSON-RPC exposing only `mesh_*` tools (23): `mesh_register`, `mesh_heartbeat`, `mesh_send`, `mesh_inbox`, `mesh_ack`, `mesh_status`, `mesh_lock`, `mesh_unlock`, `mesh_renew`, `mesh_resources`, `mesh_transfer_send`, `mesh_transfer_list`, `mesh_task_create`, `mesh_task_assign`, `mesh_task_update`, `mesh_task_list`, `mesh_task_handoff`, `mesh_task_handoff_accept`, `mesh_decision_propose`, `mesh_decision_vote`, `mesh_decision_list`, `mesh_council_create`, `mesh_council_list`; the operator-authority tools fail closed with `operator_authority_required` unless the operator token was delegated to the server's environment |
+| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp`, `lock`, `unlock`, `renew`, `resources`, `conflicts`, `workspace`, `transfer send|list`, `task create|list|show|assign|claim|status|handoff|accept|decline|cancel|depends`, `decision propose|vote|object|list|show|supersede`, `council create|list|show|join|leave` |
 
 ## Local security model (phase 1)
 
@@ -57,8 +61,7 @@ discovery/event/audit files.
 
 ## What does not exist yet
 
-- Tasks, dependencies, handoff and decisions (phase 4).
-- `/mesh` Command Center UI (phase 5).
+- `/mesh` Command Center UI, including the task board and decision registry screens (phase 5).
 - Any real vendor adapter (phase 6).
 - Trust-level gating of BROADCAST: registration cannot reach `VERIFIED` until the operator
   trust route is called (phase 3 adds that route, but phase-2 broadcast behaviour is unchanged).
@@ -69,8 +72,19 @@ discovery/event/audit files.
 Phase-3 limits, stated so the lock model is not over-read: a lock cannot bind a tool that does
 not speak the mesh; the `EXCLUSIVE` "heartbeat within 30 s" precondition is not enforced yet;
 presence-tied early lease release is deferred; `queue` records the operator decision without a
-waiter queue (phase 4). Lease expiry is lazy (no background reaper) so a restart may expire a
+waiter queue. Lease expiry is lazy (no background reaper) so a restart may expire a
 lease rather than resurrect ownership.
+
+Phase-4 limits, stated so the Council is not over-read: a decision is a **record**, never an
+execution — it cannot change a trust level, grant a resource, override an operator denial or a
+Trust Security approval, add a Council member, change a threshold, or run an action; any
+execution is a separate operator action audited on its own. A Council decision is gated on
+membership (the operator's explicit delegation) while a non-Council decision still requires
+`VERIFIED`+. `/mesh` project grouping is a reserved default project id in phase 4 (there is no
+projects surface yet). Cancel does not cascade; dependents stay `BLOCKED`. There is no
+auto-assignment: `required_capabilities` and `resources` are declarations that grant nothing.
+The handoff supervisor path is the operator reassignment route; `HANDOFF` is not emitted as a
+wire message in phase 4 (the frozen 21 message types are unchanged).
 
 Nothing in the mesh grants execution, authorization or remediation authority.
 The existing 12 read-only `usb_*` MCP tools and the plugin contract are untouched.
@@ -110,6 +124,22 @@ node packages/mesh/bin/usb-mesh.mjs resources --json
 node packages/mesh/bin/usb-mesh.mjs conflicts --json      # operator token
 node packages/mesh/bin/usb-mesh.mjs transfer send --to usb-mesh:<fingerprint> --path notes.txt
 node packages/mesh/bin/usb-mesh.mjs transfer list --sent
+
+# 8. Phase 4: tasks, handoff, decisions, Council (operator token for operator verbs)
+node packages/mesh/bin/usb-mesh.mjs task create --title "wire the reporter" --depends-on task_... --json
+node packages/mesh/bin/usb-mesh.mjs task assign task_... --to usb-mesh:<fingerprint>
+node packages/mesh/bin/usb-mesh.mjs task list --status BLOCKED --json
+node packages/mesh/bin/usb-mesh.mjs task claim task_...                    # agent
+node packages/mesh/bin/usb-mesh.mjs task status task_... IN_PROGRESS       # owner
+node packages/mesh/bin/usb-mesh.mjs task status task_... COMPLETED --result "reporter landed"
+node packages/mesh/bin/usb-mesh.mjs task handoff task_... --to usb-mesh:<fingerprint> \
+  --context "..." --completed "..." --remaining "..." --files src/a.ts \
+  --decisions dec_... --issues "none" --resources file:src/a.ts --next "..."
+node packages/mesh/bin/usb-mesh.mjs council create --name design --members id1,id2 --threshold MAJORITY
+node packages/mesh/bin/usb-mesh.mjs decision propose --title "error policy" --statement "retry once" \
+  --alternative "retry once" --alternative "fail fast" --council council_...
+node packages/mesh/bin/usb-mesh.mjs decision vote dec_... --vote ACKNOWLEDGE
+node packages/mesh/bin/usb-mesh.mjs task cancel task_...                    # operator
 ```
 
 Via the product CLI, once the package is built:
@@ -180,6 +210,44 @@ const [manifest] = await a.transferSend({ recipients: [b.agentId], path: "notes.
 await b.acceptTransfer(manifest.transfer_id);
 ```
 
+Phase 4 coordination uses the same client:
+
+```ts
+// a and b are connected MeshClients (see above)
+const taskA = await a.createTask({ title: "tokenize the input" });          // operator
+const taskB = await a.createTask({ title: "build the reporter", dependencies: [taskA.task_id] });
+// taskB is BLOCKED until taskA is COMPLETED, then becomes QUEUED on its own
+await a.assignTask(taskA.task_id, a.agentId);
+await a.setTaskStatus(taskA.task_id, "IN_PROGRESS");
+await a.setTaskStatus(taskA.task_id, "COMPLETED", { result: { summary: "tokenizer landed" } });
+
+await a.assignTask(taskB.task_id, a.agentId);
+await a.setTaskStatus(taskB.task_id, "IN_PROGRESS");
+const offer = await a.offerHandoff(taskB.task_id, b.agentId, {
+  task_context: "reporter half written",
+  completed_work: "tokenizer done",
+  remaining_work: "reporter wiring",
+  modified_files: ["src/parser.ts"],
+  relevant_decisions: [],
+  known_issues: [],
+  required_resources: ["file:src/parser.ts"],
+  next_recommended_action: "start at src/reporter.ts",
+});
+await b.acceptHandoff(taskB.task_id, offer.handoff_id); // ownership moves, nothing else
+
+// Council: operator-managed, record-only
+const council = await a.createCouncil({ name: "design", members: [a.agentId, b.agentId] });
+const decision = await a.proposeDecision({
+  title: "reporter error policy",
+  statement: "retry once, then report a failure",
+  alternatives: [{ option_id: "retry", description: "retry once" }],
+  councilId: council.council_id,
+});
+await a.voteDecision(decision.decision_id, "ACKNOWLEDGE");
+const passed = await b.voteDecision(decision.decision_id, "ACKNOWLEDGE");
+// passed.passed === true and passed.authority.executes_action === false: a record, not an action
+```
+
 Message ingest verifies provenance, classifies the channel and stores the
 envelope; the runtime then owns delivery. `inbox` may return the same message
 again after a disconnect — delivery is at-least-once and duplicate suppression is
@@ -191,6 +259,7 @@ the receiver's `message_id` check, never an exactly-once claim.
 node scripts/check-mesh-1.mjs
 node scripts/check-mesh-2.mjs
 node scripts/check-mesh-3.mjs
+node scripts/check-mesh-4.mjs
 node scripts/run-mesh-adversarial.mjs
 ```
 
@@ -201,8 +270,10 @@ first. The phase suites print:
 phase 1: two simulated transport clients, not agent support
 phase 2: two simulated transport clients, direct messaging and recovery (no vendor agent support claimed)
 phase 3: two simulated transport clients, real locks/leases/fencing/conflicts and workspace transfers (no vendor agent support claimed)
+phase 4: three simulated transport clients, a dependency DAG with event-driven unblocking, audited handoff, append-only decisions and a non-executing Council (no vendor agent support claimed)
 ```
 
-The adversarial runner covers eight suites (identity, authorization, audit-integrity,
-event-replay, recovery, mcp-tools, resource-locks, workspace-isolation) and writes
-`artifacts/security/agent-mesh-adversarial-report.json`; only `PASS` exits zero.
+The adversarial runner covers ten suites (identity, authorization, audit-integrity,
+event-replay, recovery, mcp-tools, resource-locks, workspace-isolation, task-execution,
+council) and writes `artifacts/security/agent-mesh-adversarial-report.json`; only `PASS`
+exits zero.

@@ -27,9 +27,12 @@ import {
   ACK_SCHEMA,
   CHANNELS_SCHEMA,
   CONFLICTS_SCHEMA,
+  COUNCILS_SCHEMA,
   DAEMON_AGENT_ID,
   DAEMON_VERSION,
+  DECISIONS_SCHEMA,
   ERROR_SCHEMA,
+  HANDOFFS_SCHEMA,
   LIMITS,
   MESSAGES_SCHEMA,
   MESH_PROTOCOL_VERSION,
@@ -37,6 +40,7 @@ import {
   RESOURCES_SCHEMA,
   STATE_SCHEMA,
   STATUS_SCHEMA,
+  TASKS_SCHEMA,
   TRANSFERS_SCHEMA,
   WELCOME_LIMITS,
   WELCOME_SCHEMA,
@@ -47,8 +51,8 @@ import { decodeCursor, encodeCursor } from "../protocol/cursor.js";
 import type { Envelope } from "../protocol/envelope.js";
 import { createEnvelope } from "../protocol/envelope.js";
 import { MeshError } from "../protocol/errors.js";
-import type { LockMode, PresenceState, TrustLevel } from "../protocol/enums.js";
-import { LOCK_MODES, TRUST_LEVELS } from "../protocol/enums.js";
+import type { LockMode, PresenceState, Priority, TaskStatus, TrustLevel } from "../protocol/enums.js";
+import { LOCK_MODES, TASK_STATUSES, TRUST_LEVELS } from "../protocol/enums.js";
 import { isMessageType } from "../protocol/message-types.js";
 import type { AckStatus, ChannelKind, RecipientClassification } from "../protocol/messages.js";
 import {
@@ -91,11 +95,15 @@ import type {
   MessageRecord,
   MeshEvent,
   MeshState,
+  TaskResult,
   TransferRecord,
 } from "../store/types.js";
 import { parseResourceId, parseResourceInput } from "../resources/resource-id.js";
 import { ResourceConflictError, ResourceManager } from "../resources/manager.js";
 import { normalizeLeaseMs } from "../resources/locks.js";
+import { TaskRegistry } from "../tasks/registry.js";
+import { DecisionRegistry } from "../decisions/registry.js";
+import { CouncilRegistry } from "../decisions/council.js";
 import { WorkspaceManager } from "../workspace/manager.js";
 import { WorkspaceConfinementError } from "../workspace/confinement.js";
 import {
@@ -104,6 +112,17 @@ import {
 } from "../workspace/transfer.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
+
+/** Task sub-routes handled by one dispatcher (phase 4). */
+type TaskActionName =
+  | "assign"
+  | "claim"
+  | "status"
+  | "handoff"
+  | "accept-handoff"
+  | "decline-handoff"
+  | "cancel"
+  | "dependencies";
 
 export interface DaemonOptions {
   stateRoot?: string;
@@ -120,6 +139,8 @@ export interface DaemonOptions {
   daemonVersion?: string;
   /** Delivery policy: retry/backoff/dead-letter. Suites shrink it; defaults are protocol defaults. */
   delivery?: Partial<DeliveryPolicy>;
+  /** Handoff offer TTL (protocol default 60 s; suites shrink it). */
+  handoffTtlMs?: number;
   /** Caller-pinned publisher keys for signed adapter manifests (phase 6). */
   trustedPublishers?: Map<string, string>;
 }
@@ -149,6 +170,10 @@ export interface DaemonStatus {
   locks_active: number;
   conflicts_open: number;
   transfers: number;
+  tasks: number;
+  tasks_open: number;
+  decisions: number;
+  councils: number;
   cursor: string;
   store: {
     schema_version: number;
@@ -219,6 +244,9 @@ export class MeshDaemon implements DaemonHandle {
   private readonly sessions = new SessionManager();
   private readonly workspaces: WorkspaceManager;
   private readonly resources: ResourceManager;
+  private readonly tasks: TaskRegistry;
+  private readonly decisions: DecisionRegistry;
+  private readonly councils: CouncilRegistry;
   private readonly connections = new Map<WebSocket, ConnectionState>();
   private readonly messageLimiter = new RateLimiter(LIMITS.messages_per_second, 1000);
   private readonly broadcastLimiter = new RateLimiter(LIMITS.broadcast_per_minute, 60_000);
@@ -269,6 +297,22 @@ export class MeshDaemon implements DaemonHandle {
       audit: (input) => this.audit.append(input),
       workspace: this.workspaces,
       emitConflict: (conflict) => this.emitConflictMessage(conflict),
+    });
+    this.tasks = new TaskRegistry({
+      state: () => this.store.state(),
+      append: (input) => this.bus.append(input),
+      audit: (input) => this.audit.append(input),
+      handoffTtlMs: options.handoffTtlMs,
+    });
+    this.councils = new CouncilRegistry({
+      state: () => this.store.state(),
+      append: (input) => this.bus.append(input),
+      audit: (input) => this.audit.append(input),
+    });
+    this.decisions = new DecisionRegistry({
+      state: () => this.store.state(),
+      append: (input) => this.bus.append(input),
+      audit: (input) => this.audit.append(input),
     });
     this.unsubscribeBus = this.bus.subscribe((event) => this.broadcast(event));
     this.server = http.createServer((request, response) => {
@@ -448,6 +492,10 @@ export class MeshDaemon implements DaemonHandle {
       locks_active: state.counts.locks_active,
       conflicts_open: state.counts.conflicts_open,
       transfers: state.counts.transfers,
+      tasks: state.counts.tasks,
+      tasks_open: state.counts.tasks_open,
+      decisions: state.counts.decisions,
+      councils: state.counts.councils,
       cursor: state.cursor,
       store: {
         schema_version: 1,
@@ -750,6 +798,88 @@ export class MeshDaemon implements DaemonHandle {
       const transferAccept = /^\/mesh\/v1\/transfers\/([^/]+)\/accept$/.exec(pathname);
       if (method === "POST" && transferAccept) {
         await this.handleAcceptTransfer(decodeURIComponent(transferAccept[1]), request, response);
+        return;
+      }
+
+      // --- phase 4: tasks, handoffs, decisions, councils --------------------
+      if (method === "POST" && pathname === "/mesh/v1/tasks") {
+        await this.handleTaskCreate(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/tasks") {
+        this.handleListTasks(url, request, response);
+        return;
+      }
+
+      const taskRead = /^\/mesh\/v1\/tasks\/([^/]+)$/.exec(pathname);
+      if (method === "GET" && taskRead) {
+        this.handleGetTask(decodeURIComponent(taskRead[1]), request, response);
+        return;
+      }
+
+      const taskAction = /^\/mesh\/v1\/tasks\/([^/]+)\/(assign|claim|status|handoff|accept-handoff|decline-handoff|cancel|dependencies)$/.exec(pathname);
+      if (method === "POST" && taskAction) {
+        await this.handleTaskAction(
+          decodeURIComponent(taskAction[1]),
+          taskAction[2] as TaskActionName,
+          request,
+          response,
+        );
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/decisions") {
+        await this.handleDecisionPropose(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/decisions") {
+        this.handleListDecisions(request, response);
+        return;
+      }
+
+      const decisionRead = /^\/mesh\/v1\/decisions\/([^/]+)$/.exec(pathname);
+      if (method === "GET" && decisionRead) {
+        this.handleGetDecision(decodeURIComponent(decisionRead[1]), request, response);
+        return;
+      }
+
+      const decisionAction = /^\/mesh\/v1\/decisions\/([^/]+)\/(vote|object|supersede)$/.exec(pathname);
+      if (method === "POST" && decisionAction) {
+        await this.handleDecisionAction(
+          decodeURIComponent(decisionAction[1]),
+          decisionAction[2] as "vote" | "object" | "supersede",
+          request,
+          response,
+        );
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/councils") {
+        await this.handleCouncilCreate(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/councils") {
+        this.handleListCouncils(request, response);
+        return;
+      }
+
+      const councilRead = /^\/mesh\/v1\/councils\/([^/]+)$/.exec(pathname);
+      if (method === "GET" && councilRead) {
+        this.handleGetCouncil(decodeURIComponent(councilRead[1]), request, response);
+        return;
+      }
+
+      const councilAction = /^\/mesh\/v1\/councils\/([^/]+)\/(join|leave)$/.exec(pathname);
+      if (method === "POST" && councilAction) {
+        await this.handleCouncilAction(
+          decodeURIComponent(councilAction[1]),
+          councilAction[2] as "join" | "leave",
+          request,
+          response,
+        );
         return;
       }
 
@@ -1558,6 +1688,418 @@ export class MeshDaemon implements DaemonHandle {
     return this.store.state().agents[agentId]?.trust_level ?? "UNTRUSTED";
   }
 
+  // --- phase 4: tasks and handoff ------------------------------------------
+
+  private requireActor(
+    request: http.IncomingMessage,
+  ): { actor: string; role: "AGENT" | "OPERATOR"; agentId: string | null } {
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    if (token && tokenMatches(token, this.operatorTokenHash)) {
+      return { actor: OPERATOR_AGENT_ID, role: "OPERATOR", agentId: null };
+    }
+    const session = this.requireSession(request);
+    return { actor: session.agent_id, role: "AGENT", agentId: session.agent_id };
+  }
+
+  private async handleTaskCreate(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    this.requireOperator(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const priority = typeof input.priority === "string" ? input.priority as Priority : undefined;
+    const assignTo = typeof input.assign_to === "string"
+      ? input.assign_to
+      : typeof input.assigned_agent === "string"
+        ? input.assigned_agent
+        : null;
+    const task = this.tasks.create({
+      actor: OPERATOR_AGENT_ID,
+      title: typeof input.title === "string" ? input.title : "",
+      description: typeof input.description === "string" ? input.description : null,
+      projectId: typeof input.project_id === "string" ? input.project_id : undefined,
+      taskId: typeof input.task_id === "string" ? input.task_id : undefined,
+      priority,
+      dependencies: Array.isArray(input.dependencies) ? input.dependencies as string[] : [],
+      requiredCapabilities: Array.isArray(input.required_capabilities)
+        ? input.required_capabilities as string[]
+        : [],
+      resources: Array.isArray(input.resources) ? input.resources as string[] : [],
+      assignTo,
+    });
+    this.sendJson(response, 201, {
+      schema: TASKS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      task,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleListTasks(
+    url: URL,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void {
+    this.resolveReader(request);
+    const tasks = this.tasks.list({
+      status: url.searchParams.get("status") ?? undefined,
+      assignedAgent: url.searchParams.get("assigned_agent")
+        ?? url.searchParams.get("assignee")
+        ?? undefined,
+      projectId: url.searchParams.get("project_id") ?? undefined,
+      dependency: url.searchParams.get("dependency") ?? undefined,
+    });
+    const state = this.store.state();
+    this.sendJson(response, 200, {
+      schema: TASKS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      tasks,
+      counts: { tasks: state.counts.tasks, tasks_open: state.counts.tasks_open },
+      cursor: state.cursor,
+    });
+  }
+
+  private handleGetTask(
+    taskId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void {
+    this.resolveReader(request);
+    const task = this.tasks.get(taskId);
+    const handoff = this.tasks.pendingHandoff(taskId);
+    this.sendJson(response, 200, {
+      schema: TASKS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      task,
+      handoff,
+      handoffs: this.tasks.handoffsFor(taskId),
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleTaskAction(
+    taskId: string,
+    action: TaskActionName,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    if (action === "assign" || action === "cancel" || action === "dependencies") {
+      this.requireOperator(request);
+    }
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+
+    if (action === "assign") {
+      const agentId = typeof input.agent_id === "string"
+        ? input.agent_id
+        : typeof input.assigned_agent === "string"
+          ? input.assigned_agent
+          : typeof input.to === "string"
+            ? input.to
+            : "";
+      const task = this.tasks.assign({
+        taskId,
+        agentId,
+        actor: OPERATOR_AGENT_ID,
+        reassign: input.reassign === true,
+      });
+      this.sendJson(response, 200, {
+        schema: TASKS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        task,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    if (action === "claim") {
+      const session = this.requireSession(request);
+      const task = this.tasks.claim({ taskId, agentId: session.agent_id });
+      this.sendJson(response, 200, {
+        schema: TASKS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        task,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    if (action === "status") {
+      const actor = this.requireActor(request);
+      const rawStatus = typeof input.status === "string" ? input.status : input.to;
+      if (typeof rawStatus !== "string" || !(TASK_STATUSES as readonly string[]).includes(rawStatus)) {
+        throw new MeshError("invalid_envelope", "task_status_invalid");
+      }
+      const task = this.tasks.transition({
+        taskId,
+        to: rawStatus as TaskStatus,
+        actor: actor.actor,
+        role: actor.role,
+        result: (input.result ?? input.summary ?? null) as TaskResult | null,
+        artifacts: Array.isArray(input.artifacts) ? input.artifacts : [],
+        reason: typeof input.reason === "string" ? input.reason : null,
+      });
+      this.sendJson(response, 200, {
+        schema: TASKS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        task,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    if (action === "handoff") {
+      const session = this.requireSession(request);
+      const to = typeof input.to === "string"
+        ? input.to
+        : typeof input.to_agent_id === "string"
+          ? input.to_agent_id
+          : "";
+      const handoff = this.tasks.offerHandoff({
+        taskId,
+        fromAgentId: session.agent_id,
+        toAgentId: to,
+        packet: input.packet,
+        reason: typeof input.reason === "string" ? input.reason : null,
+      });
+      this.sendJson(response, 201, {
+        schema: HANDOFFS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        handoff,
+        task: this.tasks.get(taskId),
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    if (action === "accept-handoff" || action === "decline-handoff") {
+      const session = this.requireSession(request);
+      const result = this.tasks.respondHandoff({
+        taskId,
+        agentId: session.agent_id,
+        phase: action === "accept-handoff" ? "ACCEPTED" : "DECLINED",
+        handoffId: typeof input.handoff_id === "string" ? input.handoff_id : undefined,
+        reason: typeof input.reason === "string" ? input.reason : null,
+      });
+      this.sendJson(response, 200, {
+        schema: HANDOFFS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        handoff: result.handoff,
+        task: result.task,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    if (action === "cancel") {
+      const task = this.tasks.cancel({
+        taskId,
+        actor: OPERATOR_AGENT_ID,
+        reason: typeof input.reason === "string" ? input.reason : null,
+      });
+      this.sendJson(response, 200, {
+        schema: TASKS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        task,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    // dependencies
+    const dependsOnTaskId = typeof input.depends_on_task_id === "string"
+      ? input.depends_on_task_id
+      : typeof input.depends_on === "string"
+        ? input.depends_on
+        : "";
+    const task = this.tasks.addDependency({
+      taskId,
+      dependsOnTaskId,
+      actor: OPERATOR_AGENT_ID,
+    });
+    this.sendJson(response, 200, {
+      schema: TASKS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      task,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  // --- phase 4: decisions and councils -------------------------------------
+
+  private async handleDecisionPropose(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const decision = this.decisions.propose({
+      actor: session.agent_id,
+      trustLevel: this.trustLevelOf(session.agent_id),
+      title: input.title,
+      statement: input.statement,
+      proposal: input.proposal,
+      alternatives: input.alternatives,
+      councilId: input.council_id ?? null,
+      owner: input.owner,
+      taskId: input.task_id ?? null,
+      projectId: input.project_id ?? null,
+      raw: input,
+    });
+    this.sendJson(response, 201, {
+      schema: DECISIONS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      decision,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleListDecisions(request: http.IncomingMessage, response: http.ServerResponse): void {
+    this.resolveReader(request);
+    const state = this.store.state();
+    this.sendJson(response, 200, {
+      schema: DECISIONS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      decisions: this.decisions.list(),
+      counts: { decisions: state.counts.decisions },
+      cursor: state.cursor,
+    });
+  }
+
+  private handleGetDecision(
+    decisionId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void {
+    this.resolveReader(request);
+    this.sendJson(response, 200, {
+      schema: DECISIONS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      decision: this.decisions.latest(decisionId),
+      history: this.decisions.history(decisionId),
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleDecisionAction(
+    decisionId: string,
+    action: "vote" | "object" | "supersede",
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    if (action === "supersede") {
+      const actor = this.requireActor(request);
+      const body = await this.readJsonBody(request);
+      const input = isRecord(body) ? body : {};
+      const decision = this.decisions.supersede({
+        actor: actor.actor,
+        role: actor.role,
+        decisionId,
+        statement: input.statement ?? input.proposal,
+        proposal: input.proposal,
+        title: input.title,
+        alternatives: input.alternatives,
+        note: input.note,
+        raw: input,
+      });
+      this.sendJson(response, 200, {
+        schema: DECISIONS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        decision,
+        history: this.decisions.history(decisionId),
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const decision = this.decisions.vote({
+      actor: session.agent_id,
+      decisionId,
+      vote: action === "object" ? "OBJECT" : input.vote,
+      statement: input.statement ?? input.note,
+      version: input.version,
+    });
+    this.sendJson(response, 200, {
+      schema: DECISIONS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      decision,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleCouncilCreate(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    this.requireOperator(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const council = this.councils.create({
+      actor: OPERATOR_AGENT_ID,
+      name: typeof input.name === "string" ? input.name : "",
+      members: input.members,
+      threshold: input.threshold,
+      quorum: input.quorum,
+      councilId: typeof input.council_id === "string" ? input.council_id : undefined,
+    });
+    this.sendJson(response, 201, {
+      schema: COUNCILS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      council,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleListCouncils(request: http.IncomingMessage, response: http.ServerResponse): void {
+    this.resolveReader(request);
+    this.sendJson(response, 200, {
+      schema: COUNCILS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      councils: this.councils.list(),
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleGetCouncil(
+    councilId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void {
+    this.resolveReader(request);
+    this.sendJson(response, 200, {
+      schema: COUNCILS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      council: this.councils.get(councilId),
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleCouncilAction(
+    councilId: string,
+    action: "join" | "leave",
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    // Membership is operator-managed: an agent session is refused on both routes.
+    this.requireOperator(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const agentId = typeof input.agent_id === "string" ? input.agent_id : "";
+    const council = action === "join"
+      ? this.councils.addMember({ councilId, agentId, actor: OPERATOR_AGENT_ID })
+      : this.councils.removeMember({ councilId, agentId, actor: OPERATOR_AGENT_ID });
+    this.sendJson(response, 200, {
+      schema: COUNCILS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      council,
+      cursor: this.store.state().cursor,
+    });
+  }
+
   /**
    * A refused request is announced to the holder as a protocol `CONFLICT`
    * message (protocol.md §4.3), stored through the same event path as any other
@@ -2181,6 +2723,12 @@ export class MeshDaemon implements DaemonHandle {
       entity_id: change.agent_id,
       detail: { from: change.from, to: change.to, reason: change.reason || reason },
     });
+    // Partial-completion policy (phase 4): an owner that disappears mid-task
+    // blocks its task. Reassignment stays an operator/handoff action; a presence
+    // change must never move ownership on its own.
+    if (change.to === "DISCONNECTED" || change.to === "STOPPED" || change.to === "ERROR") {
+      this.tasks.applyAgentLost(change.agent_id, `presence_${change.to.toLowerCase()}`);
+    }
   }
 
   private appendSessionClosed(session: Session, reason: string, nowMs: number): void {
@@ -2857,6 +3405,17 @@ const BROADCAST_EVENT_TYPES = new Set([
   "conflict.resolved",
   "transfer.created",
   "transfer.accepted",
+  "task.created",
+  "task.assigned",
+  "task.transitioned",
+  "task.dependency_added",
+  "task.handoff_offered",
+  "task.handoff_responded",
+  "decision.proposed",
+  "decision.voted",
+  "decision.superseded",
+  "council.created",
+  "council.membership_changed",
   "daemon.stopping",
   "operator.snapshot",
 ]);
@@ -2868,6 +3427,9 @@ function eventCategory(type: string): string {
   if (type.startsWith("resource.")) return "RESOURCE";
   if (type.startsWith("transfer.")) return "TRANSFER";
   if (type.startsWith("workspace.")) return "WORKSPACE";
+  if (type.startsWith("task.")) return "TASK";
+  if (type.startsWith("decision.")) return "DECISION";
+  if (type.startsWith("council.")) return "COUNCIL";
   if (type.startsWith("agent.")) return "AGENT";
   if (type.startsWith("message.")) return "MESSAGE";
   if (type.startsWith("presence.") || type === "lease.expired") return "PRESENCE";

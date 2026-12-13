@@ -355,3 +355,86 @@ Workspaces, resources, locks, conflicts and transfers live under their own names
 removed with the mesh package; USB+ catalog tables, the plugin contract and the AEL baseline
 are untouched (D11). A workspace's `shared/` directory is per mesh workspace, not global.
 
+## 11. Phase 4 implementation notes (additive)
+
+Phase 4 adds four projections to `MeshState`/`snapshotEntities`. They are derived from the
+append-only event log exactly like every other entity, so a restart replay reconstructs them.
+
+### 11.1 `tasks`
+
+The §3.11 fields plus the phase-4 bookkeeping:
+
+| Field | Type | Notes |
+|---|---|---|
+| `task_id` | `task_`+ULID PK | |
+| `project_id` | text | default reserved `prj_000…0`; no projects surface in v1 |
+| `workspace_id` | text | equals the session workspace; never cross-workspace |
+| `title`, `description` | text | title ≤ 200, description ≤ 2000 |
+| `assigned_agent` | text/null | the single owner |
+| `priority` | text | `LOW`/`NORMAL`/`HIGH`/`CRITICAL` |
+| `status` | text | the nine frozen states; terminal is immutable |
+| `dependencies` | jsonb array | dependency edges, in `tasks` (not a separate index) |
+| `required_capabilities`, `resources` | jsonb arrays | declarations only; grants nothing |
+| `created_by`, `created_at`, `started_at`, `completed_at` | text | daemon clock for `*_at` |
+| `result` | jsonb/null | `{summary, detail?}`; required for `COMPLETED` |
+| `artifacts` | jsonb array | `[{kind,locator,sha256?}]`, locators never bodies |
+| `blocking_reason` | text/null | `dependencies_unmet`, `agent_lost`, `blocked_by_assignee` |
+| `on_agent_lost` | text | recorded policy, always `BLOCKED` |
+| `agent_lost` | boolean | true once the policy fired |
+| `version` | int | increments on assignment, transition and dependency insert |
+
+Events: `task.created`, `task.assigned`, `task.transitioned`, `task.dependency_added`,
+`task.handoff_offered`, `task.handoff_responded`. The reducer applies them idempotently
+(a repeated handoff response on an already-answered offer is ignored), so replay cannot
+resurrect an earlier owner. Dependency edges live in the task's `dependencies` array rather
+than a separate `task_dependencies` index file: the array *is* the edge list, the cycle check
+walks it, and a second copy could disagree with the log. Adding edges through
+`task.dependency_added` is operator-only.
+
+### 11.2 `handoffs`
+
+`handoff_id` (`ho_`+ULID), `task_id`, `from_agent_id`, `to_agent_id`, `phase`
+(`OFFERED`/`ACCEPTED`/`DECLINED`/`EXPIRED`), `packet` (the eight PRD parts),
+`reason`, `created_at`, `expires_at` (default `created_at + 60 s`), `responded_at`,
+`final_packet_hash` (accepted offers only). At most one `OFFERED` record per task. `phase`
+is one-way. Acceptance changes `tasks.assigned_agent` in the same reducer step that writes
+the response; the task's status is preserved (a task in progress stays in progress).
+
+### 11.3 `decisions`
+
+Keyed `decision_id` → ascending array of versions. A version is the §3.14 record plus:
+
+| Field | Type | Notes |
+|---|---|---|
+| `council_id` | text/null | the Council that deliberates, when any |
+| `proposal`, `statement` | text | the frozen proposal text |
+| `votes` | jsonb array | `[{agent_id,vote,statement,voted_at,version}]`, one per member |
+| `acks`, `objections`, `minority_opinions` | jsonb arrays | derived from `votes` plus inherited opinions |
+| `passed` | boolean | derived: quorum met and threshold reached |
+| `quorum`, `threshold`, `member_count` | int/text | membership snapshot taken at proposal time |
+| `supersedes`, `superseded_by` | text/null | `<decision_id>@v<N>` links |
+| `authority` | jsonb | `{record_only:true, grants_trust:false, grants_resources:false, overrides_operator:false, executes_action:false}` |
+| `content_hash` | text | `sha256:` over the canonical frozen fields |
+
+Events: `decision.proposed`, `decision.voted`, `decision.superseded`. A vote appends a
+`decision.voted` event and the projection recomputes `acks`/`objections`/`passed`/`status`;
+the frozen parts of the version are never rewritten, and a supersede *adds* a version instead
+of editing one. Compaction must never prune decision events (see §4 retention: decision
+records forever).
+
+### 11.4 `councils`
+
+`council_id` (`council_`+ULID, additive to §2), `name`, `members` (sorted registered agent
+ids), `threshold` (`MAJORITY`/`UNANIMOUS`), `quorum` (1..`members.length`, default
+`members.length`), `created_by`, `created_at`, `updated_at`. Events: `council.created`,
+`council.membership_changed`. Membership and threshold changes have no agent-facing route;
+they are operator actions and are audited (`council.member_added`, `council.member_removed`).
+
+### 11.5 Retention/removal
+
+Tasks, handoffs, decisions and Councils live under their own names and disappear with the
+mesh package. Tasks and handoffs are runtime coordination state (readable, not an obligation);
+decision records are append-only and never pruned. The `usb_*` catalog, the plugin contract
+and the AEL baseline are untouched (D11).
+
+

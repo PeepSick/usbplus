@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * `usb mesh mcp` — the MCP access surface for the Agent Mesh (phase 3).
+ * `usb mesh mcp` — the MCP access surface for the Agent Mesh (phase 4).
  *
  * Newline-delimited JSON-RPC over stdio, the same transport style as
  * `packages/cli/bin/usb-mcp.py`. Only `mesh_*` tools are exposed; the existing
  * `usb_*` surface is untouched (D11). MCP is an access surface, never the bus:
- * delivery, ordering, acknowledgement, retry, replay and leases belong to the
- * daemon, and this server is a thin poll-based client of it.
+ * delivery, ordering, acknowledgement, retry, replay, leases and task/decision
+ * state belong to the daemon, and this server is a thin poll-based client of it.
  *
  * Polling degradation is real and is stated in the tool descriptions: there is
  * no server push here, latency is bounded by the poll interval, and an
@@ -14,14 +14,16 @@
  *
  * Identity: `~/.usb-mesh/agents/<agent-id>.json`, mode 0600. The private key
  * never enters the workspace store and the session token never leaves this
- * process (it is not echoed in any tool result).
+ * process (it is not echoed in any tool result). Operator-authority tools read
+ * the operator token only from this process's environment; without it they fail
+ * closed and create nothing.
  */
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 
 const SERVER_NAME = "usb-mesh";
-const SERVER_VERSION = "0.3.0";
+const SERVER_VERSION = "0.4.0";
 
 function log(message) {
   process.stderr.write(`usb mesh mcp: ${message}\n`);
@@ -245,6 +247,206 @@ const TOOLS = [
     },
   },
   {
+    name: "mesh_task_create",
+    description:
+      "Operator-authority task creation with optional dependencies and assignee. Requires the "
+      + "operator authority in this process's environment; without it the call is refused and "
+      + "nothing is created. Agents cannot create, assign or cancel tasks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "task title (required)" },
+        description: { type: "string", description: "longer task description" },
+        task_id: { type: "string", description: "optional explicit task_ id" },
+        priority: { type: "string", enum: ["LOW", "NORMAL", "HIGH", "CRITICAL"] },
+        dependencies: { type: "array", items: { type: "string" }, description: "task ids this task waits for" },
+        required_capabilities: { type: "array", items: { type: "string" } },
+        resources: { type: "array", items: { type: "string" }, description: "resource ids (informational, grants nothing)" },
+        assign_to: { type: "string", description: "agent id to assign after creation" },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_task_assign",
+    description:
+      "Operator-authority assignment of a ready task to one agent. Requires operator authority; "
+      + "a duplicate assignment is refused unless `reassign` is set explicitly.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "task id" },
+        agent_id: { type: "string", description: "assignee agent id" },
+        reassign: { type: "boolean", description: "replace an existing owner (operator only)" },
+      },
+      required: ["task_id", "agent_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_task_update",
+    description:
+      "Owner-only task status move. Completion requires IN_PROGRESS plus a result; only the "
+      + "current assignee may move the task. A lost owner blocks; it is never reassigned here.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "task id" },
+        status: {
+          type: "string",
+          enum: ["IN_PROGRESS", "BLOCKED", "REVIEW", "COMPLETED", "FAILED"],
+        },
+        result: { type: "string", description: "completion result summary (required for COMPLETED)" },
+        reason: { type: "string", description: "block/failure reason" },
+        artifacts: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { kind: { type: "string" }, locator: { type: "string" }, sha256: { type: "string" } },
+            required: ["kind", "locator"],
+          },
+        },
+      },
+      required: ["task_id", "status"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_task_list",
+    description:
+      "List tasks with their status, assignee, dependencies and result. Poll-based; the runtime "
+      + "is the source of truth and a dependency-blocked task is reported as BLOCKED.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", description: "comma-separated status filter" },
+        assigned_agent: { type: "string", description: "filter by assignee" },
+        dependency: { type: "string", description: "filter by dependency task id" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_task_handoff",
+    description:
+      "Offer this task to another agent with the eight-part handoff packet. Only the current "
+      + "owner may offer; the offer transfers nothing until the named receiver accepts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "task id" },
+        to: { type: "string", description: "receiver agent id" },
+        packet: {
+          type: "object",
+          description:
+            "eight-part packet: task_context, completed_work, remaining_work, modified_files, "
+            + "relevant_decisions, known_issues, required_resources, next_recommended_action",
+        },
+        task_context: { type: "string", description: "flat packet alternative" },
+        completed_work: { type: "string" },
+        remaining_work: { type: "string" },
+        modified_files: { type: "array", items: { type: "string" } },
+        relevant_decisions: { type: "array", items: { type: "string" } },
+        known_issues: { type: "array", items: { type: "string" } },
+        required_resources: { type: "array", items: { type: "string" } },
+        next_recommended_action: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["task_id", "to"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_task_handoff_accept",
+    description:
+      "Accept a handoff offer addressed to this agent. Ownership moves at acceptance and the "
+      + "transfer is audited; no trust level, permission or resource lease moves with it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "task id" },
+        handoff_id: { type: "string", description: "optional ho_ id of the offer" },
+      },
+      required: ["task_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_decision_propose",
+    description:
+      "Propose a versioned decision. Council members only when council_id is set. The record is "
+      + "append-only and grants nothing: no trust change, no resource grant, no execution.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "short decision title" },
+        statement: { type: "string", description: "the decision statement (<= 2000 chars)" },
+        alternatives: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              option_id: { type: "string" },
+              description: { type: "string" },
+              tradeoffs: { type: "string" },
+            },
+            required: ["description"],
+          },
+        },
+        council_id: { type: "string", description: "Council that deliberates (membership required)" },
+        owner: { type: "string", description: "decision owner agent id (default: caller)" },
+        task_id: { type: "string", description: "optional related task id" },
+      },
+      required: ["title", "statement", "alternatives"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_decision_vote",
+    description:
+      "Acknowledge or object to a decision version. One vote per member per version: a replay is "
+      + "refused. Identity comes from this process's session, never from an argument.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        decision_id: { type: "string", description: "dec_ id" },
+        vote: { type: "string", enum: ["ACKNOWLEDGE", "OBJECT"] },
+        statement: { type: "string", description: "required for OBJECT: the objection text" },
+        version: { type: "integer", description: "optional version guard" },
+      },
+      required: ["decision_id", "vote"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_decision_list",
+    description: "List the latest version of every decision, including votes, objections and minority opinions.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "mesh_council_create",
+    description:
+      "Operator-authority Council creation with fixed members, threshold and quorum. Requires the "
+      + "operator authority in this process's environment. Membership cannot be changed by a decision.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "council name" },
+        members: { type: "array", items: { type: "string" }, description: "registered agent ids" },
+        threshold: { type: "string", enum: ["MAJORITY", "UNANIMOUS"] },
+        quorum: { type: "integer", description: "votes required to count (default: member count)" },
+      },
+      required: ["name", "members"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_council_list",
+    description: "List operator-managed Councils, their members, threshold and quorum.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "mesh_status",
     description:
       "Registration, presence and unacknowledged-count summary for this agent. Offline is "
@@ -336,6 +538,35 @@ export async function runMeshMcpServer(options) {
       expiresAtMs: now + Math.max(30, ttlS) * 1000,
     };
     return session;
+  }
+
+  /**
+   * Operator authority is explicit, never inferred. The MCP server reads the
+   * operator token only from its own environment (the operator launched it); it
+   * never reads the token file on behalf of an agent and never echoes the value.
+   * Without it the operator-only tools fail closed with `operator_authority_required`.
+   */
+  function operatorTokenValue() {
+    const token = process.env.USB_MESH_OPERATOR_TOKEN;
+    return typeof token === "string" && token.length > 0 ? token : null;
+  }
+
+  async function operatorApi(pathname, { method = "POST", body } = {}) {
+    const token = operatorTokenValue();
+    if (!token) {
+      return {
+        status: 0,
+        body: {
+          error: {
+            code: "unauthorized",
+            detail: "operator_authority_required",
+            message: "operator authority required for this tool",
+          },
+        },
+        text: "operator authority required",
+      };
+    }
+    return api(pathname, { method, token, body });
   }
 
   async function callTool(name, args) {
@@ -555,6 +786,228 @@ export async function runMeshMcpServer(options) {
         const response = await api(`/mesh/v1/transfers?box=${box}`, { token: active.token });
         if (response.status !== 200) throw new Error(`transfer list failed (${response.status})`);
         return { ok: true, ...response.body };
+      }
+      case "mesh_task_create": {
+        const response = await operatorApi("/mesh/v1/tasks", {
+          method: "POST",
+          body: {
+            title: args.title,
+            description: typeof args.description === "string" ? args.description : undefined,
+            task_id: typeof args.task_id === "string" ? args.task_id : undefined,
+            priority: typeof args.priority === "string" ? args.priority : undefined,
+            dependencies: Array.isArray(args.dependencies) ? args.dependencies : undefined,
+            required_capabilities: Array.isArray(args.required_capabilities)
+              ? args.required_capabilities
+              : undefined,
+            resources: Array.isArray(args.resources) ? args.resources : undefined,
+            assign_to: typeof args.assign_to === "string" ? args.assign_to : undefined,
+          },
+        });
+        if (response.status !== 201) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "task_create_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_task_assign": {
+        if (typeof args.task_id !== "string" || typeof args.agent_id !== "string") {
+          throw new Error("`task_id` and `agent_id` are required");
+        }
+        const response = await operatorApi(
+          `/mesh/v1/tasks/${encodeURIComponent(args.task_id)}/assign`,
+          {
+            method: "POST",
+            body: { agent_id: args.agent_id, reassign: args.reassign === true },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "task_assign_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_task_update": {
+        if (typeof args.task_id !== "string" || typeof args.status !== "string") {
+          throw new Error("`task_id` and `status` are required");
+        }
+        const active = await ensureSession();
+        const response = await api(
+          `/mesh/v1/tasks/${encodeURIComponent(args.task_id)}/status`,
+          {
+            method: "POST",
+            token: active.token,
+            body: {
+              status: args.status,
+              result: typeof args.result === "string" ? args.result : undefined,
+              reason: typeof args.reason === "string" ? args.reason : undefined,
+              artifacts: Array.isArray(args.artifacts) ? args.artifacts : undefined,
+            },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "task_update_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_task_list": {
+        const active = await ensureSession();
+        const params = new URLSearchParams();
+        if (typeof args.status === "string") params.set("status", args.status);
+        if (typeof args.assigned_agent === "string") params.set("assigned_agent", args.assigned_agent);
+        if (typeof args.dependency === "string") params.set("dependency", args.dependency);
+        const suffix = params.toString().length > 0 ? `?${params.toString()}` : "";
+        const response = await api(`/mesh/v1/tasks${suffix}`, { token: active.token });
+        if (response.status !== 200) throw new Error(`task list failed (${response.status})`);
+        return { ok: true, ...response.body, degraded: "polling" };
+      }
+      case "mesh_task_handoff": {
+        if (typeof args.task_id !== "string" || typeof args.to !== "string") {
+          throw new Error("`task_id` and `to` are required");
+        }
+        const active = await ensureSession();
+        const packet = args.packet !== undefined && args.packet !== null && typeof args.packet === "object"
+          ? args.packet
+          : {
+            task_context: args.task_context,
+            completed_work: args.completed_work,
+            remaining_work: args.remaining_work,
+            modified_files: args.modified_files,
+            relevant_decisions: args.relevant_decisions,
+            known_issues: args.known_issues,
+            required_resources: args.required_resources,
+            next_recommended_action: args.next_recommended_action,
+          };
+        const response = await api(
+          `/mesh/v1/tasks/${encodeURIComponent(args.task_id)}/handoff`,
+          {
+            method: "POST",
+            token: active.token,
+            body: {
+              to: args.to,
+              packet,
+              reason: typeof args.reason === "string" ? args.reason : undefined,
+            },
+          },
+        );
+        if (response.status !== 201) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "handoff_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_task_handoff_accept": {
+        if (typeof args.task_id !== "string") throw new Error("`task_id` is required");
+        const active = await ensureSession();
+        const response = await api(
+          `/mesh/v1/tasks/${encodeURIComponent(args.task_id)}/accept-handoff`,
+          {
+            method: "POST",
+            token: active.token,
+            body: { handoff_id: typeof args.handoff_id === "string" ? args.handoff_id : undefined },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "handoff_accept_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_decision_propose": {
+        const active = await ensureSession();
+        const response = await api("/mesh/v1/decisions", {
+          method: "POST",
+          token: active.token,
+          body: {
+            title: args.title,
+            statement: args.statement,
+            alternatives: args.alternatives,
+            council_id: typeof args.council_id === "string" ? args.council_id : undefined,
+            owner: typeof args.owner === "string" ? args.owner : undefined,
+            task_id: typeof args.task_id === "string" ? args.task_id : undefined,
+          },
+        });
+        if (response.status !== 201) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "decision_propose_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_decision_vote": {
+        if (typeof args.decision_id !== "string" || typeof args.vote !== "string") {
+          throw new Error("`decision_id` and `vote` are required");
+        }
+        const active = await ensureSession();
+        const action = args.vote === "OBJECT" ? "object" : "vote";
+        const response = await api(
+          `/mesh/v1/decisions/${encodeURIComponent(args.decision_id)}/${action}`,
+          {
+            method: "POST",
+            token: active.token,
+            body: {
+              vote: args.vote,
+              statement: typeof args.statement === "string" ? args.statement : undefined,
+              version: typeof args.version === "number" ? args.version : undefined,
+            },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "decision_vote_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_decision_list": {
+        const active = await ensureSession();
+        const response = await api("/mesh/v1/decisions", { token: active.token });
+        if (response.status !== 200) throw new Error(`decision list failed (${response.status})`);
+        return { ok: true, ...response.body, degraded: "polling" };
+      }
+      case "mesh_council_create": {
+        const response = await operatorApi("/mesh/v1/councils", {
+          method: "POST",
+          body: {
+            name: args.name,
+            members: args.members,
+            threshold: typeof args.threshold === "string" ? args.threshold : undefined,
+            quorum: typeof args.quorum === "number" ? args.quorum : undefined,
+          },
+        });
+        if (response.status !== 201) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "council_create_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_council_list": {
+        const active = await ensureSession();
+        const response = await api("/mesh/v1/councils", { token: active.token });
+        if (response.status !== 200) throw new Error(`council list failed (${response.status})`);
+        return { ok: true, ...response.body, degraded: "polling" };
       }
       case "mesh_status": {
         const info = daemonInfo();

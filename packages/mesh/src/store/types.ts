@@ -10,7 +10,9 @@ import type {
   LockMode,
   LockStatus,
   PresenceState,
+  Priority,
   ResourceType,
+  TaskStatus,
   TrustLevel,
 } from "../protocol/enums.js";
 import type { AckStatus, ChannelKind, ConversationKind } from "../protocol/messages.js";
@@ -183,6 +185,165 @@ export interface TransferRecord extends TransferManifest {
   accepted_by: string | null;
 }
 
+/** One artifact reference attached to a task result (locator, never the body). */
+export interface TaskArtifact {
+  kind: string;
+  locator: string;
+  sha256: string | null;
+}
+
+/** A task's completion payload (schema.md §3.11 `result` jsonb). */
+export interface TaskResult {
+  summary: string;
+  detail?: string | null;
+}
+
+/** Recorded partial-completion policy: a lost owner blocks, never reassigns (phase 4). */
+export type AgentLostPolicy = "BLOCKED";
+
+/** A task record (schema.md §3.11) with the phase-4 registry fields. */
+export interface TaskRecord {
+  task_id: string;
+  project_id: string;
+  workspace_id: string;
+  title: string;
+  description: string | null;
+  assigned_agent: string | null;
+  priority: Priority;
+  status: TaskStatus;
+  /** Directed dependency edges: this task waits for every id here. */
+  dependencies: string[];
+  required_capabilities: string[];
+  resources: string[];
+  created_by: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  result: TaskResult | null;
+  artifacts: TaskArtifact[];
+  blocking_reason: string | null;
+  /** The recorded (not inferred) policy applied when the owner disappears. */
+  on_agent_lost: AgentLostPolicy;
+  /** True once the policy actually fired for this task. */
+  agent_lost: boolean;
+  version: number;
+  updated_at: string;
+}
+
+/** The PRD's eight-part handoff packet (protocol.md §6.4). */
+export interface HandoffPacket {
+  task_context: string;
+  completed_work: string;
+  remaining_work: string;
+  modified_files: string[];
+  relevant_decisions: string[];
+  known_issues: string[];
+  required_resources: string[];
+  next_recommended_action: string;
+}
+
+export type HandoffPhase = "OFFERED" | "ACCEPTED" | "DECLINED" | "EXPIRED";
+
+/** A task transfer offer (schema.md §3.13). */
+export interface HandoffRecord {
+  handoff_id: string;
+  task_id: string;
+  from_agent_id: string;
+  to_agent_id: string;
+  phase: HandoffPhase;
+  packet: HandoffPacket;
+  reason: string | null;
+  created_at: string;
+  expires_at: string;
+  responded_at: string | null;
+  final_packet_hash: string | null;
+}
+
+export type DecisionStatus = "PROPOSED" | "ACKNOWLEDGED" | "DISPUTED" | "SUPERSEDED";
+export type DecisionVoteKind = "ACKNOWLEDGE" | "OBJECT";
+export type CouncilThreshold = "MAJORITY" | "UNANIMOUS";
+
+export interface DecisionAlternative {
+  option_id: string;
+  description: string;
+  tradeoffs?: string | null;
+}
+
+export interface DecisionVote {
+  agent_id: string;
+  vote: DecisionVoteKind;
+  statement: string | null;
+  voted_at: string;
+  /** The version this vote was cast on; a vote never moves across versions. */
+  version: number;
+}
+
+export interface DecisionObjection {
+  agent_id: string;
+  statement: string;
+  at: string;
+  version: number;
+  /** True when the opinion was carried forward by a supersede. */
+  inherited: boolean;
+}
+
+/**
+ * The Council's hard non-bypass statement, stored on every version so a reader
+ * never has to infer it: deliberation produces a record, never an effect.
+ */
+export interface DecisionAuthority {
+  record_only: true;
+  grants_trust: false;
+  grants_resources: false;
+  overrides_operator: false;
+  executes_action: false;
+}
+
+/** One immutable version of a decision (schema.md §3.14). */
+export interface DecisionVersionRecord {
+  decision_id: string;
+  version: number;
+  council_id: string | null;
+  title: string;
+  proposal: string;
+  statement: string;
+  alternatives: DecisionAlternative[];
+  owner: string;
+  status: DecisionStatus;
+  votes: DecisionVote[];
+  acks: string[];
+  objections: DecisionObjection[];
+  minority_opinions: DecisionObjection[];
+  /** `<decision_id>@v<N>` of the version this one replaces. */
+  supersedes: string | null;
+  superseded_by: string | null;
+  /** True when quorum + threshold were met by acknowledgements. */
+  passed: boolean;
+  quorum: number;
+  threshold: CouncilThreshold;
+  /** Membership size snapshot at proposal time (threshold math is not retroactive). */
+  member_count: number;
+  authority: DecisionAuthority;
+  content_hash: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  task_id: string | null;
+  project_id: string | null;
+}
+
+/** An operator-managed Council (phase 4). Membership and threshold are operator-only. */
+export interface CouncilRecord {
+  council_id: string;
+  name: string;
+  members: string[];
+  threshold: CouncilThreshold;
+  quorum: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface MeshState {
   store_schema_version: 1;
   workspace_id: string;
@@ -200,6 +361,12 @@ export interface MeshState {
   locks: Record<string, ResourceLockRecord>;
   conflicts: Record<string, ConflictRecord>;
   transfers: Record<string, TransferRecord>;
+  /** Phase 4: task registry, handoff offers and the decision/Council surface. */
+  tasks: Record<string, TaskRecord>;
+  handoffs: Record<string, HandoffRecord>;
+  /** Every version of every decision, ascending; history is never deleted. */
+  decisions: Record<string, DecisionVersionRecord[]>;
+  councils: Record<string, CouncilRecord>;
   /** Last assigned scope sequence per ordering scope. */
   scope_seqs: Record<string, number>;
   counts: {
@@ -214,6 +381,11 @@ export interface MeshState {
     locks_active: number;
     conflicts_open: number;
     transfers: number;
+    tasks: number;
+    tasks_open: number;
+    handoffs_open: number;
+    decisions: number;
+    councils: number;
   };
 }
 
@@ -261,6 +433,10 @@ export interface SnapshotEntities {
   locks: Record<string, ResourceLockRecord>;
   conflicts: Record<string, ConflictRecord>;
   transfers: Record<string, TransferRecord>;
+  tasks: Record<string, TaskRecord>;
+  handoffs: Record<string, HandoffRecord>;
+  decisions: Record<string, DecisionVersionRecord[]>;
+  councils: Record<string, CouncilRecord>;
   scope_seqs: Record<string, number>;
   counts: MeshState["counts"];
 }

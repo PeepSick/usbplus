@@ -38,6 +38,11 @@ const savedEnv = {
 
 const EXPECTED_TOOLS = [
   "mesh_ack",
+  "mesh_council_create",
+  "mesh_council_list",
+  "mesh_decision_list",
+  "mesh_decision_propose",
+  "mesh_decision_vote",
   "mesh_heartbeat",
   "mesh_inbox",
   "mesh_lock",
@@ -46,6 +51,12 @@ const EXPECTED_TOOLS = [
   "mesh_resources",
   "mesh_send",
   "mesh_status",
+  "mesh_task_assign",
+  "mesh_task_create",
+  "mesh_task_handoff",
+  "mesh_task_handoff_accept",
+  "mesh_task_list",
+  "mesh_task_update",
   "mesh_transfer_list",
   "mesh_transfer_send",
   "mesh_unlock",
@@ -222,11 +233,11 @@ afterAll(async () => {
 }, 30_000);
 
 describe("MCP tool surface", () => {
-  it("exposes exactly the twelve mesh_* tools and no usb_* tool", async () => {
+  it("exposes exactly the twenty-three mesh_* tools and no usb_* tool", async () => {
     const response = await mcp.request("tools/list", {});
     const tools = Array.isArray(response.result?.tools) ? response.result.tools : [];
     const names = tools.map((tool) => String((tool as Record<string, unknown>).name));
-    expect(names).toHaveLength(12);
+    expect(names).toHaveLength(23);
     expect([...names].sort()).toEqual([...EXPECTED_TOOLS].sort());
     expect(names.every((name) => name.startsWith("mesh_"))).toBe(true);
     expect(names.some((name) => name.startsWith("usb_"))).toBe(false);
@@ -243,10 +254,24 @@ describe("MCP tool surface", () => {
     expect(usbTool.isError).toBe(true);
     expect(usbTool.text).toMatch(/unknown tool/i);
 
-    // A phase-4 tool must not exist yet: the surface is additive per phase.
-    const futureTool = await mcp.callTool("mesh_task_create", {});
+    // A phase-5 tool must not exist yet: the surface is additive per phase.
+    const futureTool = await mcp.callTool("mesh_ui_state", {});
     expect(futureTool.isError).toBe(true);
     expect(futureTool.text).toMatch(/unknown tool/i);
+
+    // The operator-authority tools are exposed but fail closed in this process:
+    // no operator authority was delegated, so no task or Council is created.
+    const created = await mcp.callTool("mesh_task_create", { title: "should not exist" });
+    expect(created.isError).toBe(true);
+    expect(created.value.ok).toBe(false);
+    expect(created.value.error).toMatchObject({
+      code: "unauthorized",
+      detail: "operator_authority_required",
+    });
+    const council = await mcp.callTool("mesh_council_create", { name: "nope", members: [] });
+    expect(council.isError).toBe(true);
+    expect(council.value.ok).toBe(false);
+    expect(council.value.error).toMatchObject({ detail: "operator_authority_required" });
   });
 
   it("fails closed without a live daemon/session", async () => {

@@ -152,6 +152,19 @@ supersedes without deleting history.
 **CI:** `cli` job. **Depends on:** phases 1–3 for trust, events and lock-backed resources.
 **Risk:** medium. **Rollback:** revert; task state stays readable by the prior schema version.
 
+**Status (2026-12-14): implemented.** `packages/mesh/src/tasks/*` (task registry, dependency
+DAG with event-driven unblocking, owner-only transitions, false-completion refusal, the
+eight-part handoff, recorded `on_agent_lost: BLOCKED` policy) and
+`packages/mesh/src/decisions/*` (append-only versioned decisions, operator-managed Councils,
+one vote per member per version, quorum/threshold, retained minority opinions, hard non-bypass
+rules) are wired into the daemon, client, CLI, MCP surface and WebSocket event feed. Evidence:
+`node scripts/check-mesh-4.mjs` (gate plus every suite bullet above, three simulated transport
+clients, 34 checks) and the two new adversarial suites (`task-execution`, `council`) in the
+now 10-suite runner, which refuses `FAIL`/`INCOMPLETE`. The gate text above is unchanged.
+Deliberately deferred: Command Center UI and task/decision screens (phase 5), adapter claims
+(phase 6), auto-assignment heuristics, project registry, cancel cascades and any execution or
+remediation authority. A Council decision is a record and never executes an action.
+
 ## Phase 5 — Command Center UI
 
 **PRD §13 gate (verbatim):** "Kullanıcı bütün ajanları tek arayüzden izleyebilmeli, mesajlarını
