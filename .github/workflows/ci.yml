@@ -166,7 +166,7 @@ jobs:
         # manifests carry size + SHA-256. Simulated clients only.
         run: node scripts/check-mesh-3.mjs
 
-      - name: Agent Mesh adversarial security suites (8 suites: identity, authorization, audit, replay, recovery, MCP, locks, workspace)
+      - name: "Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP, locks, workspace)"
         # USB+ mesh suites, NOT the frozen AEL baseline. Real daemon/store/audit
         # and a real stdio MCP server; simulated clients only. Blocks merge on
         # FAIL or INCOMPLETE (anything except PASS exits non-zero).
