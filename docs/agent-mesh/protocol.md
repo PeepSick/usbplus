@@ -338,3 +338,132 @@ Deliberate phase-2 limits, stated so the wire contract is not over-read:
 - BROADCAST is not trust-gated yet: no registration path reaches `VERIFIED` in phase 2, so blocking on trust would make the mode dead code. It is rate-limited to 5/min per agent and will be trust-gated when trust levels become assignable.
 - SUPERVISOR messages are stored and visible to the operator (operator token on `GET /mesh/v1/messages`); the operator UI is phase 5.
 - `ACKNOWLEDGEMENT` over MCP is the `mesh_ack` tool; no new message type is added and the 21 frozen types are unchanged. The existing `usb_*` MCP tools are untouched (D11).
+
+## 14. Implemented in phase 3
+
+Phase 3 implements the resource/lock surface of §4.3 and the lease state machine of §6.3 for
+the local daemon. It is additive: the 21 message types, the envelope and the phase-1/2 delivery
+semantics are unchanged.
+
+### 14.1 Resource identity and binding
+
+A resource is addressed by its canonical id `"<kind>:<value>"`; the wire `resource_type` is
+derived from `<kind>` and is never sent twice:
+
+| `resource_type` | id prefix | Example | Value rules |
+|---|---|---|---|
+| `FILE` | `file:` | `file:src/auth.ts` | workspace-relative path; no absolute path, no `..`, no symlink component |
+| `DIRECTORY` | `directory:` | `directory:src` | same as FILE |
+| `PORT` | `port:` | `port:3000` | integer 1–65535 |
+| `PROCESS` | `process:` | `process:pid:4242` | `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}` |
+| `DATABASE` | `database:` | `database:app/public` | name or name/schema |
+| `GIT_BRANCH` | `git-branch:` | `git-branch:feat/mesh` | Git ref rules; no `..`, no `~^:?*[\`, no trailing `.lock` |
+| `WORKTREE` | `worktree:` | `worktree:wt/phase-3` | workspace-relative path |
+| `TEST_ENVIRONMENT` | `test-environment:` | `test-environment:node-20` | restricted token (no traversal) |
+| `BUILD_ENVIRONMENT` | `build-environment:` | `build-environment:ci-linux` | restricted token (no traversal) |
+| `CUSTOM_RESOURCE` | `custom:` | `custom:design-doc` | restricted token (no traversal) |
+
+`FILE`, `DIRECTORY` and `WORKTREE` values are resolved against the **requesting agent's**
+workspace (see §14.4); the daemon refuses a value that would leave it before any lease is
+granted. The canonical id is also the coordination key: two agents that both claim
+`file:src/auth.ts` contend on one lock even though each has a private workspace root.
+
+### 14.2 Lock decisions
+
+- The compatibility matrix of §6.3 is enforced exactly: `READ`/`SHARED` coexist, `WRITE` and
+  `EXCLUSIVE` are single-holder and exclude every mode including themselves.
+- **Phase-3 trust rule:** `WRITE` is allowed for any registered agent, including `UNTRUSTED`,
+  because it is lease-bound (default 120 s, explicit renewal, never auto-renewed).
+  `EXCLUSIVE` requires `trust_level >= VERIFIED` and only the operator can raise a trust level;
+  an agent can never self-elevate. This narrows §5/§12 ("`EXCLUSIVE`/`WRITE` … require
+  `VERIFIED`+") to `EXCLUSIVE` only; the deviation is recorded here so it is not mistaken for
+  the frozen rule.
+- Acquisition is one synchronous critical section in the lock manager: it expires due leases,
+  checks compatibility and appends the grant before returning, so simultaneous requests have
+  exactly one winner.
+- A grant carries `fence`, strictly increasing per resource across every earlier grant
+  (including released and expired ones). Renewal keeps the fence. After expiry the old
+  `lock_id` is no longer live, so a stale holder's `renew` is refused with
+  `lease_expired`/`stale_holder`; a presented fence lower than the live one is
+  `lease_expired`/`fence_stale`.
+- **Lazy expiry, no reaper:** nothing sweeps leases in the background. Every lock operation and
+  every resource/conflict read first expires the leases whose `expires_at <= now` by appending
+  `lock.expired`; the transition is idempotent and happens exactly once per lease.
+- `READ` and `SHARED` leases do not block each other; a lease never outlives the daemon's
+  clock, and the client's clock is never used for lease math.
+
+### 14.3 Conflicts
+
+A refused request appends `conflict.opened` (requester, holders, resource, requested mode,
+`created_at`, `conflict_kind: LOCK`) and stores a protocol `CONFLICT` message addressed to each
+holder (`resolution: REFUSED`), which the holder sees in history and over the socket. The HTTP
+refusal is `409`, code `conflict`, and carries `conflict`, `holders` and `holder_agent_id` so a
+client can name the owner without a second read. Operator resolutions are `deny`
+(`DENIED`/`DENY`), `revoke_holder` (revokes the holder's live lease(s), `RESOLVED`/
+`REVOKE_HOLDER`) and `queue` (`QUEUED`/`QUEUE`); every resolution is audited.
+
+### 14.4 Workspace and transfers
+
+Each agent gets `~/.usb-mesh/<workspace>/agents/<agent-dir>/` (0700; `:` in the agent id is
+mapped to `_`) plus one `shared/` directory. Registration creates the directory and appends
+`workspace.registered` once. Confinement is fail-closed: absolute paths, `..`, NUL bytes, a
+resolved target outside the root and any symlinked component are refused for reads and writes;
+an agent's resolved path must be inside its own root or `shared/`. There is no API that reads
+another agent's root.
+
+Transfers use `usb-mesh-transfer/v1`:
+
+```json
+{"schema":"usb-mesh-transfer/v1","manifest_id":"msg_...","message_id":"msg_...",
+ "workspace_id":"ws_...","sender_agent_id":"usb-mesh:...","recipient_agent_ids":["usb-mesh:..."],
+ "recipient_agent_id":"usb-mesh:...","original_name":"report.txt","size":21,
+ "sha256":"<hex>","created_at":"2026-12-13T...Z","status":"CREATED"}
+```
+
+The daemon copies the sender's file (≤ 25 MB, never truncated) into each recipient's
+`incoming/<message_id>/` with temp-file + fsync + rename, writes the manifest beside it, appends
+`transfer.created` and audits it. The recipient lists (`inbox`/`sent`), verifies and accepts
+(`transfer.accepted`); an id that is not a registered member of this workspace is refused with
+`not_member`/`unknown_recipient` (no cross-workspace transfer). A sender can only transfer a
+path inside its own workspace.
+
+### 14.5 Bindings added in phase 3
+
+HTTP (agent session unless marked operator):
+
+| Method and path | Purpose |
+|---|---|
+| `POST /mesh/v1/agents/{agent_id}/trust` | operator trust change (`RESTRICTED`/`VERIFIED`/`TRUSTED`), audited as `agent.trust_changed` |
+| `GET /mesh/v1/workspace` | this agent's workspace path, creation time, entries and shared path |
+| `GET /mesh/v1/workspaces` | operator view of all agent workspaces |
+| `GET /mesh/v1/resources` | resources with live leases, holders, modes, fences |
+| `POST /mesh/v1/resources/request` | request a lease (`resource_id`, `mode`, `lease_ms`/`lease_duration`, `reason`) |
+| `POST /mesh/v1/resources/{resource_id}/renew` | renew before expiry (holder only) |
+| `POST /mesh/v1/resources/{resource_id}/release` | release (holder only) |
+| `POST /mesh/v1/resources/{resource_id}/force-unlock` | operator revoke of every live lease, audited |
+| `GET /mesh/v1/conflicts` | operator conflict list |
+| `POST /mesh/v1/conflicts/{conflict_id}/resolve` | operator `deny`/`revoke_holder`/`queue` |
+| `POST /mesh/v1/transfers`, `GET /mesh/v1/transfers` | send/list managed transfers |
+| `POST /mesh/v1/transfers/{transfer_id}/accept` | recipient accept |
+
+WebSocket frames: `lock` (`{resource_id, mode, lease_ms, reason}` → `lock_result`),
+`unlock` (`{resource_id, lock_id}` → `unlock_result`), `renew` (`{resource_id, lock_id,
+lease_ms, fence}` → `renew_result`), and `subscribe` with `scopes: [{kind: "RESOURCE" |
+"LOCK" | "CONFLICT" | "TRANSFER" | "WORKSPACE" | …}]` to filter the `event` frames. A
+connection that sends no `subscribe` keeps the phase-1/2 behaviour of receiving every
+broadcast event. The phase-3 MCP tools are `mesh_lock`, `mesh_unlock`, `mesh_renew`,
+`mesh_resources`, `mesh_transfer_send`, `mesh_transfer_list` (12 `mesh_*` tools in total).
+
+### 14.6 Deliberate phase-3 limits
+
+- Leases are **advisory**: a lock cannot bind a tool that does not speak the mesh. The daemon
+  never claims enforcement over files it does not own and never kills a process or remediates
+  a conflict (non-scope).
+- Lease state is rebuilt from the event log on restart, but a lease does not survive as an
+  obligation: the plan treats locks as runtime state, so a restart is allowed to expire them
+  lazily rather than resurrecting ownership.
+- The "heartbeat within 30 s" precondition for `EXCLUSIVE` (§6.3) is not enforced yet; trust
+  is. Presence-tied early release (`DISCONNECTED` caps `expires_at`) is deferred with it.
+- `queue` resolution records the decision; it does not implement a waiter queue (phase 4
+  schedules work). `deny` and `revoke_holder` are final for the recorded conflict.
+

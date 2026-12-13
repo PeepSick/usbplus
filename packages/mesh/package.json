@@ -1,7 +1,7 @@
 {
   "name": "@peepsick/usb-mesh",
   "version": "0.1.0",
-  "description": "USB Agent Mesh core runtime (phases 1-2): protocol envelopes, Ed25519 agent identity, append-only FileStore, local daemon with presence/heartbeat and a SHA-256 audit chain, plus direct/team messaging with acknowledgement, retry, dead-letter and history paging. No vendor agent support yet.",
+  "description": "USB Agent Mesh core runtime (phases 1-3): protocol envelopes, Ed25519 agent identity, append-only FileStore, local daemon with presence/heartbeat and a SHA-256 audit chain, direct/team messaging with acknowledgement/retry/dead-letter, confined per-agent workspaces with managed transfers, and resource locks with leases, fencing and operator-resolvable conflicts. No vendor agent support yet.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

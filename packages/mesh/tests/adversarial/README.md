@@ -39,7 +39,9 @@ model-behaviour guarantee.
 | `audit-integrity.test.ts` | modified audit record, deleted audit line, operator-token leakage into audit/event/discovery files, clean-chain baseline |
 | `event-replay.test.ts` | ordered cursor replay, `message_id` idempotency, tampered envelope never stored, per-scope ordering instead of global |
 | `recovery.test.ts` | restart to an identical snapshot/state, real SIGKILL + restart with exactly-once handler effect after resend, torn tail truncation |
-| `mcp-tools.test.ts` | exactly six `mesh_*` tools, no `usb_*` tool, fail-closed without a live daemon, no operator/session token in tool output |
+| `mcp-tools.test.ts` | exactly twelve `mesh_*` tools (no `usb_*` tool, no phase-4 tool), fail-closed without a live daemon, no operator/session token in tool output |
+| `resource-locks.test.ts` | two writers on one file (holder named in the refusal), SHARED/READ coexistence, trust-gated EXCLUSIVE and self-service refusal, lazy lease expiry, stale renew + fencing, simultaneous requests (exactly one winner), conflict record/`CONFLICT` message/operator resolutions, operator-only force-unlock, ten resource kinds, traversal/absolute/symlink refusal, WS lock/renew/unlock frames |
+| `workspace-isolation.test.ts` | per-agent workspace registration, traversal/absolute/NUL/cross-agent scope refusal, symlink escape refusal for read and write, transfer manifest SHA-256/size and atomic copy, recipient accept events, cross-workspace and out-of-workspace source refusal, 25 MB limit |
 
 ## Run
 
@@ -55,7 +57,7 @@ The runner builds `packages/mesh`, runs Vitest with
 `artifacts/security/agent-mesh-adversarial-report.json`.
 
 Verdict rules: `FAIL` if any test fails or any critical failure is recorded;
-`INCOMPLETE` if results are missing, any of the six suites is missing/empty, or
+`INCOMPLETE` if results are missing, any of the eight suites is missing/empty, or
 any test is skipped; `PASS` only when failed = 0, skipped = 0, there are no
-critical failures and all six suites are present. Anything other than `PASS`
+critical failures and all eight suites are present. Anything other than `PASS`
 exits non-zero and blocks merge. `INCOMPLETE` is never reported as `PASS`.
