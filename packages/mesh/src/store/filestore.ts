@@ -33,6 +33,7 @@ import { reduceEvents, snapshotEntities } from "./reducer.js";
 import type {
   AppendEventInput,
   ChainVerification,
+  DeadLetterRecord,
   FileSnapshot,
   MeshEvent,
   MeshState,
@@ -407,6 +408,47 @@ export class FileStore implements MeshStore {
     for (const [name, value] of Object.entries(indexes)) {
       atomicWriteFile0600(path.join(this.indexesDir, `${name}.json`), `${JSON.stringify(value, null, 2)}\n`);
     }
+  }
+
+  // --- dead letters ---------------------------------------------------------
+
+  get deadLettersPath(): string {
+    return path.join(this.stateDir, "deadletters.jsonl");
+  }
+
+  /**
+   * Append one dead-letter row and fsync it. Dead letters are a durable index
+   * over the event log (schema.md §6), kept even though the log already carries
+   * `message.dead_lettered`; replay from it is an explicit operator action.
+   */
+  appendDeadLetter(record: DeadLetterRecord): void {
+    const file = this.deadLettersPath;
+    const fd = fs.openSync(file, "a", 0o600);
+    try {
+      fs.writeSync(fd, `${JSON.stringify(record)}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  readDeadLetters(): DeadLetterRecord[] {
+    let text: string;
+    try {
+      text = fs.readFileSync(this.deadLettersPath, "utf8");
+    } catch {
+      return [];
+    }
+    const out: DeadLetterRecord[] = [];
+    for (const line of text.split("\n")) {
+      if (line.trim().length === 0) continue;
+      try {
+        out.push(JSON.parse(line) as DeadLetterRecord);
+      } catch {
+        // A torn dead-letter tail is not authoritative; the event log is.
+      }
+    }
+    return out;
   }
 
   // --- daemon lock ----------------------------------------------------------

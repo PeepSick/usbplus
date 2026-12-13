@@ -24,10 +24,13 @@ import { verifyEnvelopeProvenance, verifyRegistrationProof } from "../identity/s
 import { publicKeyFromStored } from "../identity/signing.js";
 import { tokenFromAuthorizationHeader, tokenMatches } from "../identity/session.js";
 import {
+  ACK_SCHEMA,
+  CHANNELS_SCHEMA,
   DAEMON_AGENT_ID,
   DAEMON_VERSION,
   ERROR_SCHEMA,
   LIMITS,
+  MESSAGES_SCHEMA,
   MESH_PROTOCOL_VERSION,
   OPERATOR_AGENT_ID,
   STATE_SCHEMA,
@@ -41,11 +44,31 @@ import type { Envelope } from "../protocol/envelope.js";
 import { MeshError } from "../protocol/errors.js";
 import type { PresenceState } from "../protocol/enums.js";
 import { isMessageType } from "../protocol/message-types.js";
+import type { AckStatus, ChannelKind, RecipientClassification } from "../protocol/messages.js";
+import {
+  classifyRecipient,
+  defaultExpiryIso,
+  effectiveAckRequired,
+  isAckStatus,
+  scopeKeyFor,
+} from "../protocol/messages.js";
 import { validateEnvelope } from "../protocol/validate.js";
+import { newChannelId, nowIso } from "../protocol/ids.js";
 import { isPresenceState, PresenceTracker } from "./presence.js";
 import { HeartbeatScheduler } from "./heartbeat.js";
 import { RateLimiter } from "./rate-limit.js";
 import { EventBus } from "./bus.js";
+import {
+  canAcknowledge,
+  deliveryScheduler,
+  isAwaitingAck,
+  isInboxItem,
+  isVisibleTo,
+  nextAttemptAtIso,
+  resolveDeliveryPolicy,
+  retryDelayMs,
+  type DeliveryPolicy,
+} from "./delivery.js";
 import {
   DaemonLockedError,
   openFileStore,
@@ -54,8 +77,14 @@ import {
 import { acquireDaemonLock as acquireLockFile, releaseDaemonLock as releaseLockFile } from "../store/lock.js";
 import { defaultStateRoot, fileBytes } from "../store/fsutil.js";
 import { readOperatorToken, resolveStateDir } from "../store/workspace.js";
-import { nowIso } from "../protocol/ids.js";
-import type { MeshEvent, MeshState } from "../store/types.js";
+import type {
+  ChannelRecord,
+  DeadLetterRecord,
+  MessageAckRecord,
+  MessageRecord,
+  MeshEvent,
+  MeshState,
+} from "../store/types.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
 
@@ -72,6 +101,8 @@ export interface DaemonOptions {
   sessionTtlMs?: number;
   operatorToken?: string;
   daemonVersion?: string;
+  /** Delivery policy: retry/backoff/dead-letter. Suites shrink it; defaults are protocol defaults. */
+  delivery?: Partial<DeliveryPolicy>;
   /** Caller-pinned publisher keys for signed adapter manifests (phase 6). */
   trustedPublishers?: Map<string, string>;
 }
@@ -127,6 +158,15 @@ interface ConnectionState {
   cursor: string;
 }
 
+interface IngestResult {
+  deduped: boolean;
+  messageId: string | null;
+  logSeq: number | null;
+  scopeSeq: number | null;
+  channelKind: ChannelKind | null;
+  deliveryStatus: string | null;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -155,14 +195,17 @@ export class MeshDaemon implements DaemonHandle {
   private readonly sessions = new SessionManager();
   private readonly connections = new Map<WebSocket, ConnectionState>();
   private readonly messageLimiter = new RateLimiter(LIMITS.messages_per_second, 1000);
+  private readonly broadcastLimiter = new RateLimiter(LIMITS.broadcast_per_minute, 60_000);
   private readonly registrationLimiter = new RateLimiter(LIMITS.registration_per_minute, 60_000);
   private readonly operatorLimiter = new RateLimiter(60, 60_000);
   private readonly nonceSeen = new Map<string, number>();
+  private readonly deliveryPolicy: DeliveryPolicy;
   private readonly trustedPublishers: Map<string, string>;
   private readonly server: http.Server;
   private readonly wss: WebSocketServer;
   private readonly unsubscribeBus: () => void;
   private readonly sweepScheduler: HeartbeatScheduler;
+  private readonly deliverySweepScheduler: HeartbeatScheduler;
   private readonly lockScheduler: HeartbeatScheduler;
   private stopped = false;
   private stopPromise: Promise<void> | null = null;
@@ -189,6 +232,7 @@ export class MeshDaemon implements DaemonHandle {
     this.stateDir = store.stateDir;
     this.operatorTokenHash = operatorTokenHash;
     this.trustedPublishers = options.trustedPublishers ?? new Map();
+    this.deliveryPolicy = resolveDeliveryPolicy(options.delivery);
     this.bus = new EventBus(store);
     this.tracker = new PresenceTracker(store.state(), this.startedAtMs, this.options.heartbeatTtlMs);
     this.unsubscribeBus = this.bus.subscribe((event) => this.broadcast(event));
@@ -200,6 +244,7 @@ export class MeshDaemon implements DaemonHandle {
       this.handleUpgrade(request, socket as Socket, head);
     });
     this.sweepScheduler = new HeartbeatScheduler(this.options.heartbeatSweepMs, () => this.sweep());
+    this.deliverySweepScheduler = deliveryScheduler(this.deliveryPolicy, () => this.sweepDelivery());
     this.lockScheduler = new HeartbeatScheduler(10_000, () => this.store.refreshDaemonLock());
   }
 
@@ -306,6 +351,7 @@ export class MeshDaemon implements DaemonHandle {
       }
       daemon.closeStaleSessions();
       daemon.sweepScheduler.start();
+      daemon.deliverySweepScheduler.start();
       daemon.lockScheduler.start();
       return daemon;
     } catch (error) {
@@ -462,6 +508,7 @@ export class MeshDaemon implements DaemonHandle {
     if (this.stopped) return;
     this.stopped = true;
     this.sweepScheduler.stop();
+    this.deliverySweepScheduler.stop();
     this.lockScheduler.stop();
     this.unsubscribeBus();
 
@@ -575,6 +622,22 @@ export class MeshDaemon implements DaemonHandle {
 
       if (method === "GET" && pathname === "/mesh/v1/messages") {
         this.handleReadMessages(url, request, response);
+        return;
+      }
+
+      const ackRoute = /^\/mesh\/v1\/messages\/([^/]+)\/ack$/.exec(pathname);
+      if (method === "POST" && ackRoute) {
+        await this.handleAckHttp(decodeURIComponent(ackRoute[1]), request, response);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/channels") {
+        await this.handleCreateChannel(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/channels") {
+        this.handleListChannels(request, response);
         return;
       }
 
@@ -806,7 +869,113 @@ export class MeshDaemon implements DaemonHandle {
       deduped: result.deduped,
       message_id: result.messageId,
       log_seq: result.logSeq,
+      scope_seq: result.scopeSeq,
+      channel_kind: result.channelKind,
+      delivery_status: result.deliveryStatus,
       cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleAckHttp(
+    messageId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const status: AckStatus = isAckStatus(input.status) ? input.status : "RECEIVED";
+    const code = typeof input.code === "string" ? input.code.slice(0, 64) : null;
+    const note = typeof input.note === "string" ? input.note.slice(0, 200) : null;
+    const result = this.ackMessage(session, messageId, status, code, note);
+    this.sendJson(response, 200, {
+      schema: ACK_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      message_id: messageId,
+      deduped: result.deduped,
+      delivery_status: "ACKED",
+      ack: result.ack,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleCreateChannel(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const kind = input.kind === undefined ? "TEAM_CHANNEL" : input.kind;
+    if (kind !== "TEAM_CHANNEL") {
+      throw new MeshError("invalid_envelope", "channel_kind_unsupported");
+    }
+    const state = this.store.state();
+    const members = new Set<string>([session.agent_id]);
+    if (input.members !== undefined) {
+      if (!Array.isArray(input.members)) throw new MeshError("invalid_envelope", "channel_members_invalid");
+      for (const member of input.members) {
+        if (typeof member !== "string" || !state.agents[member]) {
+          throw new MeshError("not_member", "channel_member_unknown");
+        }
+        members.add(member);
+      }
+    }
+    if (members.size > 20) throw new MeshError("invalid_envelope", "channel_members_too_many");
+    const channelId = input.channel_id === undefined ? newChannelId() : input.channel_id;
+    if (typeof channelId !== "string" || !/^ch_[0-9A-HJKMNP-TV-Z]{26}$/.test(channelId)) {
+      throw new MeshError("invalid_envelope", "channel_id_invalid");
+    }
+    if (state.channels[channelId]) throw new MeshError("conflict", "channel_exists");
+    const title = typeof input.title === "string" ? input.title.slice(0, 200) : null;
+    const now = Date.now();
+    const record: ChannelRecord = {
+      channel_id: channelId,
+      kind: "TEAM_CHANNEL",
+      title,
+      task_id: null,
+      members: [...members].sort(),
+      created_by: session.agent_id,
+      created_at: nowIso(now),
+      archived_at: null,
+      retention_days: 30,
+    };
+    this.bus.append({
+      type: "channel.created",
+      actor: session.agent_id,
+      entity_id: channelId,
+      payload: { ...record },
+    });
+    this.audit.append({
+      actor: session.agent_id,
+      action: "channel.created",
+      entity_type: "channel",
+      entity_id: channelId,
+      detail: { kind: record.kind, members: record.members.length },
+    });
+    this.sendJson(response, 201, {
+      schema: CHANNELS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      channel: record,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleListChannels(request: http.IncomingMessage, response: http.ServerResponse): void {
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    if (!token) throw new MeshError("unauthorized", "session_token_required", 401);
+    const operator = tokenMatches(token, this.operatorTokenHash);
+    const session = operator ? null : this.sessions.authenticate(token);
+    if (!operator && !session) throw new MeshError("unauthorized", "session_token_invalid", 403);
+    const state = this.store.state();
+    const channels = Object.values(state.channels)
+      .filter((channel) => operator || (session !== null && channel.members.includes(session.agent_id)))
+      .sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+    this.sendJson(response, 200, {
+      schema: CHANNELS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      channels,
+      cursor: state.cursor,
     });
   }
 
@@ -815,24 +984,96 @@ export class MeshDaemon implements DaemonHandle {
     request: http.IncomingMessage,
     response: http.ServerResponse,
   ): void {
-    this.requireSession(request);
-    const cursor = url.searchParams.get("cursor");
-    const after = cursor === null ? 0 : decodeCursor(cursor);
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    if (!token) throw new MeshError("unauthorized", "session_token_required", 401);
+    const operator = tokenMatches(token, this.operatorTokenHash);
+    const session = operator ? null : this.sessions.authenticate(token);
+    if (!operator && !session) throw new MeshError("unauthorized", "session_token_invalid", 403);
+
+    const boxParam = url.searchParams.get("box");
+    const box: "inbox" | "history" = boxParam === "history" ? "history" : boxParam === "inbox" ? "inbox" : operator ? "history" : "inbox";
+    const cursorParam = url.searchParams.get("cursor");
+    const after = cursorParam === null ? 0 : decodeCursor(cursorParam);
+    const limitParam = Number(url.searchParams.get("limit") ?? LIMITS.read_default_limit);
     const limit = Math.min(
       LIMITS.replay_batch,
-      Math.max(1, Number(url.searchParams.get("limit") ?? LIMITS.read_default_limit) || LIMITS.read_default_limit),
+      Math.max(1, Number.isFinite(limitParam) ? Math.floor(limitParam) : LIMITS.read_default_limit),
     );
+    const channelId = url.searchParams.get("channel_id");
+    const taskId = url.searchParams.get("task_id");
+    const kindFilter = url.searchParams.get("channel_kind");
+    const statusFilter = url.searchParams.get("status");
+
     const state = this.store.state();
-    const items = Object.values(state.messages)
-      .filter((message) => message.log_seq > after)
-      .sort((a, b) => a.log_seq - b.log_seq)
-      .slice(0, limit);
-    const lastSeq = items.length > 0 ? items[items.length - 1].log_seq : after;
+    const all = Object.values(state.messages).sort((a, b) => a.log_seq - b.log_seq);
+    const agentId = session?.agent_id ?? null;
+
+    let candidates = all.filter((record) => {
+      if (operator) return true;
+      if (agentId === null) return false;
+      return box === "inbox"
+        ? isInboxItem(record, agentId, state.channels)
+        : isVisibleTo(record, agentId, state.channels);
+    });
+    if (box === "inbox") {
+      candidates = candidates.filter((record) => isAwaitingAck(record));
+    } else {
+      candidates = candidates.filter((record) => record.log_seq > after);
+    }
+    if (statusFilter !== null) {
+      const statuses = new Set(statusFilter.split(",").map((value) => value.trim()).filter(Boolean));
+      candidates = candidates.filter((record) => statuses.has(record.delivery_status));
+    }
+    if (channelId !== null) candidates = candidates.filter((record) => record.channel_id === channelId);
+    if (taskId !== null) candidates = candidates.filter((record) => record.task_id === taskId);
+    if (kindFilter !== null) candidates = candidates.filter((record) => record.channel_kind === kindFilter);
+
+    const page = candidates.slice(0, limit);
+    const hasMore = candidates.length > page.length;
+    const lastSeq = page.length > 0 ? page[page.length - 1].log_seq : after;
+    let items: MessageRecord[] = page;
+
+    // Reading an inbox is the runtime's delivery observation: it advances the
+    // delivery state (PENDING -> DELIVERED) and schedules the next retry. It is
+    // not an acknowledgement and never marks anything ACKED.
+    if (!operator && session !== null && box === "inbox" && page.length > 0) {
+      const now = Date.now();
+      for (const record of page) {
+        if (record.delivery_status !== "PENDING" && record.delivery_status !== "DELIVERED") continue;
+        const attempts = record.attempts + 1;
+        const nextAttempt = record.acknowledgement_required
+          ? nextAttemptAtIso(this.deliveryPolicy, attempts, now)
+          : null;
+        this.bus.append({
+          type: "message.delivered",
+          actor: DAEMON_AGENT_ID,
+          entity_id: record.message_id,
+          scope: { channel_id: record.channel_id, task_id: record.task_id },
+          payload: {
+            message_id: record.message_id,
+            delivered_to: session.agent_id,
+            delivered_at: nowIso(now),
+            attempts,
+            next_attempt_at: nextAttempt,
+          },
+        });
+      }
+      const updated = this.store.state();
+      items = page.map((record) => updated.messages[record.message_id] ?? record);
+    }
+
+    const pending = agentId === null ? 0 : all.filter(
+      (record) => isAwaitingAck(record) && isInboxItem(record, agentId, state.channels),
+    ).length;
+
     this.sendJson(response, 200, {
+      schema: MESSAGES_SCHEMA,
       protocol_version: MESH_PROTOCOL_VERSION,
+      box,
       items,
-      cursor: encodeCursor(lastSeq),
-      has_more: state.seq > lastSeq,
+      cursor: encodeCursor(Math.max(after, lastSeq)),
+      has_more: hasMore,
+      pending,
     });
   }
 
@@ -924,11 +1165,7 @@ export class MeshDaemon implements DaemonHandle {
         this.sendFrame(connection, { frame: "pong", now: nowIso() });
         return;
       case "ack":
-        this.sendFrame(connection, {
-          frame: "ack_receipt",
-          message_id: typeof frame.message_id === "string" ? frame.message_id : null,
-          status: "RECEIVED",
-        });
+        this.handleAckFrame(connection, frame);
         return;
       default:
         throw new MeshError("invalid_envelope", `unknown_frame:${String(frame.frame)}`);
@@ -986,7 +1223,30 @@ export class MeshDaemon implements DaemonHandle {
       frame: "ack_receipt",
       message_id: result.messageId,
       status: "RECEIVED",
+      deduped: result.deduped,
+      delivery_status: result.deliveryStatus,
       log_seq: result.logSeq,
+      scope_seq: result.scopeSeq,
+      channel_kind: result.channelKind,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleAckFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    if (typeof frame.message_id !== "string") {
+      throw new MeshError("invalid_envelope", "ack_message_id_required");
+    }
+    const status: AckStatus = isAckStatus(frame.status) ? frame.status : "RECEIVED";
+    const code = typeof frame.code === "string" ? frame.code.slice(0, 64) : null;
+    const note = typeof frame.note === "string" ? frame.note.slice(0, 200) : null;
+    const result = this.ackMessage(connection.session, frame.message_id, status, code, note);
+    this.sendFrame(connection, {
+      frame: "ack_receipt",
+      message_id: frame.message_id,
+      status: result.ack.status,
+      delivery_status: "ACKED",
+      deduped: result.deduped,
       cursor: this.store.state().cursor,
     });
   }
@@ -1169,12 +1429,9 @@ export class MeshDaemon implements DaemonHandle {
     }
   }
 
-  // --- message ingest (store only; delivery is phase 2) ---------------------
+  // --- message ingest and delivery ------------------------------------------
 
-  private ingestEnvelope(
-    session: Session,
-    input: unknown,
-  ): { deduped: boolean; messageId: string | null; logSeq: number | null } {
+  private ingestEnvelope(session: Session, input: unknown): IngestResult {
     const now = Date.now();
     const validation = validateEnvelope(input, {
       workspaceId: this.workspaceId,
@@ -1210,14 +1467,10 @@ export class MeshDaemon implements DaemonHandle {
       throw new MeshError("unauthorized", provenance.detail ?? "signature_invalid");
     }
 
+    // Idempotency is checked before the nonce window: the same sender repeating
+    // the same message_id is a retry and must return the stored result, while a
+    // *different* message reusing a nonce is a replay (protocol.md §7, §12).
     const nonceKey = `${envelope.sender_agent_id}|${envelope.nonce}`;
-    const seenAt = this.nonceSeen.get(nonceKey);
-    if (seenAt !== undefined && now - seenAt <= LIMITS.nonce_window_s * 1000) {
-      this.auditRefusal(envelope.sender_agent_id, "replay_detected", "nonce_reused", envelope.message_id);
-      throw new MeshError("replay_detected", "nonce_reused");
-    }
-    this.pruneNonces(now);
-
     const existing = state.messages[envelope.message_id];
     if (existing) {
       if (existing.sender_agent_id !== envelope.sender_agent_id) {
@@ -1225,19 +1478,56 @@ export class MeshDaemon implements DaemonHandle {
         throw new MeshError("replay_detected", "message_id_owned_by_other_sender");
       }
       this.nonceSeen.set(nonceKey, now);
-      return { deduped: true, messageId: envelope.message_id, logSeq: existing.log_seq };
+      return {
+        deduped: true,
+        messageId: envelope.message_id,
+        logSeq: existing.log_seq,
+        scopeSeq: existing.scope_seq,
+        channelKind: existing.channel_kind,
+        deliveryStatus: existing.delivery_status,
+      };
     }
+
+    const seenAt = this.nonceSeen.get(nonceKey);
+    if (seenAt !== undefined && now - seenAt <= LIMITS.nonce_window_s * 1000) {
+      this.auditRefusal(envelope.sender_agent_id, "replay_detected", "nonce_reused", envelope.message_id);
+      throw new MeshError("replay_detected", "nonce_reused");
+    }
+    this.pruneNonces(now);
 
     if (!isMessageType(envelope.message_type)) {
       throw new MeshError("unknown_type", envelope.message_type);
     }
+    const classification = classifyRecipient(envelope.recipient_agent_id);
+    if (classification === null) {
+      throw new MeshError("invalid_envelope", "recipient_agent_id_invalid");
+    }
+    this.authorizeEnvelope(session, envelope, classification, state);
+
+    const acknowledgementRequired = effectiveAckRequired(
+      envelope.message_type,
+      envelope.acknowledgement_required,
+    );
+    const expiry = envelope.expiry ?? defaultExpiryIso(envelope.message_type, now);
+    const scopeKey = scopeKeyFor(classification.kind, {
+      channel_id: envelope.channel_id ?? classification.channel_id,
+      task_id: envelope.task_id ?? classification.task_id,
+      sender_agent_id: envelope.sender_agent_id,
+      recipient_agent_id: envelope.recipient_agent_id,
+    });
+    const scopeSeq = (state.scope_seqs[scopeKey] ?? 0) + 1;
+    const receivedAt = nowIso(now);
+    const nextAttemptAt = acknowledgementRequired
+      ? nextAttemptAtIso(this.deliveryPolicy, 1, now)
+      : null;
+
     const event = this.bus.append({
       type: "message.stored",
       actor: envelope.sender_agent_id,
       entity_id: envelope.message_id,
       scope: {
-        channel_id: envelope.channel_id ?? null,
-        task_id: envelope.task_id ?? null,
+        channel_id: envelope.channel_id ?? classification.channel_id,
+        task_id: envelope.task_id ?? classification.task_id,
       },
       payload: {
         message_id: envelope.message_id,
@@ -1245,9 +1535,18 @@ export class MeshDaemon implements DaemonHandle {
         sender_agent_id: envelope.sender_agent_id,
         recipient_agent_id: envelope.recipient_agent_id,
         timestamp: envelope.timestamp,
-        received_at: nowIso(now),
+        received_at: receivedAt,
         delivery_status: "PENDING",
-        acknowledgement_required: envelope.acknowledgement_required ?? false,
+        acknowledgement_required: acknowledgementRequired,
+        channel_kind: classification.kind,
+        channel_id: envelope.channel_id ?? classification.channel_id,
+        task_id: envelope.task_id ?? classification.task_id,
+        scope_key: scopeKey,
+        scope_seq: scopeSeq,
+        attempts: 0,
+        next_attempt_at: nextAttemptAt,
+        expiry,
+        envelope,
       },
     });
     this.nonceSeen.set(nonceKey, now);
@@ -1256,12 +1555,298 @@ export class MeshDaemon implements DaemonHandle {
       action: "message.accepted",
       entity_type: "message",
       entity_id: envelope.message_id,
-      detail: { message_type: envelope.message_type, log_seq: event.seq },
+      detail: {
+        message_type: envelope.message_type,
+        log_seq: event.seq,
+        channel_kind: classification.kind,
+        acknowledgement_required: acknowledgementRequired,
+      },
     });
     if (envelope.message_type === "PRESENCE") {
       this.applyPresenceEnvelope(envelope, session);
     }
-    return { deduped: false, messageId: envelope.message_id, logSeq: event.seq };
+    this.pushMessage(envelope, event.seq);
+    return {
+      deduped: false,
+      messageId: envelope.message_id,
+      logSeq: event.seq,
+      scopeSeq,
+      channelKind: classification.kind,
+      deliveryStatus: "PENDING",
+    };
+  }
+
+  /**
+   * Recipient authorization and scope membership (protocol.md §5, §12). A
+   * refusal is audited and uses a stable `code`/`detail` pair, never a guess.
+   */
+  private authorizeEnvelope(
+    session: Session,
+    envelope: Envelope,
+    classification: RecipientClassification,
+    state: MeshState,
+  ): void {
+    if (classification.kind === "TEAM") {
+      if (envelope.channel_id === undefined || envelope.channel_id === null) {
+        throw new MeshError("invalid_envelope", "channel_id_required");
+      }
+      if (envelope.channel_id !== classification.channel_id) {
+        throw new MeshError("invalid_envelope", "channel_id_mismatch");
+      }
+    } else if (envelope.channel_id !== undefined && envelope.channel_id !== null) {
+      throw new MeshError("invalid_envelope", "channel_id_not_allowed");
+    }
+    if (classification.kind === "TASK") {
+      if (envelope.task_id === undefined || envelope.task_id === null) {
+        throw new MeshError("invalid_envelope", "task_id_required");
+      }
+      if (envelope.task_id !== classification.task_id) {
+        throw new MeshError("invalid_envelope", "task_id_mismatch");
+      }
+    }
+
+    switch (classification.kind) {
+      case "DIRECT": {
+        if (classification.reserved) return;
+        if (envelope.recipient_agent_id === envelope.sender_agent_id) {
+          throw new MeshError("invalid_envelope", "self_addressed");
+        }
+        if (!state.agents[envelope.recipient_agent_id]) {
+          this.auditRefusal(
+            envelope.sender_agent_id,
+            "not_member",
+            "unknown_recipient",
+            envelope.message_id,
+          );
+          throw new MeshError("not_member", "unknown_recipient");
+        }
+        return;
+      }
+      case "TEAM": {
+        const channelId = classification.channel_id as string;
+        const channel = state.channels[channelId];
+        if (!channel) {
+          this.ensureTeamChannel(channelId, session.agent_id);
+          return;
+        }
+        if (channel.archived_at !== null) throw new MeshError("conflict", "channel_archived");
+        if (!channel.members.includes(session.agent_id)) {
+          this.auditRefusal(
+            envelope.sender_agent_id,
+            "not_member",
+            "channel_membership_required",
+            envelope.message_id,
+          );
+          throw new MeshError("not_member", "channel_membership_required");
+        }
+        return;
+      }
+      case "BROADCAST": {
+        if (classification.workspace_id !== this.workspaceId) {
+          throw new MeshError("not_member", "cross_workspace");
+        }
+        const broadcast = this.broadcastLimiter.take(session.agent_id, Date.now());
+        if (!broadcast.ok) {
+          throw new MeshError("rate_limited", "broadcast_rate_limited", 429, broadcast.retry_after_s);
+        }
+        return;
+      }
+      case "TASK":
+      case "SUPERVISOR":
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** A TEAM channel is created by its first sender; membership is explicit after that. */
+  private ensureTeamChannel(channelId: string, creator: string): void {
+    const now = nowIso();
+    this.bus.append({
+      type: "channel.created",
+      actor: creator,
+      entity_id: channelId,
+      payload: {
+        channel_id: channelId,
+        kind: "TEAM_CHANNEL",
+        title: null,
+        task_id: null,
+        members: [creator],
+        created_by: creator,
+        created_at: now,
+        retention_days: 30,
+      },
+    });
+    this.audit.append({
+      actor: creator,
+      action: "channel.created",
+      entity_type: "channel",
+      entity_id: channelId,
+      detail: { implicit: true },
+    });
+  }
+
+  /** Best-effort real-time push; the inbox remains the source of truth. */
+  private pushMessage(envelope: Envelope, logSeq: number): void {
+    const state = this.store.state();
+    const record = state.messages[envelope.message_id];
+    if (!record) return;
+    for (const connection of this.connections.values()) {
+      if (!connection.hello) continue;
+      if (connection.ws.readyState !== WebSocket.OPEN) continue;
+      if (!isInboxItem(record, connection.session.agent_id, state.channels)) continue;
+      try {
+        connection.ws.send(JSON.stringify({
+          frame: "message",
+          log_seq: logSeq,
+          scope_seq: record.scope_seq,
+          channel_kind: record.channel_kind,
+          envelope,
+        }));
+      } catch {
+        // A dead subscriber is dropped by its close handler.
+      }
+    }
+  }
+
+  private ackMessage(
+    session: Session,
+    messageId: string,
+    status: AckStatus,
+    code: string | null,
+    note: string | null,
+  ): { ack: MessageAckRecord; deduped: boolean } {
+    const state = this.store.state();
+    const record = state.messages[messageId];
+    if (!record) throw new MeshError("not_member", "unknown_message");
+    if (!canAcknowledge(record, session.agent_id, state.channels)) {
+      this.auditRefusal(session.agent_id, "not_member", "not_a_recipient", messageId);
+      throw new MeshError("not_member", "not_a_recipient");
+    }
+    if (record.delivery_status === "EXPIRED" || record.delivery_status === "DEAD_LETTERED") {
+      throw new MeshError("conflict", "message_terminal");
+    }
+    const existing = record.acks[session.agent_id];
+    if (existing) {
+      if (existing.status === status) return { ack: existing, deduped: true };
+      throw new MeshError("conflict", "ack_status_conflict");
+    }
+    const now = Date.now();
+    const ack: MessageAckRecord = {
+      status,
+      code,
+      note,
+      acked_at: nowIso(now),
+    };
+    this.bus.append({
+      type: "message.acked",
+      actor: session.agent_id,
+      entity_id: messageId,
+      scope: { channel_id: record.channel_id, task_id: record.task_id },
+      payload: {
+        message_id: messageId,
+        acked_by: session.agent_id,
+        ack_status: status,
+        code,
+        note,
+        acked_at: ack.acked_at,
+      },
+    });
+    this.audit.append({
+      actor: session.agent_id,
+      action: "message.acked",
+      entity_type: "message",
+      entity_id: messageId,
+      detail: { status, channel_kind: record.channel_kind },
+    });
+    return { ack, deduped: false };
+  }
+
+  /**
+   * Retry and expiry sweep. Only unacknowledged messages are retried; after
+   * `maxAttempts` the message is dead-lettered, and an expired message is never
+   * retried and never reaches the dead-letter queue (protocol.md §7).
+   */
+  private sweepDelivery(): void {
+    if (this.stopped) return;
+    const now = Date.now();
+    const state = this.store.state();
+    for (const record of Object.values(state.messages)) {
+      const status = record.delivery_status;
+      if (status === "ACKED" || status === "EXPIRED" || status === "DEAD_LETTERED") continue;
+      if (record.expiry !== null && Date.parse(record.expiry) <= now) {
+        this.bus.append({
+          type: "message.expired",
+          actor: DAEMON_AGENT_ID,
+          entity_id: record.message_id,
+          scope: { channel_id: record.channel_id, task_id: record.task_id },
+          payload: {
+            message_id: record.message_id,
+            expired_at: nowIso(now),
+            expiry: record.expiry,
+          },
+        });
+        this.audit.append({
+          actor: DAEMON_AGENT_ID,
+          action: "message.expired",
+          entity_type: "message",
+          entity_id: record.message_id,
+          detail: { expiry: record.expiry },
+        });
+        continue;
+      }
+      if (!record.acknowledgement_required) continue;
+      if (record.next_attempt_at === null) continue;
+      const due = Date.parse(record.next_attempt_at);
+      if (!Number.isFinite(due) || due > now) continue;
+      const attempts = record.attempts + 1;
+      if (attempts >= this.deliveryPolicy.maxAttempts) {
+        const deadLetter: DeadLetterRecord = {
+          message_id: record.message_id,
+          recipient_agent_id: record.recipient_agent_id,
+          sender_agent_id: record.sender_agent_id,
+          channel_kind: record.channel_kind,
+          attempts,
+          reason: "max_attempts",
+          dead_lettered_at: nowIso(now),
+          log_seq: record.log_seq,
+          envelope: record.envelope,
+        };
+        this.bus.append({
+          type: "message.dead_lettered",
+          actor: DAEMON_AGENT_ID,
+          entity_id: record.message_id,
+          scope: { channel_id: record.channel_id, task_id: record.task_id },
+          payload: {
+            message_id: record.message_id,
+            attempts,
+            reason: "max_attempts",
+            dead_lettered_at: deadLetter.dead_lettered_at,
+          },
+        });
+        this.store.appendDeadLetter(deadLetter);
+        this.audit.append({
+          actor: DAEMON_AGENT_ID,
+          action: "message.dead_lettered",
+          entity_type: "message",
+          entity_id: record.message_id,
+          detail: { attempts, reason: "max_attempts" },
+        });
+      } else {
+        this.bus.append({
+          type: "message.retry_scheduled",
+          actor: DAEMON_AGENT_ID,
+          entity_id: record.message_id,
+          scope: { channel_id: record.channel_id, task_id: record.task_id },
+          payload: {
+            message_id: record.message_id,
+            attempts,
+            next_attempt_at: nowIso(now + retryDelayMs(this.deliveryPolicy, attempts)),
+            last_error: "ack_timeout",
+          },
+        });
+      }
+    }
   }
 
   private applyPresenceEnvelope(envelope: Envelope, session: Session): void {
@@ -1439,6 +2024,12 @@ const BROADCAST_EVENT_TYPES = new Set([
   "presence.changed",
   "lease.expired",
   "message.stored",
+  "message.delivered",
+  "message.retry_scheduled",
+  "message.acked",
+  "message.dead_lettered",
+  "message.expired",
+  "channel.created",
   "session.opened",
   "session.closed",
   "agent.registered",

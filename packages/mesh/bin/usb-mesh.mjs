@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 /**
- * `usb mesh init|up|status|agents` — phase 1 CLI.
+ * `usb mesh init|up|status|agents|send|inbox|mcp|bind` — phase 2 CLI.
  *
  * Delegated from `packages/cli/bin/usb.sh` (the sibling/env resolution pattern
  * used for `usb market`). `up` runs the daemon in the foreground; there is no
  * child_process, no self-daemonizing and no repository execution.
  *
- * The package must be built (`npm run build -w`-less: `tsc -p packages/mesh`),
- * which is how this repo ships every package; if `dist/` is missing the CLI says
- * so and exits 2 instead of pretending a daemon started.
+ * `mcp` is the stdio MCP access surface (`mesh_*` tools only, phase 2).
+ * `bind` writes the project-scope MCP config for a coding agent.
+ * `send`/`inbox` are thin client commands for scripted tests.
+ *
+ * The package must be built (`npx tsc -p packages/mesh/tsconfig.json`), which is
+ * how this repo ships every package; if `dist/` is missing the CLI says so and
+ * exits 2 instead of pretending a daemon started.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +29,17 @@ const USAGE = `usage: usb mesh <command> [options]
                           read daemon status (operator token required)
   agents  [--workspace ws_...] [--root DIR] [--json]
                           list registered agents and presence
+  send    --to <id|scope> [--text TEXT] [--type TYPE] [--ack]
+          [--channel ch_...] [--task task_...] [--reply-to msg_...]
+          [--workspace ws_...] [--root DIR] [--json]
+                          send one signed envelope as the local CLI identity
+  inbox   [--limit N] [--all] [--ack] [--workspace ws_...] [--root DIR] [--json]
+                          read this agent's unacknowledged inbox (or history)
+  mcp     --agent <agent-id> [--root DIR] [--workspace ws_...]
+                          run the stdio MCP server (mesh_* tools only)
+  bind    --agent <claude-code|codex|cursor|vscode|gemini|opencode>
+          [--project DIR] [--server usb-mesh] [--dry-run] [--json]
+                          write the project-scope MCP config for that agent
 
   --root DIR              state root (default $USB_MESH_HOME or ~/.usb-mesh)
   --workspace ws_...      workspace id (default: the current workspace)
@@ -34,7 +49,7 @@ Environment:
   USB_MESH_HOME           state root
   USB_MESH_OPERATOR_TOKEN operator token override (never logged)
 
-Phase 1: core runtime, identity, presence, event log. No agent support yet.
+Phase 2: communication engine. Simulated clients only; no vendor agent support.
 `;
 
 const EXIT_USAGE = 2;
@@ -42,11 +57,29 @@ const EXIT_OFFLINE = 2;
 
 function parseArgs(argv) {
   const parsed = { command: argv[0] ?? "", flags: {}, rest: [] };
+  const valueFlags = new Set([
+    "--root",
+    "--workspace",
+    "--name",
+    "--port",
+    "--agent",
+    "--project",
+    "--server",
+    "--to",
+    "--text",
+    "--type",
+    "--channel",
+    "--task",
+    "--reply-to",
+    "--limit",
+    "--cursor",
+  ]);
+  const booleanFlags = new Set(["--json", "--ack", "--all", "--dry-run"]);
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--json") {
-      parsed.flags.json = true;
-    } else if (arg === "--root" || arg === "--workspace" || arg === "--name" || arg === "--port") {
+    if (booleanFlags.has(arg)) {
+      parsed.flags[arg.slice(2)] = true;
+    } else if (valueFlags.has(arg)) {
       const value = argv[index + 1];
       if (value === undefined) {
         throw new Error(`${arg} needs a value`);
@@ -186,6 +219,132 @@ async function commandAgents(flags) {
   }
 }
 
+async function commandSend(flags) {
+  const { runtime, client } = await loadRuntime();
+  if (!flags.to) fail("send needs --to <agent-id|team:...|task:...|workspace:...|supervisor>");
+  const stateRoot = flags.root ?? runtime.defaultStateRoot();
+  const stateDir = runtime.resolveStateDir({ stateRoot, workspaceId: flags.workspace });
+  const identity = runtime.loadIdentity(stateRoot);
+  if (!identity) fail(`no local agent identity under ${stateRoot}; run "usb mesh init" first`);
+  let connection = null;
+  try {
+    connection = await client.MeshClient.connect({
+      stateDir,
+      identity,
+      displayName: "usb mesh cli",
+    });
+    const receipt = await connection.sendMessage({
+      recipient_agent_id: flags.to,
+      message_type: flags.type ?? "MESSAGE",
+      payload: { text: flags.text ?? "" },
+      channel_id: flags.channel ?? null,
+      task_id: flags.task ?? null,
+      correlation_id: flags["reply-to"] ?? null,
+      acknowledgement_required: flags.ack === true,
+    });
+    if (flags.json) {
+      print(receipt, true);
+    } else {
+      process.stdout.write(`sent ${receipt.message_id} to ${flags.to} (${receipt.channel_kind}, ${receipt.delivery_status})\n`);
+    }
+  } finally {
+    if (connection) await connection.close().catch(() => undefined);
+  }
+}
+
+async function commandInbox(flags) {
+  const { runtime, client } = await loadRuntime();
+  const stateRoot = flags.root ?? runtime.defaultStateRoot();
+  const stateDir = runtime.resolveStateDir({ stateRoot, workspaceId: flags.workspace });
+  const identity = runtime.loadIdentity(stateRoot);
+  if (!identity) fail(`no local agent identity under ${stateRoot}; run "usb mesh init" first`);
+  const limit = flags.limit === undefined ? 20 : Number(flags.limit);
+  if (!Number.isFinite(limit) || limit < 1) fail("--limit must be a positive number");
+  let connection = null;
+  try {
+    connection = await client.MeshClient.connect({
+      stateDir,
+      identity,
+      displayName: "usb mesh cli",
+    });
+    const page = flags.all
+      ? await connection.history({ limit, cursor: flags.cursor })
+      : await connection.inbox({ limit, cursor: flags.cursor });
+    if (flags.ack === true) {
+      for (const item of page.items) {
+        if (item.sender_agent_id === identity.agent_id) continue;
+        await connection.ack(item.message_id, "RECEIVED").catch(() => undefined);
+      }
+    }
+    if (flags.json) {
+      print(page, true);
+      return;
+    }
+    if (page.items.length === 0) {
+      process.stdout.write("inbox is empty\n");
+      return;
+    }
+    for (const item of page.items) {
+      const envelope = item.envelope ?? {};
+      const text = typeof envelope.payload?.text === "string" ? envelope.payload.text : "";
+      process.stdout.write(
+        `${item.log_seq}  ${item.message_id}  ${item.sender_agent_id}  ${item.message_type}  ${item.delivery_status}  ${text}\n`,
+      );
+    }
+    process.stdout.write(`${page.pending} awaiting acknowledgement; has_more=${page.has_more}\n`);
+  } finally {
+    if (connection) await connection.close().catch(() => undefined);
+  }
+}
+
+async function commandBind(flags) {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const { runMeshBind, BindRefusal } = await import(pathToFileURL(path.join(here, "mesh-bind.mjs")).href);
+  const agent = flags.agent ?? "claude-code";
+  let result;
+  try {
+    result = runMeshBind({
+      agent,
+      project: flags.project ?? process.cwd(),
+      server: flags.server ?? "usb-mesh",
+      dryRun: flags["dry-run"] === true,
+    });
+  } catch (error) {
+    if (error instanceof BindRefusal) fail(error.message, error.exitCode);
+    throw error;
+  }
+  if (flags.json) {
+    print(result, true);
+    return;
+  }
+  process.stdout.write(
+    result.changed
+      ? `${result.dry_run ? "would bind" : "bound"} '${result.server}' for ${result.agent} in ${result.project}\n`
+      : `'${result.server}' is already bound for ${result.agent} (nothing written)\n`,
+  );
+  process.stdout.write(`  config  ${result.config}\n`);
+  process.stdout.write(`  entry   usb mesh mcp --agent ${result.mesh_agent}\n`);
+  process.stdout.write("  grants  no filesystem, network, execution or remediation authority\n");
+}
+
+async function commandMcp(flags) {
+  const { runtime, client } = await loadRuntime();
+  if (!flags.agent) fail("mcp needs --agent <agent-id>");
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(flags.agent)) {
+    fail("--agent must match [a-z0-9][a-z0-9-]{0,63} (it names the identity file)");
+  }
+  const stateRoot = path.resolve(flags.root ?? runtime.defaultStateRoot());
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const { runMeshMcpServer } = await import(pathToFileURL(path.join(here, "mesh-mcp.mjs")).href);
+  await runMeshMcpServer({
+    runtime,
+    clientModule: client,
+    label: flags.agent,
+    stateRoot,
+    workspaceId: flags.workspace,
+  });
+}
+
 async function main() {
   let parsed;
   try {
@@ -216,6 +375,18 @@ async function main() {
         return;
       case "agents":
         await commandAgents(parsed.flags);
+        return;
+      case "send":
+        await commandSend(parsed.flags);
+        return;
+      case "inbox":
+        await commandInbox(parsed.flags);
+        return;
+      case "bind":
+        await commandBind(parsed.flags);
+        return;
+      case "mcp":
+        await commandMcp(parsed.flags);
         return;
       default:
         fail(`unknown command ${parsed.command}`);

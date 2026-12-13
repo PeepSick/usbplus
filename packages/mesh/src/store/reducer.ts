@@ -5,12 +5,23 @@
  * this projection. The reducer is pure: replaying the same events in the same
  * order always yields the same state, which is what makes restart-to-identical-
  * snapshot a testable property rather than a claim.
+ *
+ * Phase 2 adds the communication surface: channel kinds, per-message delivery
+ * state, acknowledgements, retries, dead letters and conversation records. The
+ * delivery state only moves forward (schema.md §4), so a late replay cannot
+ * un-ack an acknowledged message.
  */
 import { STORE_SCHEMA_VERSION } from "../protocol/constants.js";
+import type { Envelope } from "../protocol/envelope.js";
 import type { PresenceState, TrustLevel } from "../protocol/enums.js";
+import type { AckStatus, ChannelKind, ConversationKind } from "../protocol/messages.js";
+import { scopeKeyFor } from "../protocol/messages.js";
 import { encodeCursor } from "../protocol/cursor.js";
 import type {
   AgentRecord,
+  ChannelRecord,
+  DeadLetterRecord,
+  MessageAckRecord,
   MessageRecord,
   MeshEvent,
   MeshState,
@@ -28,7 +39,17 @@ export function emptyState(workspaceId: string): MeshState {
     sessions: {},
     presence: {},
     messages: {},
-    counts: { events: 0, agents: 0, sessions_active: 0, messages: 0 },
+    channels: {},
+    deadletters: {},
+    scope_seqs: {},
+    counts: {
+      events: 0,
+      agents: 0,
+      sessions_active: 0,
+      messages: 0,
+      channels: 0,
+      deadletters: 0,
+    },
   };
 }
 
@@ -38,6 +59,41 @@ function asString(value: unknown, fallback = ""): string {
 
 function asStringOrNull(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function asBoolean(value: unknown, fallback = false): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function asChannelKind(value: unknown): ChannelKind {
+  return value === "TEAM" || value === "TASK" || value === "BROADCAST" || value === "SUPERVISOR"
+    ? value
+    : "DIRECT";
+}
+
+function asAckStatus(value: unknown): AckStatus {
+  return value === "ACCEPTED" || value === "REJECTED" ? value : "RECEIVED";
+}
+
+function asEnvelope(value: unknown): Envelope | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return value as Envelope;
+}
+
+function ttlForKind(kind: ConversationKind): number {
+  switch (kind) {
+    case "TASK_CHANNEL":
+      return 90;
+    case "DIRECT_THREAD":
+      return 30;
+    case "TEAM_CHANNEL":
+    default:
+      return 30;
+  }
 }
 
 export function applyEvent(state: MeshState, event: MeshEvent): void {
@@ -122,9 +178,43 @@ export function applyEvent(state: MeshState, event: MeshEvent): void {
       agent.updated_at = event.ts;
       break;
     }
+    case "channel.created": {
+      const channelId = asString(payload.channel_id, event.entity_id ?? "");
+      if (!channelId) break;
+      const kind = asString(payload.kind, "TEAM_CHANNEL") as ConversationKind;
+      const record: ChannelRecord = {
+        channel_id: channelId,
+        kind,
+        title: asStringOrNull(payload.title),
+        task_id: asStringOrNull(payload.task_id),
+        members: Array.isArray(payload.members)
+          ? payload.members.filter((member): member is string => typeof member === "string")
+          : [],
+        created_by: asString(payload.created_by, event.actor),
+        created_at: asString(payload.created_at, event.ts),
+        archived_at: null,
+        retention_days: asNumber(payload.retention_days, ttlForKind(kind)),
+      };
+      state.channels[channelId] = record;
+      break;
+    }
     case "message.stored": {
       const messageId = asString(payload.message_id, event.entity_id ?? "");
       if (!messageId) break;
+      const envelope = asEnvelope(payload.envelope);
+      const channelKind = asChannelKind(payload.channel_kind);
+      const channelId = asStringOrNull(payload.channel_id);
+      const taskId = asStringOrNull(payload.task_id);
+      const scopeKey = asString(
+        payload.scope_key,
+        scopeKeyFor(channelKind, {
+          channel_id: channelId,
+          task_id: taskId,
+          sender_agent_id: asString(payload.sender_agent_id),
+          recipient_agent_id: asString(payload.recipient_agent_id),
+        }),
+      );
+      const scopeSeq = asNumber(payload.scope_seq);
       const record: MessageRecord = {
         message_id: messageId,
         message_type: asString(payload.message_type),
@@ -134,8 +224,101 @@ export function applyEvent(state: MeshState, event: MeshEvent): void {
         received_at: asString(payload.received_at, event.ts),
         delivery_status: "PENDING",
         log_seq: event.seq,
+        channel_kind: channelKind,
+        channel_id: channelId,
+        task_id: taskId,
+        scope_seq: scopeSeq,
+        scope_key: scopeKey,
+        acknowledgement_required: asBoolean(payload.acknowledgement_required),
+        attempts: asNumber(payload.attempts),
+        next_attempt_at: asStringOrNull(payload.next_attempt_at),
+        expiry: asStringOrNull(payload.expiry),
+        delivered_at: null,
+        dead_lettered_at: null,
+        last_error: null,
+        acks: {},
+        envelope,
       };
       state.messages[messageId] = record;
+      if (scopeSeq > 0) {
+        state.scope_seqs[scopeKey] = Math.max(state.scope_seqs[scopeKey] ?? 0, scopeSeq);
+      }
+      break;
+    }
+    case "message.delivered": {
+      const messageId = asString(payload.message_id, event.entity_id ?? "");
+      const record = state.messages[messageId];
+      if (!record) break;
+      if (record.delivery_status === "PENDING") {
+        record.delivery_status = "DELIVERED";
+      }
+      record.attempts = Math.max(record.attempts, asNumber(payload.attempts, record.attempts));
+      record.delivered_at = asStringOrNull(payload.delivered_at) ?? record.delivered_at;
+      if (payload.next_attempt_at !== undefined) {
+        record.next_attempt_at = asStringOrNull(payload.next_attempt_at);
+      }
+      break;
+    }
+    case "message.retry_scheduled": {
+      const messageId = asString(payload.message_id, event.entity_id ?? "");
+      const record = state.messages[messageId];
+      if (!record) break;
+      if (record.delivery_status === "PENDING" || record.delivery_status === "DELIVERED") {
+        record.delivery_status = "PENDING";
+        record.attempts = asNumber(payload.attempts, record.attempts + 1);
+        record.next_attempt_at = asStringOrNull(payload.next_attempt_at);
+        record.last_error = asStringOrNull(payload.last_error);
+      }
+      break;
+    }
+    case "message.acked": {
+      const messageId = asString(payload.message_id, event.entity_id ?? "");
+      const record = state.messages[messageId];
+      if (!record) break;
+      const by = asString(payload.acked_by);
+      if (!by) break;
+      const ack: MessageAckRecord = {
+        status: asAckStatus(payload.ack_status),
+        code: asStringOrNull(payload.code),
+        note: asStringOrNull(payload.note),
+        acked_at: asString(payload.acked_at, event.ts),
+      };
+      record.acks[by] = ack;
+      record.delivery_status = "ACKED";
+      record.next_attempt_at = null;
+      record.last_error = null;
+      break;
+    }
+    case "message.dead_lettered": {
+      const messageId = asString(payload.message_id, event.entity_id ?? "");
+      const record = state.messages[messageId];
+      if (!record) break;
+      record.delivery_status = "DEAD_LETTERED";
+      record.dead_lettered_at = asString(payload.dead_lettered_at, event.ts);
+      record.attempts = Math.max(record.attempts, asNumber(payload.attempts, record.attempts));
+      record.next_attempt_at = null;
+      record.last_error = asStringOrNull(payload.reason) ?? record.last_error;
+      const deadLetter: DeadLetterRecord = {
+        message_id: messageId,
+        recipient_agent_id: record.recipient_agent_id,
+        sender_agent_id: record.sender_agent_id,
+        channel_kind: record.channel_kind,
+        attempts: record.attempts,
+        reason: asString(payload.reason, "max_attempts"),
+        dead_lettered_at: record.dead_lettered_at,
+        log_seq: record.log_seq,
+        envelope: record.envelope,
+      };
+      state.deadletters[messageId] = deadLetter;
+      break;
+    }
+    case "message.expired": {
+      const messageId = asString(payload.message_id, event.entity_id ?? "");
+      const record = state.messages[messageId];
+      if (!record) break;
+      if (record.delivery_status === "ACKED" || record.delivery_status === "DEAD_LETTERED") break;
+      record.delivery_status = "EXPIRED";
+      record.next_attempt_at = null;
       break;
     }
     default:
@@ -159,6 +342,8 @@ export function reduceEvents(workspaceId: string, events: readonly MeshEvent[], 
     agents: Object.keys(state.agents).length,
     sessions_active: Object.values(state.sessions).filter((session) => session.closed_at === null).length,
     messages: Object.keys(state.messages).length,
+    channels: Object.keys(state.channels).length,
+    deadletters: Object.keys(state.deadletters).length,
   };
   return state;
 }
@@ -169,6 +354,9 @@ export function snapshotEntities(state: MeshState): SnapshotEntities {
     sessions: state.sessions,
     presence: state.presence,
     messages: state.messages,
+    channels: state.channels,
+    deadletters: state.deadletters,
+    scope_seqs: state.scope_seqs,
     counts: state.counts,
   };
 }

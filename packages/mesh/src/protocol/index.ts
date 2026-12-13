@@ -1,6 +1,7 @@
 export * from "./constants.js";
 export * from "./enums.js";
 export * from "./message-types.js";
+export * from "./messages.js";
 export * from "./ids.js";
 export * from "./canonical.js";
 export * from "./envelope.js";

@@ -1,0 +1,525 @@
+#!/usr/bin/env node
+/**
+ * `usb mesh mcp` — the MCP access surface for the Agent Mesh (phase 2).
+ *
+ * Newline-delimited JSON-RPC over stdio, the same transport style as
+ * `packages/cli/bin/usb-mcp.py`. Only `mesh_*` tools are exposed; the existing
+ * `usb_*` surface is untouched (D11). MCP is an access surface, never the bus:
+ * delivery, ordering, acknowledgement, retry and replay belong to the daemon,
+ * and this server is a thin poll-based client of it.
+ *
+ * Polling degradation is real and is stated in the tool descriptions: there is
+ * no server push here, latency is bounded by the poll interval, and an
+ * unacknowledged message can be retried while the agent is still working.
+ *
+ * Identity: `~/.usb-mesh/agents/<agent-id>.json`, mode 0600. The private key
+ * never enters the workspace store and the session token never leaves this
+ * process (it is not echoed in any tool result).
+ */
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+const SERVER_NAME = "usb-mesh";
+const SERVER_VERSION = "0.2.0";
+
+function log(message) {
+  process.stderr.write(`usb mesh mcp: ${message}\n`);
+}
+
+function chmodBestEffort(file, mode) {
+  try {
+    fs.chmodSync(file, mode);
+  } catch {
+    // Windows ACLs carry the intent.
+  }
+}
+
+function ensureDir0700(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodBestEffort(dir, 0o700);
+}
+
+/** Load the per-agent Ed25519 identity, creating it on first use (0600). */
+export function loadOrCreateAgentIdentity(runtime, stateRoot, label) {
+  const dir = path.join(stateRoot, "agents");
+  ensureDir0700(dir);
+  const file = path.join(dir, `${label}.json`);
+  if (fs.existsSync(file)) {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      throw new Error(`agent identity at ${file} is not valid JSON`);
+    }
+    if (raw.schema !== "usb-mesh-identity/v1") {
+      throw new Error(`agent identity at ${file} has schema ${String(raw.schema)}`);
+    }
+    return { identity: runtime.identityFromFile(raw), file, created: false };
+  }
+  const identity = runtime.generateIdentity();
+  const payload = `${JSON.stringify(runtime.identityToFile(identity), null, 2)}\n`;
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, payload, { mode: 0o600 });
+  fsyncFile(tmp);
+  fs.renameSync(tmp, file);
+  chmodBestEffort(file, 0o600);
+  return { identity, file, created: true };
+}
+
+function fsyncFile(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r+");
+    fs.fsyncSync(fd);
+  } catch {
+    // Best effort: the rename is atomic even without an explicit fsync.
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+}
+
+const TOOLS = [
+  {
+    name: "mesh_register",
+    description:
+      "Register this agent identity with the local USB mesh daemon and obtain a session. "
+      + "Signed Ed25519 proof; the session token stays inside the MCP server. MCP is a "
+      + "degraded, poll-based access surface, not the real-time bus.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "mesh_heartbeat",
+    description:
+      "Send a presence heartbeat over HTTP. Polling clients look stale between calls; this "
+      + "tool is what keeps the presence lease alive.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        presence_state: {
+          type: "string",
+          enum: ["ONLINE", "IDLE", "WORKING", "WAITING", "BLOCKED"],
+          description: "Presence state to report (default ONLINE)",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_send",
+    description:
+      "Send one signed protocol envelope. `to` is an agent id (DIRECT), team:<ch_...>, "
+      + "task:<task_...>, workspace:<ws_...> (BROADCAST) or supervisor. MCP grants no "
+      + "channel, lock or task authority beyond sending a message.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "recipient_agent_id (direct agent id or scope sentinel)" },
+        text: { type: "string", description: "short message text (<= 2000 chars)" },
+        type: { type: "string", description: "message_type (default MESSAGE)" },
+        acknowledgement_required: { type: "boolean", description: "request a protocol ACKNOWLEDGEMENT" },
+        channel_id: { type: "string", description: "TEAM channel id (required for team:)" },
+        task_id: { type: "string", description: "TASK channel id (required for task:)" },
+        correlation_id: { type: "string", description: "message id being answered" },
+        payload: { type: "object", description: "type-specific payload (overrides text)" },
+      },
+      required: ["to"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_inbox",
+    description:
+      "Read this agent's unacknowledged inbox (<= 50). Poll-based: call it again to make "
+      + "progress, and acknowledge with mesh_ack. Duplicates are possible (at-least-once).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", description: "1-50 (default 20)" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_ack",
+    description: "Acknowledge one message (status RECEIVED, ACCEPTED or REJECTED).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message_id: { type: "string", description: "msg_... id to acknowledge" },
+        status: { type: "string", enum: ["RECEIVED", "ACCEPTED", "REJECTED"] },
+        note: { type: "string", description: "optional short note" },
+      },
+      required: ["message_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_status",
+    description:
+      "Registration, presence and unacknowledged-count summary for this agent. Offline is "
+      + "reported as offline, never simulated.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+];
+
+function compactMessage(item) {
+  const envelope = item.envelope ?? {};
+  const payload = envelope.payload ?? {};
+  return {
+    message_id: item.message_id,
+    message_type: item.message_type,
+    sender_agent_id: item.sender_agent_id,
+    recipient_agent_id: item.recipient_agent_id,
+    channel_kind: item.channel_kind,
+    channel_id: item.channel_id ?? null,
+    task_id: item.task_id ?? null,
+    correlation_id: envelope.correlation_id ?? null,
+    payload,
+    text: typeof payload.text === "string" ? payload.text : null,
+    acknowledgement_required: item.acknowledgement_required === true,
+    delivery_status: item.delivery_status,
+    received_at: item.received_at,
+    log_seq: item.log_seq,
+    scope_seq: item.scope_seq,
+  };
+}
+
+/**
+ * One MCP stdio server instance bound to one agent identity.
+ *
+ * `runtime` and `clientModule` are the built `packages/mesh` modules, injected by
+ * `bin/usb-mesh.mjs` so this file never guesses at a build path.
+ */
+export async function runMeshMcpServer(options) {
+  const { runtime, clientModule, label, stateRoot, workspaceId } = options;
+  const stateDir = runtime.resolveStateDir({ stateRoot, workspaceId });
+  const loaded = loadOrCreateAgentIdentity(runtime, stateRoot, label);
+  const identity = loaded.identity;
+  const displayName = options.displayName ?? `mesh mcp ${label}`;
+  if (loaded.created) log(`created Ed25519 identity for ${label} at ${loaded.file}`);
+
+  let session = null; // { token, welcome, expiresAtMs }
+
+  function daemonInfo() {
+    return clientModule.readDaemonInfo(stateDir);
+  }
+
+  async function api(pathname, { method = "GET", token, body } = {}) {
+    const info = daemonInfo();
+    if (!info) throw new Error("the USB mesh daemon is offline (no live daemon.json)");
+    const headers = { "content-type": "application/json" };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const response = await fetch(`${clientModule.daemonBaseUrl(info)}${pathname}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    let parsed = null;
+    try {
+      parsed = text.length > 0 ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    return { status: response.status, body: parsed, text };
+  }
+
+  async function ensureSession(force = false) {
+    const now = Date.now();
+    if (!force && session !== null && now < session.expiresAtMs - 5000) return session;
+    const info = daemonInfo();
+    if (!info) throw new Error("the USB mesh daemon is offline; start it with `usb mesh up`");
+    const proof = runtime.createRegistrationProof(identity, displayName);
+    const response = await api("/mesh/v1/agents/register", { method: "POST", body: proof });
+    if (response.status !== 201 || !response.body || typeof response.body !== "object") {
+      throw new Error(`registration failed (${response.status}): ${response.text.slice(0, 200)}`);
+    }
+    const welcome = response.body;
+    if (typeof welcome.session_token !== "string") {
+      throw new Error("registration returned no session token");
+    }
+    const ttlS = Number(welcome.limits?.session_ttl_s ?? 900);
+    session = {
+      token: welcome.session_token,
+      welcome,
+      expiresAtMs: now + Math.max(30, ttlS) * 1000,
+    };
+    return session;
+  }
+
+  async function callTool(name, args) {
+    switch (name) {
+      case "mesh_register": {
+        const active = await ensureSession(true);
+        return {
+          ok: true,
+          registered: true,
+          agent_id: active.welcome.agent_id,
+          workspace_id: active.welcome.workspace_id,
+          session_id: active.welcome.session_id,
+          protocol_version: active.welcome.protocol_version,
+          limits: active.welcome.limits,
+          token_issued: true,
+        };
+      }
+      case "mesh_heartbeat": {
+        const active = await ensureSession();
+        const state = args.presence_state ?? "ONLINE";
+        const response = await api(`/mesh/v1/agents/${encodeURIComponent(active.welcome.agent_id)}/heartbeat`, {
+          method: "POST",
+          token: active.token,
+          body: { presence_state: state },
+        });
+        if (response.status !== 200) throw new Error(`heartbeat failed (${response.status})`);
+        return { ok: true, ...response.body };
+      }
+      case "mesh_send": {
+        const to = args.to;
+        if (typeof to !== "string" || to.length === 0) throw new Error("`to` is required");
+        const active = await ensureSession();
+        const messageType = typeof args.type === "string" ? args.type : "MESSAGE";
+        const payload = args.payload !== undefined && args.payload !== null && typeof args.payload === "object"
+          ? args.payload
+          : { text: typeof args.text === "string" ? args.text : "" };
+        const envelope = runtime.signEnvelope(runtime.createEnvelope({
+          sender_agent_id: identity.agent_id,
+          recipient_agent_id: to,
+          workspace_id: active.welcome.workspace_id,
+          message_type: messageType,
+          payload,
+          channel_id: typeof args.channel_id === "string" ? args.channel_id : null,
+          task_id: typeof args.task_id === "string" ? args.task_id : null,
+          correlation_id: typeof args.correlation_id === "string" ? args.correlation_id : null,
+          acknowledgement_required: args.acknowledgement_required === true,
+        }), identity);
+        const response = await api("/mesh/v1/messages", {
+          method: "POST",
+          token: active.token,
+          body: envelope,
+        });
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "request_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body, recipient_agent_id: to };
+      }
+      case "mesh_inbox": {
+        const active = await ensureSession();
+        const limit = Math.min(50, Math.max(1, Number(args.limit ?? 20) || 20));
+        const response = await api(`/mesh/v1/messages?box=inbox&limit=${limit}`, { token: active.token });
+        if (response.status !== 200) throw new Error(`inbox failed (${response.status})`);
+        const items = Array.isArray(response.body?.items) ? response.body.items : [];
+        return {
+          ok: true,
+          degraded: "polling",
+          items: items.map(compactMessage),
+          cursor: response.body?.cursor ?? null,
+          has_more: response.body?.has_more === true,
+          pending: response.body?.pending ?? items.length,
+        };
+      }
+      case "mesh_ack": {
+        if (typeof args.message_id !== "string" || args.message_id.length === 0) {
+          throw new Error("`message_id` is required");
+        }
+        const active = await ensureSession();
+        const status = ["RECEIVED", "ACCEPTED", "REJECTED"].includes(args.status)
+          ? args.status
+          : "RECEIVED";
+        const response = await api(
+          `/mesh/v1/messages/${encodeURIComponent(args.message_id)}/ack`,
+          {
+            method: "POST",
+            token: active.token,
+            body: { status, note: typeof args.note === "string" ? args.note : undefined },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "ack_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_status": {
+        const info = daemonInfo();
+        if (!info) {
+          return {
+            ok: true,
+            online: false,
+            agent_id: identity.agent_id,
+            identity_file: loaded.file,
+            workspace_id: null,
+            pending: 0,
+          };
+        }
+        let active = null;
+        try {
+          active = await ensureSession();
+        } catch (error) {
+          return {
+            ok: true,
+            online: false,
+            agent_id: identity.agent_id,
+            identity_file: loaded.file,
+            workspace_id: null,
+            pending: 0,
+            error: error.message,
+          };
+        }
+        let pending = 0;
+        let cursor = null;
+        try {
+          const response = await api("/mesh/v1/messages?box=inbox&limit=1", { token: active.token });
+          if (response.status === 200) {
+            pending = Number(response.body?.pending ?? 0);
+            cursor = response.body?.cursor ?? null;
+          }
+        } catch {
+          // Status is informational; a failed read leaves the counts at zero.
+        }
+        return {
+          ok: true,
+          online: true,
+          agent_id: active.welcome.agent_id,
+          workspace_id: active.welcome.workspace_id,
+          session_id: active.welcome.session_id,
+          protocol_version: active.welcome.protocol_version,
+          daemon_version: info.daemon_version,
+          pending,
+          cursor,
+          identity_file: loaded.file,
+          degraded: "polling",
+        };
+      }
+      default:
+        throw new Error(`unknown tool: ${name}`);
+    }
+  }
+
+  function send(message) {
+    process.stdout.write(`${JSON.stringify(message)}\n`);
+  }
+
+  function reply(id, result) {
+    send({ jsonrpc: "2.0", id, result });
+  }
+
+  function replyError(id, code, message) {
+    send({ jsonrpc: "2.0", id, error: { code, message } });
+  }
+
+  async function handle(message) {
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
+      replyError(null, -32600, "invalid request");
+      return;
+    }
+    const hasId = message.id !== undefined && message.id !== null;
+    const id = message.id ?? null;
+    const method = message.method;
+    if (typeof method !== "string") {
+      if (hasId) replyError(id, -32600, "invalid request");
+      return;
+    }
+    try {
+      if (method === "initialize") {
+        const requested = message.params?.protocolVersion;
+        reply(id, {
+          protocolVersion: typeof requested === "string" ? requested : "2024-11-05",
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+          instructions:
+            "USB Agent Mesh access surface. Poll mesh_inbox, acknowledge with mesh_ack, and "
+            + "remember that delivery is at-least-once: duplicate message_id values are expected.",
+        });
+        return;
+      }
+      if (method === "notifications/initialized" || method === "notifications/cancelled") {
+        return;
+      }
+      if (method === "ping") {
+        if (hasId) reply(id, {});
+        return;
+      }
+      if (method === "tools/list") {
+        reply(id, { tools: TOOLS });
+        return;
+      }
+      if (method === "tools/call") {
+        const name = message.params?.name;
+        const args = message.params?.arguments ?? {};
+        if (typeof name !== "string") {
+          replyError(id, -32602, "tool name is required");
+          return;
+        }
+        try {
+          const result = await callTool(name, args);
+          const isError = result && result.ok === false;
+          reply(id, {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            isError,
+          });
+        } catch (error) {
+          reply(id, {
+            content: [{
+              type: "text",
+              text: JSON.stringify({ ok: false, error: { message: error.message } }),
+            }],
+            isError: true,
+          });
+        }
+        return;
+      }
+      if (hasId) replyError(id, -32601, `method not found: ${method}`);
+    } catch (error) {
+      if (hasId) replyError(id, -32603, error.message);
+    }
+  }
+
+  const queue = [];
+  let running = false;
+  async function pump() {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length > 0) {
+        const message = queue.shift();
+        await handle(message);
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, terminal: false });
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return;
+    let message;
+    try {
+      message = JSON.parse(trimmed);
+    } catch {
+      replyError(null, -32700, "parse error");
+      return;
+    }
+    queue.push(message);
+    void pump();
+  });
+  rl.on("close", () => {
+    process.exitCode = 0;
+  });
+
+  log(`serving ${TOOLS.length} mesh_* tools for ${label} (${identity.agent_id})`);
+}

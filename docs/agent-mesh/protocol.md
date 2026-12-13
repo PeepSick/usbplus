@@ -326,3 +326,15 @@ The sequence below is **illustrative only** — not a required flow and not a st
 - **Rate and size limits.** 20 messages/s and burst 60 per agent; `BROADCAST` 5/min; registration 10/min per workspace; MCP 60 calls/min per agent; 10 failed signature verifications per 5 min block the session and raise an `ALERT`. Size limits are enforced before payload parsing (§3); a refused message counts against the sender but is not stored.
 - **Secret filtering.** Every payload is scanned before persistence: private-key blocks and known credential formats (`AKIA…`, `ghp_…`, `sk-…`, PEM headers, `.env` assignments) are hard-rejected with `invalid_envelope`/`detail:"secret_detected"`; high-entropy strings are redacted in the stored copy, recorded in the audit chain, and the sender is told by `ALERT`. The log never becomes a secret store.
 - **Audit.** Accept, reject, route, lock, task, handoff and decision mutations append to the SHA-256 hash chain. A message that fails verification is never routed but is always audited.
+
+## 13. Implemented in phase 2
+
+Phase 2 implements the DIRECT, TEAM, TASK, BROADCAST and SUPERVISOR modes of §5 and the delivery semantics of §7 for the local daemon: a per-recipient inbox, `POST /mesh/v1/messages/{message_id}/ack` and the WebSocket `ack` frame, at-least-once delivery with retry/backoff, dead-lettering after the configured attempts (`deadletters.jsonl` + `message.dead_lettered`), `message_id` idempotency before nonce replay checks, ordering only inside `(workspace_id, channel_id)` or `task_id` via a daemon-assigned `scope_seq`, and history paging over the opaque cursor (`limit`, `cursor`, `has_more`).
+
+Deliberate phase-2 limits, stated so the wire contract is not over-read:
+
+- TEAM channel membership is explicit. The first sender creates the channel and is its only member; later sends require membership (`not_member`/`channel_membership_required`). A channel created through `POST /mesh/v1/channels` names its members at creation.
+- TASK channel scope is workspace-wide until the task registry lands in phase 4; the ordering scope is already per task, and membership will be enforced there.
+- BROADCAST is not trust-gated yet: no registration path reaches `VERIFIED` in phase 2, so blocking on trust would make the mode dead code. It is rate-limited to 5/min per agent and will be trust-gated when trust levels become assignable.
+- SUPERVISOR messages are stored and visible to the operator (operator token on `GET /mesh/v1/messages`); the operator UI is phase 5.
+- `ACKNOWLEDGEMENT` over MCP is the `mesh_ack` tool; no new message type is added and the 21 frozen types are unchanged. The existing `usb_*` MCP tools are untouched (D11).
