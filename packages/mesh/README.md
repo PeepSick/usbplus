@@ -1,26 +1,34 @@
 # @peepsick/usb-mesh
 
-USB Agent Mesh core runtime. **Phases 1–4**: protocol envelopes, Ed25519 agent
-identity, an append-only `FileStore`, a loopback daemon with presence/heartbeat,
-a SHA-256 audit chain, the phase-2 communication engine (direct/team/task/
-broadcast/supervisor messages, inboxes, acknowledgements, retry/backoff,
-dead-lettering, history paging, the `mesh_*` MCP surface), phase-3 coordination
-(confined per-agent workspaces, managed transfers, resource locks with
-leases/fencing and operator-resolvable conflict records) and phase-4
-orchestration: a task registry with a dependency DAG, audited handoff, an
-append-only decision registry and operator-managed Councils.
+USB Agent Mesh core runtime. **Phases 1–4 core + phase 6 adapter contract**:
+protocol envelopes, Ed25519 agent identity, an append-only `FileStore`, a loopback
+daemon with presence/heartbeat, a SHA-256 audit chain, the phase-2 communication
+engine (direct/team/task/broadcast/supervisor messages, inboxes,
+acknowledgements, retry/backoff, dead-lettering, history paging, the `mesh_*`
+MCP surface), phase-3 coordination (confined per-agent workspaces, managed
+transfers, resource locks with leases/fencing and operator-resolvable conflict
+records), phase-4 orchestration (task registry with a dependency DAG, audited
+handoff, append-only decisions and operator-managed Councils) and phase-6
+adapters: the three-state capability contract, signed `usb-mesh-adapter/v1`
+manifests, handshake negotiation against the daemon/MCP surface, the honest
+matrix and the evidence-bundle verifier. The phase-5 Command Center UI lives in
+the app, not this package.
 
-> **There is no agent support in phases 1–4.** The test suites connect
-> *simulated transport clients* with real Ed25519 identities over the real local
-> WebSocket/HTTP transport. They are not Claude Code, Codex or any vendor agent,
-> and no output, README or suite may claim otherwise. Real adapters are phase 6.
+> **There is still no verified agent support.** The suites connect *simulated
+> transport clients* with real Ed25519 identities over the real local
+> WebSocket/HTTP transport. They are not Claude Code, Codex or any vendor agent.
+> Phase 6 shipped the adapter contract and the evidence bar, but no
+> `evidence/<adapter>/<date>/` bundle exists, so the matrix marks Claude Code,
+> Codex and OpenCode `degraded` with reason `evidence_pending` and the rest
+> `unsupported`. No output, README or suite may claim otherwise.
 
 ## What exists
 
-| Area | Phase 1–4 |
+| Area | Phase 1–4 core, phase 6 adapters |
 |---|---|
 | Protocol | `usb-mesh-protocol/v1` envelope, 21 frozen message types, presence/task/lock/trust enums, validators, opaque cursors; channel kinds DIRECT/TEAM/TASK/BROADCAST/SUPERVISOR; canonical resource ids `<kind>:<value>` for the ten resource kinds |
-| Identity | Ed25519 keypairs, `agent_id = usb-mesh:<base32 fingerprint>`, signed envelopes, signed adapter-manifest verification shape (no adapter implementations), operator-only trust changes |
+| Identity | Ed25519 keypairs, `agent_id = usb-mesh:<base32 fingerprint>`, signed envelopes, signed adapter-manifest verification shape, operator-only trust changes |
+| Adapters | `usb-mesh-adapter/v1` manifest (canonical JSON, Ed25519 publisher signature, artifact `integrity_hash`, not-before/expiry, closed capability + permission vocabularies), families A/B/C/D, negotiation with unknown-capability refusal, honest registry (`ADAPTER_MATRIX`), evidence-bundle verifier and recorder; unsigned local manifests are `UNVERIFIED` and never `supported` |
 | Store | `MeshStore` interface, `FileStore`: `events.jsonl` fsync per append, `snapshot-<seq>.json`, `indexes/`, `deadletters.jsonl`, `daemon.lock` via `O_EXCL`, torn-tail recovery, replay, event-id dedupe; phase-3 workspaces/resources/locks/conflicts/transfers projections |
 | Delivery | per-recipient inbox, `POST /mesh/v1/messages/<id>/ack` + WS `ack`, at-least-once, retry/backoff, dead-letter after N attempts, `message_id` idempotency, ordering only inside `workspace+channel`/`task`, history paging |
 | Workspace | `~/.usb-mesh/<ws>/agents/<agent-dir>/` (0700) + `shared/` (0700); path confinement (no absolute path, no `..`, no symlink component, no cross-agent root); `usb-mesh-transfer/v1` manifests, atomic copy into `incoming/<msg_id>/`, 25 MB limit, SHA-256, recipient accept |
@@ -30,7 +38,7 @@ append-only decision registry and operator-managed Councils.
 | Tasks | task registry with the PRD fields; nine frozen states with validated transitions; dependency DAG that refuses cycles and self-edges; a dependency-blocked task is `BLOCKED`/`dependencies_unmet` and becomes `QUEUED` event-driven when the last dependency completes; one assignee (duplicate claim/assignment refused); owner-only status moves; false completion refused (owner, `IN_PROGRESS`, result required); operator-only create/assign/cancel/reassign; recorded `on_agent_lost: BLOCKED` policy (a lost owner is never silently reassigned); eight-part handoff packet, offer/accept/decline/expire, ownership moves with an audit entry and no trust/permission/resource transfer |
 | Decisions | append-only versioned decisions (`statement`/`proposal`, `alternatives`, `owner`, `version`, `supersedes`, votes/acks, `objections`, `minority_opinions`, `passed`); one vote per member per version, duplicate/replay refused, identity from the session only; a supersede adds a version and keeps the history and minority opinions; operator-managed Councils with fixed members, `MAJORITY`/`UNANIMOUS` threshold and quorum; no agent route can add a member or change a threshold; every version stores `authority: {record_only, grants_trust:false, grants_resources:false, overrides_operator:false, executes_action:false}` and an authority-requesting payload is refused (`council_authority_denied`) |
 | MCP | `usb mesh mcp --agent <id>`: stdio JSON-RPC exposing only `mesh_*` tools (23): `mesh_register`, `mesh_heartbeat`, `mesh_send`, `mesh_inbox`, `mesh_ack`, `mesh_status`, `mesh_lock`, `mesh_unlock`, `mesh_renew`, `mesh_resources`, `mesh_transfer_send`, `mesh_transfer_list`, `mesh_task_create`, `mesh_task_assign`, `mesh_task_update`, `mesh_task_list`, `mesh_task_handoff`, `mesh_task_handoff_accept`, `mesh_decision_propose`, `mesh_decision_vote`, `mesh_decision_list`, `mesh_council_create`, `mesh_council_list`; the operator-authority tools fail closed with `operator_authority_required` unless the operator token was delegated to the server's environment |
-| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp`, `lock`, `unlock`, `renew`, `resources`, `conflicts`, `workspace`, `transfer send|list`, `task create|list|show|assign|claim|status|handoff|accept|decline|cancel|depends`, `decision propose|vote|object|list|show|supersede`, `council create|list|show|join|leave` |
+| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp`, `lock`, `unlock`, `renew`, `resources`, `conflicts`, `workspace`, `transfer send|list`, `task create|list|show|assign|claim|status|handoff|accept|decline|cancel|depends`, `decision propose|vote|object|list|show|supersede`, `council create|list|show|join|leave`, `adapters list|show|verify|bind|record` (offline; `verify` exits 2 unless the bundle is supported or `--allow-degraded`) |
 
 ## Local security model (phase 1)
 

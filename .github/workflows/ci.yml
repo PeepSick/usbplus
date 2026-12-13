@@ -216,6 +216,15 @@ jobs:
         # merge on FAIL or INCOMPLETE (anything except PASS exits non-zero).
         run: node scripts/run-mesh-adversarial.mjs
 
+      - name: Agent Mesh adapter ecosystem (phase 6, offline, fixture-labelled)
+        # Signed usb-mesh-adapter/v1 manifests, negotiation per family A/B/C/D,
+        # tampered/expired/unknown-capability/unsigned refusal, evidence-bundle
+        # verification and downgrade, Claude/Codex/OpenCode binding idempotency,
+        # and a guard that refuses any docs/code `supported` claim without a
+        # verified evidence/<adapter>/<date>/ bundle. No vendor agent is
+        # launched; fixture bundles are labelled and never count as support.
+        run: node scripts/check-mesh-6.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

@@ -1,0 +1,865 @@
+#!/usr/bin/env node
+/**
+ * USB Agent Mesh — phase 6 adapter-ecosystem suite (offline, sandboxed HOME).
+ *
+ * Asserts the phase-6 bullets in plan.md and the honesty rules in adapters.md:
+ *
+ *   - capability negotiation per family A/B/C/D, including degraded and
+ *     unsupported outcomes — an unsupported capability is never silently granted;
+ *   - a signed `usb-mesh-adapter/v1` manifest verifies; tampered, expired,
+ *     not-yet-valid, unknown-capability, unknown-permission and unsigned
+ *     manifests are refused with stable codes;
+ *   - an unsigned local manifest is explicitly UNVERIFIED and none of its
+ *     capabilities is ever treated as `supported`;
+ *   - incomplete evidence downgrades to degraded/unsupported; a complete but
+ *     fixture-labelled bundle is still capped at degraded, never `supported`;
+ *   - binding writes the expected project-scope config for Claude Code, Codex
+ *     (TOML) and OpenCode (JSON), is idempotent and refuses a foreign entry;
+ *   - `usb mesh adapters record` writes manifest.json + checksums.json and the
+ *     CLI `verify` exit codes are honest;
+ *   - no row in docs/agent-mesh/adapters.md §6 or the code matrix claims
+ *     `supported` without a matching evidence/<adapter>/<date>/ bundle.
+ *
+ * Every bundle this suite writes lives in the sandbox temp directory and is
+ * labelled `fixture` on purpose: it proves the verifier and the honesty guard,
+ * not agent support. No vendor agent is launched, no browser is touched, no
+ * network call is made.
+ *
+ * Run: node scripts/check-mesh-6.mjs
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = path.join(root, "packages", "mesh");
+const distIndex = path.join(pkg, "dist", "index.js");
+const cli = path.join(pkg, "bin", "usb-mesh.mjs");
+const tsc = path.join(root, "node_modules", "typescript", "bin", "tsc");
+const docsPath = path.join(root, "docs", "agent-mesh", "adapters.md");
+
+const failures = [];
+let checkCount = 0;
+
+function check(name, ok, detail = "") {
+  checkCount += 1;
+  console.log(`-- ${name}\n${ok ? "OK" : `FAILED: ${detail}`}`);
+  if (!ok) failures.push(name);
+}
+
+function sha256(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function build() {
+  const result = spawnSync(process.execPath, [tsc, "-p", path.join(pkg, "tsconfig.json")], {
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    console.error(result.stdout || "", result.stderr || "");
+    throw new Error("could not build packages/mesh");
+  }
+}
+
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "usb-mesh-6-"));
+const home = path.join(sandbox, "home");
+fs.mkdirSync(home, { recursive: true });
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+process.env.USB_MESH_HOME = path.join(home, ".usb-mesh");
+const evidenceRoot = path.join(sandbox, "evidence");
+
+function cliRun(args) {
+  return spawnSync(process.execPath, [cli, ...args], {
+    encoding: "utf8",
+    cwd: sandbox,
+    env: { ...process.env, USB_MESH_HOME: process.env.USB_MESH_HOME, HOME: home, USERPROFILE: home },
+  });
+}
+
+function writeFile(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+/** Minimal well-formed audit-chain segment (hash-linked, two records). */
+function auditSegment() {
+  const first = sha256("audit-1");
+  const second = sha256(`${first}:audit-2`);
+  return [
+    JSON.stringify({
+      seq: 1,
+      ts: new Date().toISOString(),
+      action: "agent.register",
+      actor: "agent",
+      prev_hash: "0".repeat(64),
+      hash: first,
+    }),
+    JSON.stringify({
+      seq: 2,
+      ts: new Date().toISOString(),
+      action: "agent.heartbeat",
+      actor: "agent",
+      prev_hash: first,
+      hash: second,
+    }),
+  ].join("\n") + "\n";
+}
+
+function eventSegment() {
+  return [
+    JSON.stringify({ seq: 1, type: "agent.registered", agent_id: "usb-mesh:FIXTURE" }),
+    JSON.stringify({ seq: 2, type: "message.delivered", message_id: "msg_FIXTURE" }),
+  ].join("\n") + "\n";
+}
+
+function evidencePayload(adapterId, { evidenceClass = "fixture", adapterVersion = "0.1.0", operations } = {}) {
+  const nowIso = new Date().toISOString();
+  const baseOperation = (detail, extra = {}) => ({ verified_at: nowIso, detail, ...extra });
+  return {
+    schema: "usb-mesh-evidence/v1",
+    adapter_id: adapterId,
+    evidence_class: evidenceClass,
+    session_id: "ses_01J00000000000000000000000",
+    agent_version: "0.1.0-fixture",
+    adapter_version: adapterVersion,
+    protocol_version: "usb-mesh-protocol/v1",
+    os: `${os.platform()} (fixture sandbox)`,
+    node: process.version,
+    recorded_at: nowIso,
+    operations: operations ?? {
+      registration: baseOperation("fixture registration round trip", { agent_id: "usb-mesh:FIXTURE" }),
+      heartbeat: baseOperation("fixture heartbeat acknowledged"),
+      message_round_trip: baseOperation("fixture direct message and reply", {
+        message_id: "msg_01J00000000000000000000001",
+        reply_message_id: "msg_01J00000000000000000000002",
+      }),
+      task_or_lock: baseOperation("fixture exclusive lock granted and released", {
+        lock_id: "lck_01J00000000000000000000001",
+      }),
+    },
+    event_log_excerpt: "events.jsonl",
+    audit_chain_segment: "audit.jsonl",
+    notes: "FIXTURE bundle written by scripts/check-mesh-6.mjs; never evidence of agent support",
+  };
+}
+
+/** Write the content files of a bundle (manifest/checksums are added by `record`). */
+function writeBundle(dir, adapterId, options = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  writeFile(path.join(dir, "events.jsonl"), eventSegment());
+  writeFile(path.join(dir, "audit.jsonl"), auditSegment());
+  writeFile(path.join(dir, "evidence.json"), `${JSON.stringify(evidencePayload(adapterId, options), null, 2)}\n`);
+  return dir;
+}
+
+function parseDocMatrix(text) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^## 6\./.test(line));
+  const end = lines.findIndex((line, index) => index > start && /^## 7\./.test(line));
+  if (start === -1 || end === -1) return null;
+  const rows = [];
+  for (const line of lines.slice(start + 1, end)) {
+    if (!line.trim().startsWith("|")) continue;
+    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    if (cells.length === 0) continue;
+    const label = cells[0].replaceAll("**", "").trim();
+    if (label.length === 0 || label === "Agent" || /^-+$/.test(label) || /^:?-+:?$/.test(label)) continue;
+    rows.push({ label, cells, line });
+  }
+  return rows;
+}
+
+async function main() {
+  build();
+  check("packages/mesh builds (dist emitted)", fs.existsSync(distIndex));
+  const mesh = await import(pathToFileURL(distIndex).href);
+  check(
+    "phase-6 adapter exports exist",
+    typeof mesh.negotiateAdapter === "function"
+      && typeof mesh.verifyAdapterManifestV1 === "function"
+      && typeof mesh.verifyEvidence === "function"
+      && typeof mesh.resolveMatrix === "function"
+      && Array.isArray(mesh.ADAPTER_MATRIX),
+  );
+
+  // Signing identity: a real local Ed25519 publisher key (test-scoped).
+  const publisher = mesh.generateIdentity();
+  const signer = { key_id: publisher.key_id, privateKey: publisher.privateKey };
+  const trustedPublishers = new Map([[publisher.key_id, publisher.public_key]]);
+  const ARTIFACTS = [{ path: "adapter/index.mjs", sha256: sha256("fixture adapter source") }];
+  const integrity = mesh.computeArtifactIntegrityHash(ARTIFACTS);
+  const PERMISSIONS = {
+    filesystem: "read-only",
+    network: false,
+    execute: false,
+    remediation: false,
+    mesh: ["register", "heartbeat", "message:direct", "resource:lock", "mcp:tools"],
+  };
+  const APPROVED = {
+    filesystem: "read-only",
+    network: "loopback",
+    execute: false,
+    remediation: false,
+    mesh: ["register", "heartbeat", "message:direct", "message:team", "resource:lock", "task:read", "task:write", "mcp:tools"],
+  };
+
+  function capabilitySet(overrides = {}) {
+    return {
+      presence: { state: "degraded", reason: "pull surface: heartbeat only on a tool call" },
+      "messaging.direct": { state: "degraded", reason: "pull via mesh_inbox; latency >= poll interval" },
+      "resources.lock": { state: "degraded", reason: "advisory to non-mesh tooling" },
+      "events.subscribe": { state: "unsupported", reason: "no server push on the MCP surface" },
+      "observation.file_write": { state: "unsupported", reason: "the adapter never sees the agent's writes" },
+      ...overrides,
+    };
+  }
+
+  function makeManifest({
+    adapterId = "claude-code-mcp",
+    adapterVersion = "0.1.0",
+    capabilities = capabilitySet(),
+    extra = {},
+    unsigned = false,
+    protocolVersions = ["usb-mesh-protocol/v1"],
+  } = {}) {
+    const base = {
+      schema: mesh.ADAPTER_MANIFEST_V1_SCHEMA,
+      adapter_id: adapterId,
+      adapter_version: adapterVersion,
+      supported_agents: ["claude-code"],
+      supported_protocol_versions: protocolVersions,
+      capabilities,
+      required_permissions: PERMISSIONS,
+      entrypoint: `usb mesh adapter run ${adapterId}`,
+      integrity_hash: integrity,
+      publisher_identity: publisher.key_id,
+      ...extra,
+    };
+    if (unsigned) return mesh.createUnsignedAdapterManifestV1(base);
+    return mesh.createSignedAdapterManifestV1(base, signer);
+  }
+
+  const verifyOptions = { trustedPublishers, artifacts: ARTIFACTS };
+  const surface = mesh.defaultRuntimeSurface({ approved_permissions: APPROVED });
+
+  // 1. Registry / matrix honesty state --------------------------------------
+  check("code matrix has one row per documented adapter", mesh.ADAPTER_MATRIX.length === 11, `got ${mesh.ADAPTER_MATRIX.length}`);
+  check(
+    "no code-matrix row declares supported at rest (no bundle exists here)",
+    mesh.ADAPTER_MATRIX.every((row) => mesh.supportedCapabilities(row).length === 0),
+  );
+  const resolved = mesh.resolveMatrix({ evidenceRoot });
+  check(
+    "resolveMatrix reports no unbacked supported claims",
+    resolved.violations.length === 0,
+    JSON.stringify(resolved.violations),
+  );
+  check(
+    "every matrix row names its family and integration surface",
+    mesh.ADAPTER_MATRIX.every((row) => ["A", "B", "C", "D"].includes(row.family) && row.integration_surface.length > 10),
+  );
+
+  // 2. Signed manifest verification ----------------------------------------
+  const signed = makeManifest();
+  const verified = mesh.verifyAdapterManifestV1(signed, verifyOptions);
+  check("signed manifest verifies (integrity + Ed25519)", verified.ok === true, verified.ok ? "" : verified.reason);
+
+  const tamperedBody = { ...signed, adapter_version: "9.9.9" };
+  const tamperedBodyResult = mesh.verifyAdapterManifestV1(tamperedBody, verifyOptions);
+  check(
+    "tampered manifest body is refused (E_MANIFEST_SIGNATURE)",
+    !tamperedBodyResult.ok && tamperedBodyResult.code === "E_MANIFEST_SIGNATURE",
+    JSON.stringify(tamperedBodyResult),
+  );
+
+  const integrityResult = mesh.verifyAdapterManifestV1(signed, {
+    trustedPublishers,
+    integrityHash: sha256("different adapter bytes"),
+  });
+  check(
+    "artifact integrity mismatch is refused (E_MANIFEST_INTEGRITY)",
+    !integrityResult.ok && integrityResult.code === "E_MANIFEST_INTEGRITY",
+    JSON.stringify(integrityResult),
+  );
+
+  const unknownPublisher = mesh.verifyAdapterManifestV1(signed, {
+    trustedPublishers: new Map(),
+    artifacts: ARTIFACTS,
+  });
+  check(
+    "manifest from an unknown publisher key is refused (E_MANIFEST_SIGNATURE)",
+    !unknownPublisher.ok
+      && unknownPublisher.code === "E_MANIFEST_SIGNATURE"
+      && unknownPublisher.reason.startsWith("publisher_not_trusted"),
+    JSON.stringify(unknownPublisher),
+  );
+
+  const expiredManifest = makeManifest({
+    extra: { expires_at: "2020-01-01T00:00:00.000Z", not_before: "2019-01-01T00:00:00.000Z" },
+  });
+  const expiredResult = mesh.verifyAdapterManifestV1(expiredManifest, verifyOptions);
+  check(
+    "expired manifest is refused (E_MANIFEST_WINDOW)",
+    !expiredResult.ok && expiredResult.code === "E_MANIFEST_WINDOW",
+    JSON.stringify(expiredResult),
+  );
+  const futureManifest = makeManifest({ extra: { not_before: "2999-01-01T00:00:00.000Z" } });
+  const futureResult = mesh.verifyAdapterManifestV1(futureManifest, verifyOptions);
+  check(
+    "not-yet-valid manifest is refused (E_MANIFEST_WINDOW)",
+    !futureResult.ok && futureResult.code === "E_MANIFEST_WINDOW",
+    JSON.stringify(futureResult),
+  );
+
+  const unknownCapability = makeManifest({
+    capabilities: { ...capabilitySet(), teleport: { state: "supported", evidence: "runtime:impossible" } },
+  });
+  const unknownCapabilityResult = mesh.verifyAdapterManifestV1(unknownCapability, verifyOptions);
+  check(
+    "unknown capability id is refused",
+    !unknownCapabilityResult.ok && /capability_unknown:teleport/.test(unknownCapabilityResult.reason),
+    JSON.stringify(unknownCapabilityResult),
+  );
+
+  const executePermission = makeManifest({ extra: { required_permissions: { ...PERMISSIONS, execute: true } } });
+  const executeResult = mesh.verifyAdapterManifestV1(executePermission, verifyOptions);
+  check(
+    "execute permission is refused",
+    !executeResult.ok && /permission_forbidden:execute/.test(executeResult.reason),
+    JSON.stringify(executeResult),
+  );
+  const enginePermission = makeManifest({ extra: { required_permissions: { ...PERMISSIONS, engine: true } } });
+  const engineResult = mesh.verifyAdapterManifestV1(enginePermission, verifyOptions);
+  check(
+    "unknown permission key is refused",
+    !engineResult.ok && /permission_unknown:engine/.test(engineResult.reason),
+    JSON.stringify(engineResult),
+  );
+
+  const mockEvidence = makeManifest({
+    capabilities: capabilitySet({
+      presence: { state: "supported", evidence: "mock:unit-test-without-a-process" },
+    }),
+  });
+  const mockResult = mesh.verifyAdapterManifestV1(mockEvidence, verifyOptions);
+  check(
+    "supported capability resting on mock evidence is refused",
+    !mockResult.ok && /capability_evidence_required:presence/.test(mockResult.reason),
+    JSON.stringify(mockResult),
+  );
+
+  const missingReason = makeManifest({
+    capabilities: capabilitySet({ "resources.lock": { state: "degraded" } }),
+  });
+  const missingReasonResult = mesh.verifyAdapterManifestV1(missingReason, verifyOptions);
+  check(
+    "degraded capability without a reason is refused",
+    !missingReasonResult.ok && /capability_reason_required:resources\.lock/.test(missingReasonResult.reason),
+    JSON.stringify(missingReasonResult),
+  );
+
+  // 3. Unsigned local manifests --------------------------------------------
+  const unsigned = makeManifest({ unsigned: true });
+  const unsignedNegotiation = mesh.negotiateAdapter({
+    manifest: unsigned,
+    surface,
+    verify: verifyOptions,
+  });
+  check(
+    "unsigned manifest cannot start a session (E_MANIFEST_SIGNATURE)",
+    unsignedNegotiation.ok === false && unsignedNegotiation.code === "E_MANIFEST_SIGNATURE",
+    JSON.stringify(unsignedNegotiation),
+  );
+  const local = mesh.readLocalAdapterManifestV1(unsigned);
+  check(
+    "unsigned local manifest is explicit UNVERIFIED",
+    local.ok === true && local.value.verification === "UNVERIFIED" && local.value.reason === "unsigned_local_manifest",
+    JSON.stringify(local),
+  );
+  check(
+    "unsigned local manifest never reports supported",
+    local.ok === true && local.value.capabilities.every((entry) => entry.state !== "supported"),
+    JSON.stringify(local),
+  );
+
+  // 4. Negotiation per family ----------------------------------------------
+  const familyA = mesh.negotiateAdapter({ manifest: signed, surface, verify: verifyOptions });
+  check("family A (config-bound MCP) negotiates a session", familyA.ok === true, JSON.stringify(familyA));
+  if (familyA.ok) {
+    const presence = familyA.session.capabilities.find((entry) => entry.capability === "presence");
+    check(
+      "family A degraded presence stays degraded (not parity)",
+      presence?.state === "degraded",
+      JSON.stringify(presence),
+    );
+    check(
+      "family A MCP surface refuses events.subscribe (unsupported, named)",
+      familyA.session.unsupported.some((entry) => entry.capability === "events.subscribe" && entry.state === "unsupported"),
+      JSON.stringify(familyA.session.unsupported),
+    );
+    let refusal = null;
+    try {
+      mesh.requireCapability(familyA.session, "events.subscribe");
+    } catch (error) {
+      refusal = error;
+    }
+    check(
+      "unsupported capability call is refused (never silently succeeds)",
+      refusal?.code === "E_CAPABILITY_UNSUPPORTED",
+      String(refusal),
+    );
+  }
+
+  const familyBManifest = makeManifest({
+    adapterId: "custom-cli-socket",
+    capabilities: capabilitySet({
+      presence: { state: "supported", evidence: "runtime:custom-cli/0.1.0 ws-session 2026-12-14" },
+      "events.subscribe": { state: "supported", evidence: "runtime:custom-cli/0.1.0 ws-subscribe 2026-12-14" },
+    }),
+  });
+  const familyB = mesh.negotiateAdapter({
+    manifest: familyBManifest,
+    surface: mesh.defaultRuntimeSurface({ transport: "websocket", approved_permissions: APPROVED }),
+    verify: verifyOptions,
+  });
+  check("family B (SDK/socket) negotiates a session", familyB.ok === true, JSON.stringify(familyB));
+  if (familyB.ok) {
+    check(
+      "family B is the push-capable family (presence supported by the socket surface)",
+      familyB.session.family === "B"
+        && familyB.session.capabilities.some((entry) => entry.capability === "presence" && entry.state === "supported"),
+      JSON.stringify(familyB.session.capabilities),
+    );
+  }
+
+  const familyC = mesh.negotiateAdapter({
+    manifest: signed,
+    surface: mesh.defaultRuntimeSurface({ transport: "mcp", approved_permissions: APPROVED }),
+    requestedCapabilities: ["events.subscribe"],
+    verify: verifyOptions,
+  });
+  check("family C (MCP-polling-only) negotiates a session", familyC.ok === true, JSON.stringify(familyC));
+  if (familyC.ok) {
+    check(
+      "family C cannot be granted push (events.subscribe listed unsupported)",
+      familyC.session.unsupported.some((entry) => entry.capability === "events.subscribe"),
+      JSON.stringify(familyC.session.unsupported),
+    );
+  }
+
+  const familyDManifest = makeManifest({
+    adapterId: "usb-mesh-cli",
+    capabilities: capabilitySet({ "resources.lock": { state: "unsupported", reason: "one-shot CLI has no lease" } }),
+  });
+  const familyD = mesh.negotiateAdapter({ manifest: familyDManifest, surface, verify: verifyOptions });
+  check(
+    "family D refuses a required capability it declares unsupported",
+    familyD.ok === false && familyD.code === "E_CAPABILITY_UNSUPPORTED",
+    JSON.stringify(familyD),
+  );
+
+  const undeclaredManifest = makeManifest({
+    adapterId: "one-way-adapter",
+    capabilities: {
+      presence: { state: "degraded", reason: "pull" },
+      "messaging.direct": { state: "degraded", reason: "pull" },
+    },
+  });
+  const undeclared = mesh.negotiateAdapter({ manifest: undeclaredManifest, surface, verify: verifyOptions });
+  check(
+    "undeclared required capability is refused (E_CAPABILITY_UNDECLARED)",
+    undeclared.ok === false && undeclared.code === "E_CAPABILITY_UNDECLARED",
+    JSON.stringify(undeclared),
+  );
+
+  const surfaceCapManifest = makeManifest({
+    capabilities: capabilitySet({
+      "observation.file_write": { state: "supported", evidence: "runtime:some-other-runtime 2026-12-14" },
+    }),
+  });
+  const surfaceCap = mesh.negotiateAdapter({ manifest: surfaceCapManifest, surface, verify: verifyOptions });
+  check(
+    "a capability the runtime surface cannot serve is capped to unsupported",
+    surfaceCap.ok === true
+      && surfaceCap.session.unsupported.some((entry) => entry.capability === "observation.file_write"
+        && entry.reason?.includes("surface_unavailable")),
+    JSON.stringify(surfaceCap),
+  );
+
+  const belowManifest = makeManifest({ protocolVersions: ["usb-mesh-protocol/v0"] });
+  const below = mesh.negotiateAdapter({ manifest: belowManifest, surface, verify: verifyOptions });
+  check(
+    "protocol version below the runtime minimum is refused",
+    below.ok === false && below.code === "E_PROTOCOL_VERSION",
+    JSON.stringify(below),
+  );
+  const aboveManifest = makeManifest({ protocolVersions: ["usb-mesh-protocol/v2"] });
+  const above = mesh.negotiateAdapter({ manifest: aboveManifest, surface, verify: verifyOptions });
+  check(
+    "protocol version above the runtime maximum is refused",
+    above.ok === false && above.code === "E_PROTOCOL_VERSION",
+    JSON.stringify(above),
+  );
+  const unparseableManifest = makeManifest({ protocolVersions: ["whatever-version"] });
+  const unparseable = mesh.negotiateAdapter({ manifest: unparseableManifest, surface, verify: verifyOptions });
+  check(
+    "unparseable protocol version is refused",
+    unparseable.ok === false && unparseable.code === "E_PROTOCOL_VERSION",
+    JSON.stringify(unparseable),
+  );
+
+  // Permission escalation is a scope violation, not a quiet intersection.
+  const escalation = mesh.negotiateAdapter({
+    manifest: makeManifest({ extra: { required_permissions: { ...PERMISSIONS, filesystem: "read-only" } } }),
+    surface: mesh.defaultRuntimeSurface({ approved_permissions: { ...APPROVED, filesystem: "none" } }),
+    verify: verifyOptions,
+  });
+  check(
+    "a permission the operator did not approve is refused (E_SCOPE_VIOLATION)",
+    escalation.ok === false && escalation.code === "E_SCOPE_VIOLATION",
+    JSON.stringify(escalation),
+  );
+
+  // 5. Evidence bundles ----------------------------------------------------
+  const missingEvidence = mesh.verifyEvidence("claude-code", path.join(evidenceRoot, "claude-code", "missing"));
+  check(
+    "missing evidence directory is unsupported (never supported)",
+    missingEvidence.state === "unsupported" && missingEvidence.reason === "evidence_missing",
+    JSON.stringify(missingEvidence),
+  );
+
+  const incompleteDir = path.join(evidenceRoot, "claude-code", "2026-12-14");
+  fs.mkdirSync(incompleteDir, { recursive: true });
+  writeFile(path.join(incompleteDir, "evidence.json"), `${JSON.stringify(evidencePayload("claude-code"), null, 2)}\n`);
+  const incomplete = mesh.verifyEvidence("claude-code", incompleteDir, { trustedPublishers });
+  check(
+    "incomplete evidence downgrades to degraded (missing manifest/checksums/segments)",
+    incomplete.state === "degraded" && incomplete.reason.startsWith("evidence_incomplete"),
+    JSON.stringify(incomplete),
+  );
+
+  const supportedRow = {
+    ...mesh.ADAPTER_MATRIX[0],
+    capabilities: {
+      ...mesh.ADAPTER_MATRIX[0].capabilities,
+      presence: {
+        capability: "presence",
+        state: "supported",
+        reason: null,
+        evidence: "runtime:unit-test-resolver",
+        verification: "UNVERIFIED",
+      },
+    },
+    verification_status: "supported",
+  };
+  const backedResolution = mesh.resolveMatrixRows(
+    [supportedRow],
+    () => ({ ...incomplete, state: "supported", reason: "evidence_complete_signed_runtime_observed" }),
+    evidenceRoot,
+  );
+  check(
+    "matrix resolution keeps a supported claim only when the evidence resolver verifies",
+    backedResolution.rows[0].capabilities.presence.state === "supported"
+      && backedResolution.violations.length === 0,
+    JSON.stringify(backedResolution),
+  );
+  const unbackedResolution = mesh.resolveMatrixRows([supportedRow], () => incomplete, evidenceRoot);
+  check(
+    "matrix resolution downgrades an unbacked supported claim and reports it",
+    unbackedResolution.rows[0].capabilities.presence.state === "degraded"
+      && unbackedResolution.violations.length === 1,
+    JSON.stringify(unbackedResolution),
+  );
+
+  const fixtureDir = writeBundle(path.join(evidenceRoot, "opencode", "2026-12-14"), "opencode");
+  const recorded = mesh.recordEvidenceBundle({ adapterId: "opencode", evidenceDir: fixtureDir });
+  check(
+    "record writes an unsigned manifest + checksums for a bundle",
+    recorded.ok === true
+      && fs.existsSync(path.join(fixtureDir, "manifest.json"))
+      && fs.existsSync(path.join(fixtureDir, "checksums.json"))
+      && recorded.value.verification === "UNVERIFIED",
+    JSON.stringify(recorded),
+  );
+  const fixtureVerification = mesh.verifyEvidence("opencode", fixtureDir, { trustedPublishers });
+  check(
+    "complete unsigned fixture bundle is structurally complete but not supported",
+    fixtureVerification.structural_ok === true && fixtureVerification.state === "degraded"
+      && fixtureVerification.reason.includes("manifest_unverified"),
+    JSON.stringify(fixtureVerification),
+  );
+
+  const signedDir = writeBundle(path.join(evidenceRoot, "codex", "2026-12-14"), "codex");
+  const signedRecord = mesh.recordEvidenceBundle({ adapterId: "codex", evidenceDir: signedDir, signer });
+  const signedVerification = mesh.verifyEvidence("codex", signedDir, { trustedPublishers });
+  check(
+    "signed complete bundle verifies, but fixture evidence is capped at degraded",
+    signedRecord.ok === true
+      && signedVerification.structural_ok === true
+      && signedVerification.state === "degraded"
+      && signedVerification.reason.startsWith("evidence_class:fixture"),
+    JSON.stringify(signedVerification),
+  );
+
+  const tamperedDir = writeBundle(path.join(evidenceRoot, "gemini-cli", "2026-12-14"), "gemini-cli");
+  mesh.recordEvidenceBundle({ adapterId: "gemini-cli", evidenceDir: tamperedDir });
+  fs.appendFileSync(path.join(tamperedDir, "audit.jsonl"), `${JSON.stringify({ seq: 3 })}\n`);
+  const tamperedVerification = mesh.verifyEvidence("gemini-cli", tamperedDir, { trustedPublishers });
+  check(
+    "tampered bundle (checksum mismatch) is downgraded/refused, never supported",
+    tamperedVerification.state !== "supported"
+      && tamperedVerification.missing.some((item) => item.startsWith("checksum_mismatch")),
+    JSON.stringify(tamperedVerification),
+  );
+
+  // 6. The honesty guard on the docs + code matrix -------------------------
+  const docText = fs.readFileSync(docsPath, "utf8");
+  const docRows = parseDocMatrix(docText);
+  check("docs matrix §6 parses", Array.isArray(docRows) && docRows.length >= 10, `rows=${docRows?.length ?? 0}`);
+
+  const docClaims = (docRows ?? []).filter((row) => /\bsupported\b/.test(row.line));
+  const unbackedDocClaims = docClaims.filter((row) => {
+    const adapter = mesh.ADAPTER_MATRIX.find((entry) => entry.doc_label === row.label);
+    if (!adapter) return true;
+    const dirs = mesh.evidenceDirsFor(adapter.adapter_id, evidenceRoot);
+    if (dirs.length === 0) return true;
+    return mesh.verifyEvidence(adapter.adapter_id, dirs[0], { trustedPublishers }).state !== "supported";
+  });
+  check(
+    "no doc row claims supported without a matching evidence bundle",
+    unbackedDocClaims.length === 0,
+    JSON.stringify(unbackedDocClaims.map((row) => row.label)),
+  );
+
+  const codeViolations = mesh.findUnbackedSupportedClaims(mesh.ADAPTER_MATRIX, (adapterId) => {
+    const dirs = mesh.evidenceDirsFor(adapterId, evidenceRoot);
+    return dirs.length === 0
+      ? { state: "unsupported", reason: "evidence_missing" }
+      : mesh.verifyEvidence(adapterId, dirs[0], { trustedPublishers });
+  });
+  check(
+    "no code-matrix row claims supported without a matching evidence bundle",
+    codeViolations.length === 0,
+    JSON.stringify(codeViolations),
+  );
+
+  const claimedRow = {
+    ...mesh.ADAPTER_MATRIX[0],
+    capabilities: {
+      ...mesh.ADAPTER_MATRIX[0].capabilities,
+      presence: { capability: "presence", state: "supported", reason: null, evidence: "runtime:claimed", verification: "UNVERIFIED" },
+    },
+    verification_status: "supported",
+  };
+  const syntheticViolations = mesh.findUnbackedSupportedClaims([claimedRow], () => incomplete);
+  check(
+    "the guard detects a synthetic supported claim with no valid bundle (guard is not vacuous)",
+    syntheticViolations.length === 2,
+    JSON.stringify(syntheticViolations),
+  );
+
+  const docLabels = new Set((docRows ?? []).map((row) => row.label));
+  const missingDocRows = mesh.ADAPTER_MATRIX.filter((row) => !docLabels.has(row.doc_label));
+  check(
+    "every code-matrix row has a docs §6 row with the same label",
+    missingDocRows.length === 0,
+    JSON.stringify(missingDocRows.map((row) => row.doc_label)),
+  );
+
+  // 7. CLI `adapters` verbs ------------------------------------------------
+  const list = cliRun(["adapters", "list", "--json"]);
+  const listBody = list.status === 0 ? JSON.parse(list.stdout) : null;
+  check(
+    "adapters list --json reports the honest matrix with zero supported cells",
+    listBody !== null
+      && listBody.adapter_count === 11
+      && listBody.unbacked_supported_claims.length === 0
+      && listBody.adapters.every((row) => row.counts.supported === 0),
+    `${list.status} ${list.stderr}`,
+  );
+
+  const show = cliRun(["adapters", "show", "claude-code", "--json"]);
+  const showBody = show.status === 0 ? JSON.parse(show.stdout) : null;
+  check(
+    "adapters show exposes per-capability states and reasons",
+    showBody?.adapter?.adapter_id === "claude-code"
+      && showBody.adapter.counts.supported === 0
+      && showBody.adapter.capabilities.presence.state === "degraded"
+      && typeof showBody.adapter.evidence_pending === "string",
+    `${show.status} ${show.stderr}`,
+  );
+
+  // 8. Binding (Claude / Codex / OpenCode), idempotent, foreign refused ------
+  const claudeProject = path.join(sandbox, "project-claude");
+  fs.mkdirSync(claudeProject, { recursive: true });
+  const firstBind = cliRun([
+    "adapters", "bind", "--agent", "claude-code", "--project", claudeProject,
+    "--mesh-agent", "claude-main", "--json",
+  ]);
+  const claudeConfig = readJson(path.join(claudeProject, ".mcp.json"));
+  const claudeEntry = claudeConfig?.mcpServers?.["usb-mesh"];
+  const claudeTextAfterFirst = fs.readFileSync(path.join(claudeProject, ".mcp.json"), "utf8");
+  check(
+    "claude-code binding writes .mcp.json with the mesh entry",
+    firstBind.status === 0
+      && claudeEntry?.command === "usb"
+      && JSON.stringify(claudeEntry.args) === JSON.stringify(["mesh", "mcp", "--agent", "claude-main"]),
+    `${firstBind.status} ${firstBind.stderr}`,
+  );
+  const secondBind = cliRun([
+    "adapters", "bind", "--agent", "claude-code", "--project", claudeProject,
+    "--mesh-agent", "claude-main", "--json",
+  ]);
+  const secondBody = secondBind.status === 0 ? JSON.parse(secondBind.stdout) : null;
+  check(
+    "claude-code binding is idempotent (second run writes nothing)",
+    secondBind.status === 0
+      && secondBody.changed === false
+      && fs.readFileSync(path.join(claudeProject, ".mcp.json"), "utf8") === claudeTextAfterFirst,
+    `${secondBind.status} ${secondBind.stderr}`,
+  );
+
+  const codexProject = path.join(sandbox, "project-codex");
+  fs.mkdirSync(codexProject, { recursive: true });
+  const codexBind = cliRun(["adapters", "bind", "--agent", "codex", "--project", codexProject, "--json"]);
+  const codexText = fs.readFileSync(path.join(codexProject, ".codex", "config.toml"), "utf8");
+  check(
+    "codex binding writes TOML [mcp_servers.usb-mesh] with the mesh entry",
+    codexBind.status === 0
+      && codexText.includes("[mcp_servers.usb-mesh]")
+      && /args = \["mesh",\s*"mcp",\s*"--agent",\s*"codex"\]/.test(codexText),
+    `${codexBind.status} ${codexBind.stderr}`,
+  );
+  const codexBindAgain = cliRun(["adapters", "bind", "--agent", "codex", "--project", codexProject, "--json"]);
+  check(
+    "codex binding is idempotent",
+    codexBindAgain.status === 0 && JSON.parse(codexBindAgain.stdout).changed === false,
+    `${codexBindAgain.status} ${codexBindAgain.stderr}`,
+  );
+
+  const opencodeProject = path.join(sandbox, "project-opencode");
+  fs.mkdirSync(opencodeProject, { recursive: true });
+  const opencodeBind = cliRun(["adapters", "bind", "--agent", "opencode", "--project", opencodeProject, "--json"]);
+  const opencodeConfig = readJson(path.join(opencodeProject, "opencode.json"));
+  const opencodeEntry = opencodeConfig?.mcp?.["usb-mesh"];
+  check(
+    "opencode binding writes JSON mcp entry with local argv",
+    opencodeBind.status === 0
+      && opencodeEntry?.type === "local"
+      && JSON.stringify(opencodeEntry.command) === JSON.stringify(["usb", "mesh", "mcp", "--agent", "opencode"]),
+    `${opencodeBind.status} ${opencodeBind.stderr}`,
+  );
+  const opencodeBindAgain = cliRun(["adapters", "bind", "--agent", "opencode", "--project", opencodeProject, "--json"]);
+  check(
+    "opencode binding is idempotent",
+    opencodeBindAgain.status === 0 && JSON.parse(opencodeBindAgain.stdout).changed === false,
+    `${opencodeBindAgain.status} ${opencodeBindAgain.stderr}`,
+  );
+
+  const foreignProject = path.join(sandbox, "project-foreign");
+  fs.mkdirSync(foreignProject, { recursive: true });
+  writeFile(
+    path.join(foreignProject, ".mcp.json"),
+    `${JSON.stringify({ mcpServers: { "usb-mesh": { command: "something-else", args: [] } } }, null, 2)}\n`,
+  );
+  const foreignText = fs.readFileSync(path.join(foreignProject, ".mcp.json"), "utf8");
+  const foreignBind = cliRun(["adapters", "bind", "--agent", "claude-code", "--project", foreignProject]);
+  check(
+    "binding refuses a foreign usb-mesh entry and leaves it untouched",
+    foreignBind.status === 2
+      && fs.readFileSync(path.join(foreignProject, ".mcp.json"), "utf8") === foreignText,
+    `${foreignBind.status} ${foreignBind.stderr}`,
+  );
+
+  // 9. CLI record + verify exit codes --------------------------------------
+  const cliEvidenceDir = path.join(sandbox, "cli-evidence", "2026-12-14");
+  writeBundle(cliEvidenceDir, "usb-mesh-cli");
+  const cliRecord = cliRun(["adapters", "record", "--agent", "usb-mesh-cli", "--evidence", cliEvidenceDir, "--json"]);
+  const cliRecordBody = cliRecord.status === 0 ? JSON.parse(cliRecord.stdout) : null;
+  check(
+    "CLI record writes manifest + checksums and reports UNVERIFIED without a key",
+    cliRecordBody?.verification === "UNVERIFIED"
+      && fs.existsSync(path.join(cliEvidenceDir, "manifest.json"))
+      && fs.existsSync(path.join(cliEvidenceDir, "checksums.json")),
+    `${cliRecord.status} ${cliRecord.stderr}`,
+  );
+  const cliVerifyRefused = cliRun(["adapters", "verify", "usb-mesh-cli", "--evidence", cliEvidenceDir]);
+  check(
+    "CLI verify exits 2 on evidence that is not supported",
+    cliVerifyRefused.status === 2,
+    `${cliVerifyRefused.status} ${cliVerifyRefused.stderr}`,
+  );
+  const cliVerifyAllowed = cliRun([
+    "adapters", "verify", "usb-mesh-cli", "--evidence", cliEvidenceDir, "--allow-degraded", "--json",
+  ]);
+  const allowedBody = cliVerifyAllowed.status === 0 ? JSON.parse(cliVerifyAllowed.stdout) : null;
+  check(
+    "CLI verify --allow-degraded accepts a degraded bundle (still reports degraded)",
+    cliVerifyAllowed.status === 0 && allowedBody.state === "degraded",
+    `${cliVerifyAllowed.status} ${cliVerifyAllowed.stderr}`,
+  );
+
+  const identityFile = path.join(sandbox, "identity.json");
+  fs.writeFileSync(identityFile, `${JSON.stringify(mesh.identityToFile(publisher), null, 2)}\n`, { mode: 0o600 });
+  const signedCliDir = path.join(sandbox, "cli-signed", "2026-12-14");
+  writeBundle(signedCliDir, "custom-cli");
+  const signedCliRecord = cliRun([
+    "adapters", "record", "--agent", "custom-cli", "--evidence", signedCliDir, "--key", identityFile, "--json",
+  ]);
+  const signedCliBody = signedCliRecord.status === 0 ? JSON.parse(signedCliRecord.stdout) : null;
+  check(
+    "CLI record --key writes a VERIFIED signature",
+    signedCliBody?.verification === "VERIFIED",
+    `${signedCliRecord.status} ${signedCliRecord.stderr}`,
+  );
+  const signedCliVerify = cliRun([
+    "adapters", "verify", "custom-cli", "--evidence", signedCliDir,
+    "--publisher-key", `${publisher.key_id}=${publisher.public_key}`, "--allow-degraded", "--json",
+  ]);
+  const signedCliBodyVerify = signedCliVerify.status === 0 ? JSON.parse(signedCliVerify.stdout) : null;
+  check(
+    "CLI verify of a signed fixture bundle stays degraded (fixture evidence is never support)",
+    signedCliVerify.status === 0
+      && signedCliBodyVerify.state === "degraded"
+      && String(signedCliBodyVerify.reason).startsWith("evidence_class:fixture"),
+    `${signedCliVerify.status} ${signedCliVerify.stderr}`,
+  );
+
+  // 10. Honest summary -----------------------------------------------------
+  check(
+    "no adapter evidence was created inside the repository (nothing to cite)",
+    !fs.existsSync(path.join(root, "evidence"))
+      || fs.readdirSync(path.join(root, "evidence")).length === 0,
+  );
+
+  console.log("");
+  console.log("USB Agent Mesh — phase 6 adapter ecosystem");
+  console.log(`  checks     ${checkCount}`);
+  console.log(`  failed     ${failures.length}`);
+  if (failures.length > 0) {
+    console.log(`  failed checks: ${failures.join("; ")}`);
+  }
+  console.log("  matrix     no row claims supported: no authenticated vendor session was run;");
+  console.log("             Claude Code 2.1.330 / Codex 0.171.0 / OpenCode 2.1.4 are");
+  console.log("             installed; no authenticated session was run, so those rows are degraded");
+  console.log("             with reason evidence_pending. Fixture bundles above are");
+  console.log("             labelled fixture and are never evidence of agent support.");
+  process.exitCode = failures.length === 0 ? 0 : 1;
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

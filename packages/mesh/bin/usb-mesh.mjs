@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * `usb mesh init|up|status|agents|send|inbox|mcp|bind|task|decision|council` —
- * phase 4 CLI.
+ * `usb mesh init|up|status|agents|send|inbox|mcp|bind|adapters|task|decision|council`
+ * — phase 6 CLI.
  *
  * Delegated from `packages/cli/bin/usb.sh` (the sibling/env resolution pattern
  * used for `usb market`). `up` runs the daemon in the foreground; there is no
@@ -9,6 +9,9 @@
  *
  * `mcp` is the stdio MCP access surface (`mesh_*` tools only, phase 4).
  * `bind` writes the project-scope MCP config for a coding agent.
+ * `adapters` is the phase-6 offline surface: honest matrix, capability show,
+ * evidence-bundle verify, project-scope bind and bundle record. It never opens
+ * a browser and never touches the network.
  * `send`/`inbox`/`lock`/`transfer`/`task`/`decision`/`council` are thin client
  * commands for scripted tests; operator verbs require the local operator token.
  *
@@ -42,6 +45,19 @@ const USAGE = `usage: usb mesh <command> [options]
   bind    --agent <claude-code|codex|cursor|vscode|gemini|opencode>
           [--project DIR] [--server usb-mesh] [--dry-run] [--json]
                           write the project-scope MCP config for that agent
+  adapters list [--json] [--evidence-root DIR]
+                          honest capability matrix (no evidence -> no support)
+  adapters show <adapter-id> [--json]
+                          one row with every capability state, reason, evidence
+  adapters verify <adapter-id> [--evidence DIR] [--allow-degraded] [--json]
+                          verify an evidence bundle; exit 2 unless it is supported
+  adapters bind --agent <claude-code|codex|opencode|cursor|vscode|gemini>
+          [--mesh-agent <mesh-agent-id>] [--project DIR] [--server usb-mesh]
+          [--dry-run] [--json]
+                          write the project-scope MCP entry (idempotent)
+  adapters record --agent <adapter-id> --evidence DIR [--key IDENTITY.json]
+          [--not-before ISO] [--expires-at ISO] [--json]
+                          write manifest.json + checksums.json for a bundle
 
   lock    <resource-id> [--mode SHARED|EXCLUSIVE|READ|WRITE] [--lease-ms N]
           [--reason TEXT] [--workspace ws_...] [--root DIR] [--json]
@@ -106,9 +122,13 @@ const USAGE = `usage: usb mesh <command> [options]
 Environment:
   USB_MESH_HOME           state root
   USB_MESH_OPERATOR_TOKEN operator token override (never logged)
+  USB_MESH_EVIDENCE_ROOT  adapter evidence root (default <repo>/evidence)
 
-Phase 4: task registry with a dependency DAG, handoff, append-only decisions and
-operator-managed Councils. Simulated clients only; no vendor agent support.
+Phase 6: signed usb-mesh-adapter/v1 manifests, capability negotiation and an
+honest matrix. No row is supported without a complete evidence bundle; the
+vendors installed on this host were not authenticated, so those rows are
+degraded with reason evidence_pending. The CLI never needs a browser or the
+network.
 `;
 
 const EXIT_USAGE = 2;
@@ -163,9 +183,24 @@ function parseArgs(argv) {
     "--members",
     "--handoff",
     "--note",
+    "--evidence",
+    "--evidence-root",
+    "--mesh-agent",
+    "--key",
+    "--publisher-key",
+    "--not-before",
+    "--expires-at",
   ]);
   const multiFlags = new Set(["--alternative"]);
-  const booleanFlags = new Set(["--json", "--ack", "--all", "--dry-run", "--sent", "--reassign"]);
+  const booleanFlags = new Set([
+    "--json",
+    "--ack",
+    "--all",
+    "--dry-run",
+    "--sent",
+    "--reassign",
+    "--allow-degraded",
+  ]);
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index];
     if (booleanFlags.has(arg)) {
@@ -993,6 +1028,256 @@ async function commandCouncil(flags) {
   fail(`unknown council subcommand ${action}`);
 }
 
+function repoRoot() {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.join(here, "..", "..", "..");
+}
+
+function resolveEvidenceRoot(flags) {
+  const fromEnv = process.env.USB_MESH_EVIDENCE_ROOT;
+  return path.resolve(
+    flags["evidence-root"] ?? (fromEnv && fromEnv.length > 0 ? fromEnv : path.join(repoRoot(), "evidence")),
+  );
+}
+
+function parsePublisherKeys(value) {
+  if (!value) return undefined;
+  const index = value.indexOf("=");
+  if (index <= 0) fail("--publisher-key must be <key-id>=<base64url-public-key>");
+  return new Map([[value.slice(0, index), value.slice(index + 1)]]);
+}
+
+function adapterSummary(row) {
+  const counts = { supported: 0, degraded: 0, unsupported: 0 };
+  const capabilities = {};
+  for (const capability of Object.values(row.capabilities)) {
+    counts[capability.state] += 1;
+    capabilities[capability.capability] = {
+      state: capability.state,
+      reason: capability.reason,
+      evidence: capability.evidence,
+      verification: capability.verification,
+    };
+  }
+  return {
+    adapter_id: row.adapter_id,
+    display_name: row.display_name,
+    family: row.family,
+    supported_agents: row.supported_agents,
+    integration_surface: row.integration_surface,
+    trust_ceiling: row.trust_ceiling,
+    verification_status: row.verification_status,
+    evidence_pending: row.evidence_pending,
+    counts,
+    capabilities,
+  };
+}
+
+function printAdapterRow(row) {
+  const counts = { supported: 0, degraded: 0, unsupported: 0 };
+  for (const capability of Object.values(row.capabilities)) counts[capability.state] += 1;
+  process.stdout.write(
+    `${row.adapter_id}  family=${row.family}  supported=${counts.supported} degraded=${counts.degraded} unsupported=${counts.unsupported}\n`,
+  );
+  process.stdout.write(`  ${row.display_name} — ${row.integration_surface}\n`);
+  process.stdout.write(`  verification: ${row.verification_status}\n`);
+  for (const capability of Object.values(row.capabilities)) {
+    process.stdout.write(
+      `  ${capability.state.padEnd(11)} ${capability.capability}${capability.reason ? ` — ${capability.reason}` : ""}${capability.evidence ? ` [evidence: ${capability.evidence}]` : ""}\n`,
+    );
+  }
+  if (row.evidence_pending) process.stdout.write(`  evidence: ${row.evidence_pending}\n`);
+}
+
+function printVerification(verification) {
+  process.stdout.write(`adapter: ${verification.adapter_id}\n`);
+  process.stdout.write(`bundle:  ${verification.evidence_dir}\n`);
+  process.stdout.write(`state:   ${verification.state}\n`);
+  process.stdout.write(`reason:  ${verification.reason}\n`);
+  if (verification.checks.length > 0) {
+    process.stdout.write("checks:\n");
+    for (const check of verification.checks) process.stdout.write(`  ok      ${check}\n`);
+  }
+  if (verification.missing.length > 0) {
+    process.stdout.write("missing / invalid:\n");
+    for (const item of verification.missing) process.stdout.write(`  failed  ${item}\n`);
+  }
+}
+
+async function commandAdapters(flags) {
+  const action = flags.rest[0];
+  if (action === undefined) {
+    fail("adapters needs a subcommand: list | show | verify | bind | record");
+  }
+  const { runtime } = await loadRuntime();
+  const evidenceRoot = resolveEvidenceRoot(flags);
+
+  if (action === "list") {
+    const resolution = runtime.resolveMatrix({ evidenceRoot });
+    if (flags.json) {
+      print({
+        schema: "usb-mesh-adapters/v1",
+        evidence_root: evidenceRoot,
+        adapter_count: resolution.rows.length,
+        unbacked_supported_claims: resolution.violations,
+        adapters: resolution.rows.map(adapterSummary),
+      }, true);
+      return;
+    }
+    for (const row of resolution.rows) {
+      const counts = { supported: 0, degraded: 0, unsupported: 0 };
+      for (const capability of Object.values(row.capabilities)) counts[capability.state] += 1;
+      process.stdout.write(
+        `${row.adapter_id.padEnd(16)} ${row.family}  sup=${counts.supported} deg=${counts.degraded} unsup=${counts.unsupported}  ${row.verification_status}\n`,
+      );
+    }
+    process.stdout.write(`\nevidence root: ${evidenceRoot}\n`);
+    if (resolution.violations.length > 0) {
+      process.stdout.write(`WARNING: ${resolution.violations.length} unbacked supported claim(s)\n`);
+    }
+    return;
+  }
+
+  if (action === "show") {
+    const adapterId = flags.rest[1] ?? flags.agent;
+    if (!adapterId) fail("adapters show needs an adapter id (e.g. claude-code)");
+    const row = runtime.adapterRow(adapterId);
+    if (!row) fail(`unknown adapter '${adapterId}' (known: ${runtime.adapterIds().join(", ")})`);
+    const dirs = runtime.evidenceDirsFor(adapterId, evidenceRoot);
+    if (flags.json) {
+      print({
+        schema: "usb-mesh-adapters/v1",
+        evidence_root: evidenceRoot,
+        evidence_dirs: dirs,
+        adapter: adapterSummary(row),
+      }, true);
+      return;
+    }
+    process.stdout.write(`evidence root: ${evidenceRoot}\n`);
+    process.stdout.write(`evidence dirs: ${dirs.length === 0 ? "(none)" : dirs.join(", ")}\n`);
+    printAdapterRow(row);
+    return;
+  }
+
+  if (action === "verify") {
+    const adapterId = flags.rest[1] ?? flags.agent;
+    if (!adapterId) fail("adapters verify needs an adapter id");
+    if (!runtime.adapterRow(adapterId)) {
+      fail(`unknown adapter '${adapterId}' (known: ${runtime.adapterIds().join(", ")})`);
+    }
+    const dirs = runtime.evidenceDirsFor(adapterId, evidenceRoot);
+    const evidenceDir = flags.evidence
+      ? path.resolve(flags.evidence)
+      : dirs[0] ?? path.join(evidenceRoot, adapterId, "(missing)");
+    const verification = runtime.verifyEvidence(adapterId, evidenceDir, {
+      trustedPublishers: parsePublisherKeys(flags["publisher-key"]),
+    });
+    if (flags.json) {
+      print({ schema: "usb-mesh-adapter-verify/v1", ...verification }, true);
+    } else {
+      printVerification(verification);
+    }
+    if (verification.state === "supported") return;
+    if (flags["allow-degraded"] === true) {
+      if (!flags.json) process.stdout.write("not supported; accepted because --allow-degraded was given\n");
+      return;
+    }
+    fail(
+      `evidence is ${verification.state} (${verification.reason}); pass --allow-degraded to accept it`,
+      EXIT_USAGE,
+    );
+  }
+
+  if (action === "bind") {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const { runMeshBind, BindRefusal } = await import(
+      pathToFileURL(path.join(here, "mesh-bind.mjs")).href
+    );
+    let result;
+    try {
+      result = runMeshBind({
+        agent: flags.agent ?? "claude-code",
+        project: flags.project ?? process.cwd(),
+        server: flags.server ?? "usb-mesh",
+        meshAgent: flags["mesh-agent"],
+        dryRun: flags["dry-run"] === true,
+      });
+    } catch (error) {
+      if (error instanceof BindRefusal) fail(error.message, error.exitCode);
+      throw error;
+    }
+    if (flags.json) {
+      print({ schema: "usb-mesh-adapter-binding/v1", ...result }, true);
+      return;
+    }
+    process.stdout.write(
+      result.changed
+        ? `${result.dry_run ? "would bind" : "bound"} '${result.server}' for ${result.agent} in ${result.project}\n`
+        : `'${result.server}' is already bound for ${result.agent} (nothing written)\n`,
+    );
+    process.stdout.write(`  config    ${result.config}\n`);
+    process.stdout.write(`  entry     usb mesh mcp --agent ${result.mesh_agent}\n`);
+    process.stdout.write(`  family    ${runtime.adapterRow(result.agent)?.family ?? "A"} (config-bound MCP)\n`);
+    process.stdout.write("  grants    no filesystem, network, execution or remediation authority\n");
+    return;
+  }
+
+  if (action === "record") {
+    if (!flags.agent) fail("adapters record needs --agent <adapter-id>");
+    if (!flags.evidence) fail("adapters record needs --evidence DIR");
+    let signer;
+    if (flags.key) {
+      const keyFile = path.resolve(flags.key);
+      let raw;
+      try {
+        raw = JSON.parse(fs.readFileSync(keyFile, "utf8"));
+      } catch (error) {
+        fail(`cannot read signing identity ${keyFile}: ${error.message}`);
+      }
+      if (raw.schema !== "usb-mesh-identity/v1") {
+        fail(`signing identity ${keyFile} is not usb-mesh-identity/v1`);
+      }
+      const identity = runtime.identityFromFile(raw);
+      signer = { key_id: identity.key_id, privateKey: identity.privateKey };
+    }
+    const result = runtime.recordEvidenceBundle({
+      adapterId: flags.agent,
+      evidenceDir: path.resolve(flags.evidence),
+      signer,
+      notBefore: flags["not-before"],
+      expiresAt: flags["expires-at"],
+    });
+    if (!result.ok) fail(`record refused: ${result.reason}`, EXIT_USAGE);
+    const value = result.value;
+    const output = {
+      schema: "usb-mesh-adapter-record/v1",
+      adapter_id: value.adapter_id,
+      manifest_path: value.manifest_path,
+      checksums_path: value.checksums_path,
+      manifest_hash: value.manifest_hash,
+      integrity_hash: value.integrity_hash,
+      verification: value.verification,
+      files: value.files,
+      note: value.verification === "UNVERIFIED"
+        ? "unsigned local manifest: never treated as supported; sign with --key for a VERIFIED manifest"
+        : "signed manifest written",
+    };
+    if (flags.json) {
+      print(output, true);
+      return;
+    }
+    process.stdout.write(`recorded ${value.adapter_id} evidence in ${path.dirname(value.manifest_path)}\n`);
+    process.stdout.write(`  manifest  ${value.manifest_path}\n`);
+    process.stdout.write(`  checksums ${value.checksums_path}\n`);
+    process.stdout.write(`  hash      ${value.manifest_hash}\n`);
+    process.stdout.write(`  state     ${value.verification}\n`);
+    process.stdout.write(`  ${output.note}\n`);
+    return;
+  }
+
+  fail(`unknown adapters subcommand ${action}`);
+}
+
 async function commandBind(flags) {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const { runMeshBind, BindRefusal } = await import(pathToFileURL(path.join(here, "mesh-bind.mjs")).href);
@@ -1082,6 +1367,9 @@ async function main() {
         return;
       case "bind":
         await commandBind(parsed.flags);
+        return;
+      case "adapters":
+        await commandAdapters(parsed.flags);
         return;
       case "lock":
         await commandLock(parsed.flags);
