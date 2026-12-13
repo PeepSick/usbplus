@@ -76,3 +76,6 @@ __pycache__/
 
 # scratch files from the trust rollout
 .d4sha
+
+# Generated adversarial security reports (CI uploads/prints the path)
+/artifacts/

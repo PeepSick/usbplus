@@ -158,6 +158,12 @@ jobs:
         # no vendor agent support is claimed.
         run: node scripts/check-mesh-2.mjs
 
+      - name: Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP)
+        # USB+ mesh suites, NOT the frozen AEL baseline. Real daemon/store/audit
+        # and a real stdio MCP server; simulated clients only. Blocks merge on
+        # FAIL or INCOMPLETE (anything except PASS exits non-zero).
+        run: node scripts/run-mesh-adversarial.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 
