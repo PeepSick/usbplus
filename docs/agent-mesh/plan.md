@@ -194,6 +194,24 @@ each screen in offline/empty/no-agents/error states contains none of the forbidd
 **Depends on:** phases 1–4 (it renders their contracts). **Risk:** medium-high (UI surface is
 where scope creep enters). **Rollback:** delete the route trees; the daemon and CLI stay.
 
+**Status (2026-12-14): implemented.** `/mesh` (overview), `/mesh/messages` (kept), `/mesh/resources`,
+`/mesh/tasks`, `/mesh/decisions` and `/mesh/settings` render the daemon's recorded
+`usb-mesh-state/v1` bodies plus a live `daemon`/`audit` summary; `/api/mesh/{state,stream,command,audit}`
+proxy the loopback daemon with the operator token held server-side, and every mutation is one of the
+six operator routes the daemon actually exposes (force-unlock, resolve conflict, assign/reassign,
+cancel, set trust, create Council). No control for pause/resume/disconnect/emergency stop or
+approve-and-execute is drawn because phases 1–4 ship no such operator route; a decision remains a
+record and never executes. Evidence: `node scripts/check-mesh-5.mjs` (16 checks against a real
+daemon and a real `next dev` server: snapshot shape/counts, SSE `id`/reconnect without replay,
+empty/no-agents/authority/error/offline copy with no forbidden strings or agent cards, graph edges
+only for recorded links, proxy refusals never forwarded, direct daemon call without the operator
+token refused, accepted action audited) and the D11 removal assertion in the `build` job (both route
+trees moved aside, `npm run build` still passes, trees restored). Deviations from
+[ui.md](ui.md) §4/§7 (map-shaped snapshot bodies, an enriched state response, a polling SSE bridge
+with `event: state`, and the narrower command set) are recorded in ui.md §9. Deliberately deferred:
+adapter claims (phase 6), the approvals/policy screens the daemon does not back, and any execution
+or remediation authority.
+
 ## Phase 6 — Universal adapter ecosystem
 
 **PRD §13 gate (verbatim):** "En az dört farklı ajan ailesi gerçek çalışma ortamlarından Mesh'e

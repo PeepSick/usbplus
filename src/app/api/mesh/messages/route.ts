@@ -43,11 +43,21 @@ function failureResponse(result: Extract<MeshCallResult, { ok: false }>): NextRe
     result.kind === "operator_token_unavailable" || result.kind === "daemon_unauthorized";
   const body = {
     error: result.kind,
-    state: result.kind === "daemon_offline" ? "offline" : authority ? "authority_missing" : "error",
+    state:
+      result.kind === "daemon_offline"
+        ? "offline"
+        : result.kind === "workspace_uninitialized"
+          ? "empty"
+          : authority
+            ? "authority_missing"
+            : "error",
     message: result.message,
     request_id: result.requestId,
   };
-  const status = result.kind === "daemon_offline" || authority ? 503 : 502;
+  const status =
+    result.kind === "daemon_offline" || result.kind === "workspace_uninitialized" || authority
+      ? 503
+      : 502;
   return NextResponse.json(body, { status, headers: { "Cache-Control": NO_STORE } });
 }
 

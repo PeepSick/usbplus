@@ -11,11 +11,46 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { parseMeshState, type MeshStateSnapshot } from "./mesh-model";
+import type { MeshInitial } from "../server-state";
 
-export type FeedStatus = "connecting" | "live" | "polling" | "offline" | "authority" | "error";
+function initialSnapshotOf(initial: MeshInitial | undefined): MeshStateSnapshot | null {
+  if (initial === undefined || initial.kind !== "data") return null;
+  return parseMeshState(initial.body);
+}
+
+function initialProblemOf(initial: MeshInitial | undefined): FeedProblem | null {
+  if (initial === undefined) return null;
+  if (initial.kind === "problem") {
+    const state = initial.problem.state;
+    return {
+      status:
+        state === "offline"
+          ? "offline"
+          : state === "empty"
+            ? "empty"
+            : state === "authority_missing"
+              ? "authority"
+              : "error",
+      error: initial.problem.error,
+      message: initial.problem.message,
+      requestId: initial.problem.request_id || null,
+    };
+  }
+  if (parseMeshState(initial.body) === null) {
+    return {
+      status: "error",
+      error: "daemon_contract_mismatch",
+      message: "The state response is not the usb-mesh-state/v1 shape this screen reads.",
+      requestId: null,
+    };
+  }
+  return null;
+}
+
+export type FeedStatus = "connecting" | "live" | "polling" | "offline" | "empty" | "authority" | "error";
 
 export interface FeedProblem {
-  status: "offline" | "authority" | "error";
+  status: "offline" | "empty" | "authority" | "error";
   error: string;
   message: string;
   requestId: string | null;
@@ -50,7 +85,13 @@ function toProblem(body: unknown): FeedProblem {
   const record = isRecord(body) ? body : {};
   const stateValue = record.state;
   const status: FeedProblem["status"] =
-    stateValue === "offline" ? "offline" : stateValue === "authority_missing" ? "authority" : "error";
+    stateValue === "offline"
+      ? "offline"
+      : stateValue === "empty"
+        ? "empty"
+        : stateValue === "authority_missing"
+          ? "authority"
+          : "error";
   return {
     status,
     error: typeof record.error === "string" ? record.error : "unknown_error",
@@ -106,11 +147,16 @@ function isStateMessage(event: Event): MessageEvent<string> | null {
   return typeof candidate.data === "string" ? (candidate as MessageEvent<string>) : null;
 }
 
-export function useMeshFeed(): MeshFeed {
-  const [snapshot, setSnapshot] = useState<MeshStateSnapshot | null>(null);
-  const [status, setStatus] = useState<FeedStatus>("connecting");
-  const [loading, setLoading] = useState(true);
-  const [problem, setProblem] = useState<FeedProblem | null>(null);
+export function useMeshFeed(initial?: MeshInitial): MeshFeed {
+  const [snapshot, setSnapshot] = useState<MeshStateSnapshot | null>(() => initialSnapshotOf(initial));
+  const [status, setStatus] = useState<FeedStatus>(() => {
+    const first = initialProblemOf(initial);
+    return first === null ? "connecting" : first.status;
+  });
+  const [loading, setLoading] = useState(
+    () => initialSnapshotOf(initial) === null && initialProblemOf(initial) === null,
+  );
+  const [problem, setProblem] = useState<FeedProblem | null>(() => initialProblemOf(initial));
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
   const [streamToken, setStreamToken] = useState(0);
 

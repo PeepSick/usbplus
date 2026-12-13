@@ -30,6 +30,7 @@ import {
   type MeshStateSnapshot,
 } from "./mesh-model";
 import { useMeshFeed, type FeedProblem, type FeedStatus } from "./use-mesh-feed";
+import type { MeshInitial } from "../server-state";
 
 /** Render cap per conversation; the count above the feed stays authoritative. */
 const RENDER_LIMIT = 500;
@@ -420,6 +421,23 @@ function OfflinePanel({ retry }: { retry: () => void }) {
   );
 }
 
+function EmptyWorkspacePanel({ retry }: { retry: () => void }) {
+  return (
+    <StatePanel
+      tone="slate"
+      icon={<MessageSquare aria-hidden className="h-5 w-5" />}
+      heading="No workspace initialized."
+      body="Run usb mesh init in the project you want to coordinate. This screen stays empty until there is a log to read."
+    >
+      <CopyCommandButton command="usb mesh init" label="Copy command" />
+      <button type="button" onClick={retry} className={`${BUTTON_BASE} ${BUTTON_NEUTRAL}`}>
+        <RefreshCw aria-hidden className="h-4 w-4" />
+        Retry connection
+      </button>
+    </StatePanel>
+  );
+}
+
 function AuthorityPanel({ retry }: { retry: () => void }) {
   return (
     <StatePanel
@@ -482,8 +500,8 @@ function EmptyPanel({ snapshot }: { snapshot: MeshStateSnapshot }) {
   );
 }
 
-export function MessagesScreen() {
-  const feed = useMeshFeed();
+export function MessagesScreen({ initial }: { initial: MeshInitial }) {
+  const feed = useMeshFeed(initial);
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
@@ -564,8 +582,8 @@ export function MessagesScreen() {
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-100">Messages</h1>
             <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-400">
-              Every row is an envelope the local daemon recorded. The screen holds no mock agent,
-              no sample conversation and no screenshot mode.
+              Every row is an envelope the local daemon recorded. The screen holds no mock agent and
+              no fixture data; an envelope appears only after the daemon stored it.
             </p>
           </div>
           <div className="flex flex-col items-start gap-2 sm:items-end">
@@ -607,6 +625,8 @@ export function MessagesScreen() {
         <div className="px-4 py-8 sm:px-6">
           {feed.problem.status === "offline" ? (
             <OfflinePanel retry={feed.retry} />
+          ) : feed.problem.status === "empty" ? (
+            <EmptyWorkspacePanel retry={feed.retry} />
           ) : feed.problem.status === "authority" ? (
             <AuthorityPanel retry={feed.retry} />
           ) : (

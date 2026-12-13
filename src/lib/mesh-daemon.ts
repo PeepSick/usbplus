@@ -43,9 +43,14 @@ export interface MeshDaemonContext {
 
 export type MeshDaemonLookup =
   | { ok: true; context: MeshDaemonContext }
-  | { ok: false; reason: "daemon_offline" | "operator_token_unavailable"; message: string };
+  | {
+      ok: false;
+      reason: "workspace_uninitialized" | "daemon_offline" | "operator_token_unavailable";
+      message: string;
+    };
 
 export type MeshCallFailureKind =
+  | "workspace_uninitialized"
   | "daemon_offline"
   | "operator_token_unavailable"
   | "daemon_unauthorized"
@@ -192,8 +197,8 @@ export function lookupMeshDaemon(): MeshDaemonLookup {
   if (stateDir === null) {
     return {
       ok: false,
-      reason: "daemon_offline",
-      message: "No USB mesh workspace state was found for the current user.",
+      reason: "workspace_uninitialized",
+      message: "No USB mesh workspace has been initialized for the current user.",
     };
   }
   const daemon = readDaemonInfo(stateDir);
@@ -249,9 +254,11 @@ function failure(
  * One loopback call to the daemon with operator authority. No retry: the browser
  * owns retry, and a retrying handler would hide an outage (ui.md §2.3).
  */
-export async function callMeshDaemon(
+async function callDaemon(
   pathname: string,
-  timeoutMs = 3000,
+  method: "GET" | "POST",
+  body: unknown,
+  timeoutMs: number,
 ): Promise<MeshCallResult> {
   const lookup = lookupMeshDaemon();
   if (!lookup.ok) return failure(lookup.reason, lookup.message);
@@ -261,20 +268,22 @@ export async function callMeshDaemon(
   const timer = setTimeout(() => controller.abort(), Math.max(250, timeoutMs));
   try {
     const response = await fetch(`${context.baseUrl}${pathname}`, {
-      method: "GET",
+      method,
       headers: {
         accept: "application/json",
         authorization: `Bearer ${context.operatorToken}`,
+        ...(method === "POST" ? { "content-type": "application/json" } : {}),
       },
+      ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
       cache: "no-store",
       signal: controller.signal,
     });
     const text = await response.text();
-    let body: unknown = null;
+    let parsed: unknown = null;
     try {
-      body = text.length > 0 ? JSON.parse(text) : null;
+      parsed = text.length > 0 ? JSON.parse(text) : null;
     } catch {
-      body = null;
+      parsed = null;
     }
     if (response.status === 401 || response.status === 403) {
       return failure(
@@ -284,13 +293,19 @@ export async function callMeshDaemon(
       );
     }
     if (!response.ok) {
+      const detail =
+        parsed !== null && isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.detail === "string"
+          ? parsed.error.detail
+          : null;
       return failure(
         "daemon_error",
-        `The daemon answered ${response.status} for ${pathname}.`,
+        detail !== null
+          ? `The daemon refused the request: ${detail}.`
+          : `The daemon answered ${response.status} for ${pathname}.`,
         { status: response.status },
       );
     }
-    return { ok: true, status: response.status, body, context };
+    return { ok: true, status: response.status, body: parsed, context };
   } catch {
     // Timeout, refused connection or a daemon.json pointing at a dead port:
     // all are "offline" to the operator, never a cached earlier read.
@@ -298,6 +313,26 @@ export async function callMeshDaemon(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function callMeshDaemon(
+  pathname: string,
+  timeoutMs = 3000,
+): Promise<MeshCallResult> {
+  return callDaemon(pathname, "GET", undefined, timeoutMs);
+}
+
+/**
+ * Operator-authorized POST. The body is JSON and the operator token is added
+ * here, server-side; the caller never sees either the token or the request that
+ * carried it.
+ */
+export async function callMeshDaemonJson(
+  pathname: string,
+  body: unknown,
+  timeoutMs = 2000,
+): Promise<MeshCallResult> {
+  return callDaemon(pathname, "POST", body, timeoutMs);
 }
 
 /** Encode a `log_seq` the same way the runtime does (`base64url("v1:<n>")`). */
@@ -320,4 +355,64 @@ export function decodeCursor(cursor: string): number | null {
 
 export function isMeshStateBody(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && value.schema === STATE_SCHEMA;
+}
+
+/** Subset of `GET /mesh/v1/status` the Command Center renders (ui.md §1/§4). */
+export interface MeshDaemonSummary {
+  status: "online";
+  version: string;
+  bind: string;
+  pid: number;
+  started_at: string;
+  uptime_ms: number;
+  workspace_id: string;
+}
+
+/** `GET /mesh/v1/status` recomputes `audit.verify()`, so this is a live result. */
+export interface MeshAuditSummary {
+  ok: boolean;
+  entries: number;
+  last_hash: string;
+}
+
+export interface MeshStatusSummary {
+  daemon: MeshDaemonSummary | null;
+  audit: MeshAuditSummary | null;
+}
+
+export function summarizeStatus(value: unknown): MeshStatusSummary {
+  if (!isRecord(value)) return { daemon: null, audit: null };
+  const daemon: MeshDaemonSummary | null =
+    typeof value.daemon_version === "string" &&
+    typeof value.host === "string" &&
+    typeof value.pid === "number" &&
+    Number.isInteger(value.pid) &&
+    typeof value.started_at === "string" &&
+    typeof value.workspace_id === "string"
+      ? {
+          status: "online",
+          version: value.daemon_version,
+          bind: value.host,
+          pid: value.pid,
+          started_at: value.started_at,
+          uptime_ms:
+            typeof value.uptime_s === "number" && Number.isFinite(value.uptime_s)
+              ? Math.max(0, Math.trunc(value.uptime_s * 1000))
+              : 0,
+          workspace_id: value.workspace_id,
+        }
+      : null;
+  const auditRecord = isRecord(value.audit) ? value.audit : null;
+  const audit: MeshAuditSummary | null =
+    auditRecord !== null &&
+    typeof auditRecord.ok === "boolean" &&
+    typeof auditRecord.entries === "number" &&
+    typeof auditRecord.last_hash === "string"
+      ? {
+          ok: auditRecord.ok,
+          entries: auditRecord.entries,
+          last_hash: auditRecord.last_hash,
+        }
+      : null;
+  return { daemon, audit };
 }
