@@ -41,6 +41,23 @@ const USAGE = `usage: usb mesh <command> [options]
           [--project DIR] [--server usb-mesh] [--dry-run] [--json]
                           write the project-scope MCP config for that agent
 
+  lock    <resource-id> [--mode SHARED|EXCLUSIVE|READ|WRITE] [--lease-ms N]
+          [--reason TEXT] [--workspace ws_...] [--root DIR] [--json]
+                          request a lease on a resource as this agent
+  unlock  <resource-id> [--lock-id lck_...] [--reason TEXT] [--json]
+                          release this agent's lease on a resource
+  renew   <resource-id> [--lock-id lck_...] [--lease-ms N] [--json]
+                          renew this agent's lease before it expires
+  resources               list resources, live leases and holders (--json)
+  conflicts               list conflict records (operator token required)
+  workspace               show this agent's workspace path and entries
+  transfer send --to <id[,id]> --path <relative-path> [--name FILE] [--json]
+                          copy a file from this agent's workspace into a
+                          recipient's incoming/<msg_id>/ with a signed-by-hash
+                          usb-mesh-transfer/v1 manifest
+  transfer list [--box inbox|sent] [--json]
+                          list received or sent transfers
+
   --root DIR              state root (default $USB_MESH_HOME or ~/.usb-mesh)
   --workspace ws_...      workspace id (default: the current workspace)
   --json                  machine-readable output
@@ -49,7 +66,8 @@ Environment:
   USB_MESH_HOME           state root
   USB_MESH_OPERATOR_TOKEN operator token override (never logged)
 
-Phase 2: communication engine. Simulated clients only; no vendor agent support.
+Phase 3: workspace, resource locks/leases/conflicts and managed transfers.
+Simulated clients only; no vendor agent support.
 `;
 
 const EXIT_USAGE = 2;
@@ -73,8 +91,15 @@ function parseArgs(argv) {
     "--reply-to",
     "--limit",
     "--cursor",
+    "--mode",
+    "--lease-ms",
+    "--reason",
+    "--path",
+    "--name",
+    "--lock-id",
+    "--box",
   ]);
-  const booleanFlags = new Set(["--json", "--ack", "--all", "--dry-run"]);
+  const booleanFlags = new Set(["--json", "--ack", "--all", "--dry-run", "--sent"]);
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index];
     if (booleanFlags.has(arg)) {
@@ -297,6 +322,211 @@ async function commandInbox(flags) {
   }
 }
 
+async function withConnection(flags, fn) {
+  const { runtime, client } = await loadRuntime();
+  const stateRoot = flags.root ?? runtime.defaultStateRoot();
+  const stateDir = runtime.resolveStateDir({ stateRoot, workspaceId: flags.workspace });
+  const identity = runtime.loadIdentity(stateRoot);
+  if (!identity) fail(`no local agent identity under ${stateRoot}; run "usb mesh init" first`);
+  let connection = null;
+  try {
+    connection = await client.MeshClient.connect({
+      stateDir,
+      identity,
+      displayName: "usb mesh cli",
+    });
+    return await fn({ connection, runtime, client, stateRoot, stateDir });
+  } finally {
+    if (connection) await connection.close().catch(() => undefined);
+  }
+}
+
+function leaseMsFromFlags(flags) {
+  if (flags["lease-ms"] === undefined) return undefined;
+  const value = Number(flags["lease-ms"]);
+  if (!Number.isInteger(value) || value <= 0) fail("--lease-ms must be a positive integer");
+  return value;
+}
+
+function conflictHolderNames(error) {
+  const holders = error?.body?.holders;
+  if (!Array.isArray(holders)) return "";
+  const names = holders
+    .map((holder) => (holder && typeof holder.agent_id === "string" ? holder.agent_id : ""))
+    .filter((name) => name.length > 0);
+  return names.join(", ");
+}
+
+async function commandLock(flags) {
+  if (!flags.rest[0]) fail("lock needs a resource id, e.g. file:src/auth.ts or port:3000");
+  await withConnection(flags, async ({ connection }) => {
+    try {
+      const grant = await connection.lock(flags.rest[0], {
+        mode: flags.mode ?? "SHARED",
+        leaseMs: leaseMsFromFlags(flags),
+        reason: flags.reason,
+      });
+      if (flags.json) {
+        print(grant, true);
+        return;
+      }
+      process.stdout.write(
+        `locked ${grant.lock.resource_id} (${grant.lock.lock_mode}) fence=${grant.lock.fence} expires=${grant.lock.expires_at}\n`,
+      );
+    } catch (error) {
+      const holder = conflictHolderNames(error);
+      if (holder.length > 0) fail(`${flags.rest[0]} is held by ${holder}`, 1);
+      throw error;
+    }
+  });
+}
+
+async function commandUnlock(flags) {
+  if (!flags.rest[0]) fail("unlock needs a resource id");
+  await withConnection(flags, async ({ connection }) => {
+    const lock = await connection.unlock(flags.rest[0], {
+      lockId: flags["lock-id"],
+      reason: flags.reason,
+    });
+    if (flags.json) {
+      print(lock, true);
+      return;
+    }
+    process.stdout.write(`released ${lock.resource_id} (${lock.lock_id})\n`);
+  });
+}
+
+async function commandRenew(flags) {
+  if (!flags.rest[0]) fail("renew needs a resource id");
+  await withConnection(flags, async ({ connection }) => {
+    const lock = await connection.renew(flags.rest[0], {
+      lockId: flags["lock-id"],
+      leaseMs: leaseMsFromFlags(flags),
+    });
+    if (flags.json) {
+      print(lock, true);
+      return;
+    }
+    process.stdout.write(
+      `renewed ${lock.resource_id} fence=${lock.fence} expires=${lock.expires_at}\n`,
+    );
+  });
+}
+
+async function commandResources(flags) {
+  await withConnection(flags, async ({ connection }) => {
+    const list = await connection.resources();
+    if (flags.json) {
+      print(list, true);
+      return;
+    }
+    if (list.resources.length === 0) {
+      process.stdout.write("no resources registered\n");
+      return;
+    }
+    for (const resource of list.resources) {
+      const holders = resource.locks
+        .map((lock) => `${lock.owner_agent_id}[${lock.lock_mode} fence=${lock.fence}]`)
+        .join(" ");
+      process.stdout.write(`${resource.resource_id}  ${holders || "unlocked"}\n`);
+    }
+  });
+}
+
+async function commandConflicts(flags) {
+  const { client } = await loadRuntime();
+  try {
+    const body = await client.operatorJson({
+      stateRoot: flags.root,
+      workspaceId: flags.workspace,
+    }, "GET", "/mesh/v1/conflicts");
+    if (flags.json) {
+      print(body, true);
+      return;
+    }
+    const conflicts = Array.isArray(body.conflicts) ? body.conflicts : [];
+    if (conflicts.length === 0) {
+      process.stdout.write("no conflicts recorded\n");
+      return;
+    }
+    for (const conflict of conflicts) {
+      const holders = (conflict.holders ?? []).map((holder) => holder.agent_id).join(",");
+      process.stdout.write(
+        `${conflict.conflict_id}  ${conflict.resource_id}  ${conflict.status}  requester=${conflict.requester_agent_id} holders=${holders}\n`,
+      );
+    }
+  } catch (error) {
+    fail(error.message, EXIT_OFFLINE);
+  }
+}
+
+async function commandWorkspace(flags) {
+  await withConnection(flags, async ({ connection }) => {
+    const view = await connection.workspace();
+    if (flags.json) {
+      print(view, true);
+      return;
+    }
+    if (!view.workspace) {
+      process.stdout.write("this agent has no registered workspace\n");
+      return;
+    }
+    process.stdout.write(`workspace: ${view.workspace.path}\n`);
+    process.stdout.write(`shared:    ${view.shared_path}\n`);
+    process.stdout.write(`created:   ${view.workspace.created_at}\n`);
+    for (const entry of view.entries) {
+      process.stdout.write(`  ${entry.kind === "directory" ? "d" : "-"} ${entry.relative_path}\n`);
+    }
+  });
+}
+
+async function commandTransfer(flags) {
+  const action = flags.rest[0];
+  if (action !== "send" && action !== "list") {
+    fail("transfer needs a subcommand: send | list");
+  }
+  if (action === "send") {
+    if (!flags.to) fail("transfer send needs --to <agent-id[,agent-id]>");
+    if (!flags.path) fail("transfer send needs --path <relative-path>");
+    await withConnection(flags, async ({ connection }) => {
+      const recipients = flags.to.split(",").map((value) => value.trim()).filter(Boolean);
+      const transfers = await connection.transferSend({
+        recipients,
+        path: flags.path,
+        name: flags.name,
+      });
+      if (flags.json) {
+        print({ transfers }, true);
+        return;
+      }
+      for (const transfer of transfers) {
+        process.stdout.write(
+          `sent ${transfer.original_name} (${transfer.size} bytes, sha256 ${transfer.sha256}) to ${transfer.recipient_agent_id}\n`,
+        );
+        process.stdout.write(`  manifest ${transfer.transfer_id}  path ${transfer.relative_path}\n`);
+      }
+    });
+    return;
+  }
+  await withConnection(flags, async ({ connection }) => {
+    const box = flags.sent === true ? "sent" : flags.box === "sent" ? "sent" : "inbox";
+    const list = await connection.transferList({ box });
+    if (flags.json) {
+      print(list, true);
+      return;
+    }
+    if (list.transfers.length === 0) {
+      process.stdout.write(`no ${box} transfers\n`);
+      return;
+    }
+    for (const transfer of list.transfers) {
+      process.stdout.write(
+        `${transfer.transfer_id}  ${transfer.status}  ${transfer.original_name}  ${transfer.size}B  ${transfer.sha256.slice(0, 16)}…  from=${transfer.sender_agent_id}\n`,
+      );
+    }
+  });
+}
+
 async function commandBind(flags) {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const { runMeshBind, BindRefusal } = await import(pathToFileURL(path.join(here, "mesh-bind.mjs")).href);
@@ -362,6 +592,8 @@ async function main() {
     process.stdout.write(USAGE);
     process.exit(0);
   }
+  // Positional arguments are read by lock/unlock/renew and `transfer <action>`.
+  parsed.flags.rest = parsed.rest;
   try {
     switch (parsed.command) {
       case "init":
@@ -384,6 +616,27 @@ async function main() {
         return;
       case "bind":
         await commandBind(parsed.flags);
+        return;
+      case "lock":
+        await commandLock(parsed.flags);
+        return;
+      case "unlock":
+        await commandUnlock(parsed.flags);
+        return;
+      case "renew":
+        await commandRenew(parsed.flags);
+        return;
+      case "resources":
+        await commandResources(parsed.flags);
+        return;
+      case "conflicts":
+        await commandConflicts(parsed.flags);
+        return;
+      case "workspace":
+        await commandWorkspace(parsed.flags);
+        return;
+      case "transfer":
+        await commandTransfer(parsed.flags);
         return;
       case "mcp":
         await commandMcp(parsed.flags);

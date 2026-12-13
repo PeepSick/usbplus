@@ -26,6 +26,7 @@ import { tokenFromAuthorizationHeader, tokenMatches } from "../identity/session.
 import {
   ACK_SCHEMA,
   CHANNELS_SCHEMA,
+  CONFLICTS_SCHEMA,
   DAEMON_AGENT_ID,
   DAEMON_VERSION,
   ERROR_SCHEMA,
@@ -33,16 +34,21 @@ import {
   MESSAGES_SCHEMA,
   MESH_PROTOCOL_VERSION,
   OPERATOR_AGENT_ID,
+  RESOURCES_SCHEMA,
   STATE_SCHEMA,
   STATUS_SCHEMA,
+  TRANSFERS_SCHEMA,
   WELCOME_LIMITS,
   WELCOME_SCHEMA,
+  WORKSPACE_SCHEMA,
 } from "../protocol/constants.js";
 import { canonicalByteLength } from "../protocol/canonical.js";
 import { decodeCursor, encodeCursor } from "../protocol/cursor.js";
 import type { Envelope } from "../protocol/envelope.js";
+import { createEnvelope } from "../protocol/envelope.js";
 import { MeshError } from "../protocol/errors.js";
-import type { PresenceState } from "../protocol/enums.js";
+import type { LockMode, PresenceState, TrustLevel } from "../protocol/enums.js";
+import { LOCK_MODES, TRUST_LEVELS } from "../protocol/enums.js";
 import { isMessageType } from "../protocol/message-types.js";
 import type { AckStatus, ChannelKind, RecipientClassification } from "../protocol/messages.js";
 import {
@@ -53,7 +59,7 @@ import {
   scopeKeyFor,
 } from "../protocol/messages.js";
 import { validateEnvelope } from "../protocol/validate.js";
-import { newChannelId, nowIso } from "../protocol/ids.js";
+import { newChannelId, newMessageId, nowIso } from "../protocol/ids.js";
 import { isPresenceState, PresenceTracker } from "./presence.js";
 import { HeartbeatScheduler } from "./heartbeat.js";
 import { RateLimiter } from "./rate-limit.js";
@@ -79,12 +85,23 @@ import { defaultStateRoot, fileBytes } from "../store/fsutil.js";
 import { readOperatorToken, resolveStateDir } from "../store/workspace.js";
 import type {
   ChannelRecord,
+  ConflictRecord,
   DeadLetterRecord,
   MessageAckRecord,
   MessageRecord,
   MeshEvent,
   MeshState,
+  TransferRecord,
 } from "../store/types.js";
+import { parseResourceId, parseResourceInput } from "../resources/resource-id.js";
+import { ResourceConflictError, ResourceManager } from "../resources/manager.js";
+import { normalizeLeaseMs } from "../resources/locks.js";
+import { WorkspaceManager } from "../workspace/manager.js";
+import { WorkspaceConfinementError } from "../workspace/confinement.js";
+import {
+  createTransferCopies,
+  TRANSFER_MAX_RECIPIENTS,
+} from "../workspace/transfer.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
 
@@ -127,6 +144,11 @@ export interface DaemonStatus {
   sessions_active: number;
   events: number;
   messages_stored: number;
+  workspaces: number;
+  resources: number;
+  locks_active: number;
+  conflicts_open: number;
+  transfers: number;
   cursor: string;
   store: {
     schema_version: number;
@@ -156,6 +178,8 @@ interface ConnectionState {
   session: Session;
   hello: boolean;
   cursor: string;
+  /** Explicit event subscriptions; empty means "all events" (phase 1/2 behaviour). */
+  subscriptions: Set<string>;
 }
 
 interface IngestResult {
@@ -193,6 +217,8 @@ export class MeshDaemon implements DaemonHandle {
   private readonly bus: EventBus;
   private readonly tracker: PresenceTracker;
   private readonly sessions = new SessionManager();
+  private readonly workspaces: WorkspaceManager;
+  private readonly resources: ResourceManager;
   private readonly connections = new Map<WebSocket, ConnectionState>();
   private readonly messageLimiter = new RateLimiter(LIMITS.messages_per_second, 1000);
   private readonly broadcastLimiter = new RateLimiter(LIMITS.broadcast_per_minute, 60_000);
@@ -235,6 +261,15 @@ export class MeshDaemon implements DaemonHandle {
     this.deliveryPolicy = resolveDeliveryPolicy(options.delivery);
     this.bus = new EventBus(store);
     this.tracker = new PresenceTracker(store.state(), this.startedAtMs, this.options.heartbeatTtlMs);
+    this.workspaces = new WorkspaceManager(store.stateDir);
+    this.workspaces.ensureSharedWorkspace();
+    this.resources = new ResourceManager({
+      state: () => this.store.state(),
+      append: (input) => this.bus.append(input),
+      audit: (input) => this.audit.append(input),
+      workspace: this.workspaces,
+      emitConflict: (conflict) => this.emitConflictMessage(conflict),
+    });
     this.unsubscribeBus = this.bus.subscribe((event) => this.broadcast(event));
     this.server = http.createServer((request, response) => {
       void this.handleHttp(request, response);
@@ -408,6 +443,11 @@ export class MeshDaemon implements DaemonHandle {
       sessions_active: this.sessions.activeCount(),
       events: this.store.lastSeq(),
       messages_stored: state.counts.messages,
+      workspaces: state.counts.workspaces,
+      resources: state.counts.resources,
+      locks_active: state.counts.locks_active,
+      conflicts_open: state.counts.conflicts_open,
+      transfers: state.counts.transfers,
       cursor: state.cursor,
       store: {
         schema_version: 1,
@@ -641,6 +681,78 @@ export class MeshDaemon implements DaemonHandle {
         return;
       }
 
+      // --- phase 3: workspace, resources, conflicts, transfers ------------
+      const trustRoute = /^\/mesh\/v1\/agents\/([^/]+)\/trust$/.exec(pathname);
+      if (method === "POST" && trustRoute) {
+        await this.handleTrust(decodeURIComponent(trustRoute[1]), request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/workspace") {
+        this.handleGetWorkspace(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/workspaces") {
+        this.handleListWorkspaces(request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/resources") {
+        this.handleListResources(request, response);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/resources/request") {
+        await this.handleResourceRequest(request, response);
+        return;
+      }
+
+      const resourceAction = /^\/mesh\/v1\/resources\/([^/]+)\/(renew|release|force-unlock)$/.exec(pathname);
+      if (method === "POST" && resourceAction) {
+        await this.handleResourceAction(
+          decodeURIComponent(resourceAction[1]),
+          resourceAction[2] as "renew" | "release" | "force-unlock",
+          request,
+          response,
+        );
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/conflicts") {
+        this.requireOperator(request);
+        const conflicts = this.resources.listConflicts();
+        this.sendJson(response, 200, {
+          schema: CONFLICTS_SCHEMA,
+          protocol_version: MESH_PROTOCOL_VERSION,
+          conflicts,
+          cursor: this.store.state().cursor,
+        });
+        return;
+      }
+
+      const conflictResolve = /^\/mesh\/v1\/conflicts\/([^/]+)\/resolve$/.exec(pathname);
+      if (method === "POST" && conflictResolve) {
+        await this.handleResolveConflict(decodeURIComponent(conflictResolve[1]), request, response);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/mesh/v1/transfers") {
+        this.handleListTransfers(url, request, response);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/mesh/v1/transfers") {
+        await this.handleCreateTransfer(request, response);
+        return;
+      }
+
+      const transferAccept = /^\/mesh\/v1\/transfers\/([^/]+)\/accept$/.exec(pathname);
+      if (method === "POST" && transferAccept) {
+        await this.handleAcceptTransfer(decodeURIComponent(transferAccept[1]), request, response);
+        return;
+      }
+
       if (method === "GET" && pathname === "/mesh/v1/state") {
         this.requireOperator(request);
         const state = this.store.state();
@@ -790,6 +902,7 @@ export class MeshDaemon implements DaemonHandle {
     }
 
     this.tracker.register(agent.agent_id, now);
+    this.ensureAgentWorkspace(agent.agent_id);
     const issued = this.sessions.issue({
       agentId: agent.agent_id,
       workspaceId: this.workspaceId,
@@ -979,6 +1092,538 @@ export class MeshDaemon implements DaemonHandle {
     });
   }
 
+  // --- phase 3: workspace ---------------------------------------------------
+
+  private resolveReader(request: http.IncomingMessage): { operator: boolean; session: Session | null } {
+    const token = tokenFromAuthorizationHeader(request.headers.authorization);
+    if (!token) throw new MeshError("unauthorized", "session_token_required", 401);
+    if (tokenMatches(token, this.operatorTokenHash)) return { operator: true, session: null };
+    const session = this.sessions.authenticate(token);
+    if (!session) throw new MeshError("unauthorized", "session_token_invalid", 403);
+    return { operator: false, session };
+  }
+
+  private handleGetWorkspace(request: http.IncomingMessage, response: http.ServerResponse): void {
+    const session = this.requireSession(request);
+    const state = this.store.state();
+    const record = state.workspaces[session.agent_id] ?? null;
+    this.sendJson(response, 200, {
+      schema: WORKSPACE_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      workspace_id: this.workspaceId,
+      agent_id: session.agent_id,
+      workspace: record,
+      shared_path: this.workspaces.sharedRoot,
+      entries: this.workspaces.listAgentWorkspace(session.agent_id),
+      shared_entries: this.workspaces.listSharedWorkspace(),
+      cursor: state.cursor,
+    });
+  }
+
+  private handleListWorkspaces(request: http.IncomingMessage, response: http.ServerResponse): void {
+    this.requireOperator(request);
+    const state = this.store.state();
+    this.sendJson(response, 200, {
+      schema: WORKSPACE_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      shared_path: this.workspaces.sharedRoot,
+      workspaces: Object.values(state.workspaces),
+      cursor: state.cursor,
+    });
+  }
+
+  private async handleTrust(
+    agentId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    this.requireOperator(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const trustLevel = input.trust_level ?? input.level;
+    if (
+      typeof trustLevel !== "string"
+      || !(TRUST_LEVELS as readonly string[]).includes(trustLevel)
+      || trustLevel === "UNTRUSTED"
+    ) {
+      throw new MeshError("invalid_envelope", "trust_level_invalid");
+    }
+    const state = this.store.state();
+    const agent = state.agents[agentId];
+    if (!agent) throw new MeshError("not_member", "unknown_agent");
+    const previous = agent.trust_level;
+    this.bus.append({
+      type: "agent.trust_changed",
+      actor: OPERATOR_AGENT_ID,
+      entity_id: agentId,
+      payload: {
+        agent_id: agentId,
+        trust_level: trustLevel,
+        previous_trust_level: previous,
+        changed_at: nowIso(),
+      },
+    });
+    this.audit.append({
+      actor: OPERATOR_AGENT_ID,
+      action: "agent.trust_changed",
+      entity_type: "agent",
+      entity_id: agentId,
+      detail: { from: previous, to: trustLevel },
+    });
+    this.sendJson(response, 200, {
+      schema: "usb-mesh-trust/v1",
+      protocol_version: MESH_PROTOCOL_VERSION,
+      agent_id: agentId,
+      trust_level: trustLevel,
+      previous_trust_level: previous,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  // --- phase 3: resources ---------------------------------------------------
+
+  private handleListResources(request: http.IncomingMessage, response: http.ServerResponse): void {
+    this.resolveReader(request);
+    // Reading expires due leases, so read the list before the counts snapshot.
+    const resources = this.resources.listResources();
+    const state = this.store.state();
+    this.sendJson(response, 200, {
+      schema: RESOURCES_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      resources,
+      counts: {
+        resources: state.counts.resources,
+        locks_active: state.counts.locks_active,
+        conflicts_open: state.counts.conflicts_open,
+      },
+      cursor: state.cursor,
+    });
+  }
+
+  private async handleResourceRequest(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const parsed = parseResourceInput(input);
+    const mode = input.mode === undefined ? "SHARED" : input.mode;
+    if (typeof mode !== "string" || !(LOCK_MODES as readonly string[]).includes(mode)) {
+      throw new MeshError("invalid_envelope", "lock_mode_invalid");
+    }
+    const leaseMs = input.lease_ms !== undefined
+      ? normalizeLeaseMs(input.lease_ms)
+      : input.lease_duration !== undefined
+        ? normalizeLeaseMs(Number(input.lease_duration) * 1000)
+        : input.lease_duration_ms !== undefined
+          ? normalizeLeaseMs(input.lease_duration_ms)
+          : undefined;
+    const trustLevel = this.trustLevelOf(session.agent_id);
+    try {
+      const lock = this.resources.acquire({
+        agentId: session.agent_id,
+        trustLevel,
+        resource: parsed,
+        mode: mode as LockMode,
+        leaseMs,
+        reason: typeof input.reason === "string" ? input.reason : typeof input.lock_reason === "string" ? input.lock_reason : "",
+        taskId: typeof input.task_id === "string" ? input.task_id : null,
+      });
+      this.sendJson(response, 201, {
+        schema: RESOURCES_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        granted: true,
+        resource_id: parsed.resource_id,
+        lock,
+        holders: [{ agent_id: lock.owner_agent_id, lock_id: lock.lock_id, lock_mode: lock.lock_mode, expires_at: lock.expires_at }],
+        cursor: this.store.state().cursor,
+      });
+    } catch (error) {
+      if (error instanceof ResourceConflictError) {
+        this.sendConflict(response, error.conflict);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private sendConflict(response: http.ServerResponse, conflict: ConflictRecord): void {
+    this.sendJson(response, 409, {
+      schema: ERROR_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      error: { code: "conflict", detail: "resource_locked" },
+      conflict,
+      holders: conflict.holders,
+      holder_agent_id: conflict.holders[0]?.agent_id ?? null,
+      cursor: (() => {
+        try {
+          return this.store.state().cursor;
+        } catch {
+          return encodeCursor(0);
+        }
+      })(),
+    });
+  }
+
+  private async handleResourceAction(
+    resourceIdInput: string,
+    action: "renew" | "release" | "force-unlock",
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const parsed = parseResourceId(resourceIdInput);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+
+    if (action === "force-unlock") {
+      this.requireOperator(request);
+      const revoked = this.resources.forceUnlock({
+        resourceId: parsed.resource_id,
+        actor: OPERATOR_AGENT_ID,
+        reason: typeof input.reason === "string" ? input.reason : "operator_force_unlock",
+      });
+      this.sendJson(response, 200, {
+        schema: RESOURCES_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        resource_id: parsed.resource_id,
+        revoked,
+        holder_agent_id: revoked[0]?.owner_agent_id ?? null,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+
+    const session = this.requireSession(request);
+    const lockId = typeof input.lock_id === "string" ? input.lock_id : undefined;
+    const leaseMs = input.lease_ms !== undefined
+      ? normalizeLeaseMs(input.lease_ms)
+      : input.lease_duration !== undefined
+        ? normalizeLeaseMs(Number(input.lease_duration) * 1000)
+        : undefined;
+    if (action === "renew") {
+      const fence = typeof input.fence === "number" && Number.isFinite(input.fence) ? input.fence : undefined;
+      const lock = this.resources.renew({
+        agentId: session.agent_id,
+        resourceId: parsed.resource_id,
+        lockId,
+        leaseMs,
+        fence,
+      });
+      this.sendJson(response, 200, {
+        schema: RESOURCES_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        granted: true,
+        renewed: true,
+        resource_id: parsed.resource_id,
+        lock,
+        cursor: this.store.state().cursor,
+      });
+      return;
+    }
+    const lock = this.resources.release({
+      agentId: session.agent_id,
+      resourceId: parsed.resource_id,
+      lockId,
+      reason: typeof input.reason === "string" ? input.reason : undefined,
+    });
+    this.sendJson(response, 200, {
+      schema: RESOURCES_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      granted: false,
+      released: true,
+      resource_id: parsed.resource_id,
+      lock,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private async handleResolveConflict(
+    conflictId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    this.requireOperator(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const resolution = input.resolution;
+    if (resolution !== "deny" && resolution !== "revoke_holder" && resolution !== "queue") {
+      throw new MeshError("invalid_envelope", "conflict_resolution_invalid");
+    }
+    const conflict = this.resources.resolveConflict({
+      conflictId,
+      resolution,
+      actor: OPERATOR_AGENT_ID,
+      note: typeof input.note === "string" ? input.note : undefined,
+    });
+    this.sendJson(response, 200, {
+      schema: CONFLICTS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      conflict,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  // --- phase 3: transfers ---------------------------------------------------
+
+  private async handleCreateTransfer(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    const body = await this.readJsonBody(request);
+    const input = isRecord(body) ? body : {};
+    const rawRecipients: unknown[] = Array.isArray(input.recipients)
+      ? input.recipients
+      : typeof input.to === "string"
+        ? input.to.split(",")
+        : typeof input.recipient_agent_id === "string"
+          ? [input.recipient_agent_id]
+          : [];
+    const recipients = [...new Set(
+      rawRecipients
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0),
+    )];
+    if (recipients.length === 0) {
+      throw new MeshError("invalid_envelope", "transfer_recipients_required");
+    }
+    if (recipients.length > TRANSFER_MAX_RECIPIENTS) {
+      throw new MeshError("invalid_envelope", "transfer_recipients_too_many");
+    }
+    const state = this.store.state();
+    for (const recipient of recipients) {
+      if (recipient === DAEMON_AGENT_ID || recipient === OPERATOR_AGENT_ID) {
+        throw new MeshError("not_member", "unknown_recipient");
+      }
+      if (!state.agents[recipient]) {
+        // Every agent of this daemon shares one workspace; an id that is not a
+        // registered member is either unknown or belongs to another workspace.
+        throw new MeshError("not_member", "unknown_recipient");
+      }
+    }
+    const sourcePath = input.path ?? input.source_path;
+    if (typeof sourcePath !== "string" || sourcePath.length === 0) {
+      throw new MeshError("invalid_envelope", "transfer_source_required");
+    }
+    const originalName = typeof input.name === "string" ? input.name : undefined;
+    const createdAt = nowIso();
+    const transfers: TransferRecord[] = [];
+    for (const recipient of recipients) {
+      const messageId = newMessageId();
+      let copies;
+      try {
+        copies = createTransferCopies(this.workspaces, {
+          workspaceId: this.workspaceId,
+          senderAgentId: session.agent_id,
+          recipientAgentIds: [recipient],
+          sourcePath,
+          originalName,
+          messageId,
+          createdAt,
+        });
+      } catch (error) {
+        if (error instanceof WorkspaceConfinementError) {
+          if (error.code === "file_too_large") {
+            throw new MeshError("payload_too_large", "transfer_too_large", 413);
+          }
+          throw new MeshError("invalid_envelope", `transfer_${error.code}`);
+        }
+        throw error;
+      }
+      for (const copy of copies) {
+        const record: TransferRecord = {
+          ...copy.manifest,
+          transfer_id: messageId,
+          relative_path: copy.relative_path,
+          manifest_relative_path: copy.manifest_relative_path,
+          accepted_at: null,
+          accepted_by: null,
+        };
+        this.bus.append({
+          type: "transfer.created",
+          actor: session.agent_id,
+          entity_id: messageId,
+          payload: { ...record },
+        });
+        this.audit.append({
+          actor: session.agent_id,
+          action: "transfer.created",
+          entity_type: "transfer",
+          entity_id: messageId,
+          detail: {
+            recipient_agent_id: recipient,
+            size: record.size,
+            sha256: record.sha256,
+            original_name: record.original_name,
+          },
+        });
+        transfers.push(record);
+      }
+    }
+    this.sendJson(response, 201, {
+      schema: TRANSFERS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      transfers,
+      transfer: transfers[0] ?? null,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private handleListTransfers(
+    url: URL,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void {
+    const reader = this.resolveReader(request);
+    const state = this.store.state();
+    const boxParam = url.searchParams.get("box");
+    const box: "inbox" | "sent" = boxParam === "sent" ? "sent" : "inbox";
+    const statusFilter = url.searchParams.get("status");
+    let transfers = Object.values(state.transfers);
+    if (reader.session !== null) {
+      const agentId = reader.session.agent_id;
+      transfers = transfers.filter((transfer) => box === "sent"
+        ? transfer.sender_agent_id === agentId
+        : transfer.recipient_agent_id === agentId);
+    }
+    if (statusFilter !== null) {
+      const statuses = new Set(statusFilter.split(",").map((value) => value.trim()).filter(Boolean));
+      transfers = transfers.filter((transfer) => statuses.has(transfer.status));
+    }
+    transfers.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+    this.sendJson(response, 200, {
+      schema: TRANSFERS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      box,
+      transfers,
+      cursor: state.cursor,
+    });
+  }
+
+  private async handleAcceptTransfer(
+    transferId: string,
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const session = this.requireSession(request);
+    const state = this.store.state();
+    const transfer = state.transfers[transferId];
+    if (!transfer) throw new MeshError("not_member", "unknown_transfer");
+    if (transfer.recipient_agent_id !== session.agent_id) {
+      throw new MeshError("not_member", "not_a_recipient");
+    }
+    if (transfer.status === "ACCEPTED") {
+      this.sendJson(response, 200, {
+        schema: TRANSFERS_SCHEMA,
+        protocol_version: MESH_PROTOCOL_VERSION,
+        accepted: true,
+        deduped: true,
+        transfer,
+        cursor: state.cursor,
+      });
+      return;
+    }
+    const acceptedAt = nowIso();
+    this.bus.append({
+      type: "transfer.accepted",
+      actor: session.agent_id,
+      entity_id: transferId,
+      payload: {
+        transfer_id: transferId,
+        accepted_at: acceptedAt,
+        accepted_by: session.agent_id,
+      },
+    });
+    this.audit.append({
+      actor: session.agent_id,
+      action: "transfer.accepted",
+      entity_type: "transfer",
+      entity_id: transferId,
+      detail: { original_name: transfer.original_name, sha256: transfer.sha256 },
+    });
+    const updated = this.store.state().transfers[transferId] ?? { ...transfer, status: "ACCEPTED" as const };
+    this.sendJson(response, 200, {
+      schema: TRANSFERS_SCHEMA,
+      protocol_version: MESH_PROTOCOL_VERSION,
+      accepted: true,
+      deduped: false,
+      transfer: updated,
+      cursor: this.store.state().cursor,
+    });
+  }
+
+  private trustLevelOf(agentId: string): TrustLevel {
+    return this.store.state().agents[agentId]?.trust_level ?? "UNTRUSTED";
+  }
+
+  /**
+   * A refused request is announced to the holder as a protocol `CONFLICT`
+   * message (protocol.md §4.3), stored through the same event path as any other
+   * message so the holder sees it in history and over the socket. The daemon is
+   * the sender, so no agent signature is involved.
+   */
+  private emitConflictMessage(conflict: ConflictRecord): void {
+    for (const holder of conflict.holders) {
+      this.storeDaemonMessage(holder.agent_id, "CONFLICT", {
+        resource_id: conflict.resource_id,
+        requested_mode: conflict.requested_mode,
+        holders: conflict.holders,
+        resolution: "REFUSED",
+        conflict_kind: conflict.conflict_kind,
+        conflict_id: conflict.conflict_id,
+        requester_agent_id: conflict.requester_agent_id,
+      });
+    }
+  }
+
+  private storeDaemonMessage(recipient: string, messageType: string, payload: Record<string, unknown>): void {
+    if (!this.store.state().agents[recipient]) return;
+    const now = Date.now();
+    const envelope = createEnvelope({
+      sender_agent_id: DAEMON_AGENT_ID,
+      recipient_agent_id: recipient,
+      workspace_id: this.workspaceId,
+      message_type: messageType,
+      payload,
+      acknowledgement_required: true,
+    });
+    const state = this.store.state();
+    const scopeKey = scopeKeyFor("DIRECT", {
+      sender_agent_id: DAEMON_AGENT_ID,
+      recipient_agent_id: recipient,
+    });
+    const scopeSeq = (state.scope_seqs[scopeKey] ?? 0) + 1;
+    const event = this.bus.append({
+      type: "message.stored",
+      actor: DAEMON_AGENT_ID,
+      entity_id: envelope.message_id,
+      payload: {
+        message_id: envelope.message_id,
+        message_type: messageType,
+        sender_agent_id: DAEMON_AGENT_ID,
+        recipient_agent_id: recipient,
+        timestamp: envelope.timestamp,
+        received_at: nowIso(now),
+        delivery_status: "PENDING",
+        acknowledgement_required: true,
+        channel_kind: "DIRECT",
+        channel_id: null,
+        task_id: null,
+        scope_key: scopeKey,
+        scope_seq: scopeSeq,
+        attempts: 0,
+        next_attempt_at: nextAttemptAtIso(this.deliveryPolicy, 1, now),
+        expiry: defaultExpiryIso(messageType, now),
+        envelope,
+      },
+    });
+    this.pushMessage(envelope, event.seq);
+  }
+
+  // --- phase 2: message read surface ---------------------------------------
+
   private handleReadMessages(
     url: URL,
     request: http.IncomingMessage,
@@ -1108,6 +1753,7 @@ export class MeshDaemon implements DaemonHandle {
         session,
         hello: false,
         cursor: encodeCursor(this.store.lastSeq()),
+        subscriptions: new Set<string>(),
       };
       this.connections.set(ws, connection);
       ws.on("message", (data) => {
@@ -1158,8 +1804,19 @@ export class MeshDaemon implements DaemonHandle {
         this.handleSendFrame(connection, frame);
         return;
       case "subscribe":
+        this.handleSubscribeFrame(connection, frame);
+        return;
       case "resume":
         this.handleReplayFrame(connection, frame);
+        return;
+      case "lock":
+        this.handleLockFrame(connection, frame);
+        return;
+      case "unlock":
+        this.handleUnlockFrame(connection, frame);
+        return;
+      case "renew":
+        this.handleRenewFrame(connection, frame);
         return;
       case "ping":
         this.sendFrame(connection, { frame: "pong", now: nowIso() });
@@ -1264,6 +1921,124 @@ export class MeshDaemon implements DaemonHandle {
     }
   }
 
+  /**
+   * Subscribe to event categories. Resource, conflict, lock and transfer events
+   * are pushed over the same `event` frame; a connection that never subscribes
+   * keeps the phase-1/2 behaviour of receiving every broadcast event.
+   */
+  private handleSubscribeFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    const scopes = Array.isArray(frame.scopes) ? frame.scopes : [];
+    const kinds = new Set<string>();
+    for (const scope of scopes) {
+      if (!isRecord(scope) || typeof scope.kind !== "string") continue;
+      kinds.add(scope.kind.toUpperCase());
+    }
+    connection.subscriptions = kinds;
+    this.sendFrame(connection, {
+      frame: "subscribed",
+      cursor: connection.cursor,
+      scopes: [...kinds],
+    });
+  }
+
+  private handleLockFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    let parsed;
+    try {
+      parsed = parseResourceInput(frame);
+    } catch (error) {
+      this.sendSocketError(connection, error);
+      return;
+    }
+    const mode = frame.mode === undefined ? "SHARED" : frame.mode;
+    if (typeof mode !== "string" || !(LOCK_MODES as readonly string[]).includes(mode)) {
+      this.sendSocketError(connection, new MeshError("invalid_envelope", "lock_mode_invalid"));
+      return;
+    }
+    const leaseMs = frame.lease_ms !== undefined
+      ? normalizeLeaseMs(frame.lease_ms)
+      : frame.lease_duration !== undefined
+        ? normalizeLeaseMs(Number(frame.lease_duration) * 1000)
+        : undefined;
+    try {
+      const lock = this.resources.acquire({
+        agentId: connection.session.agent_id,
+        trustLevel: this.trustLevelOf(connection.session.agent_id),
+        resource: parsed,
+        mode: mode as LockMode,
+        leaseMs,
+        reason: typeof frame.reason === "string" ? frame.reason : "",
+      });
+      this.sendFrame(connection, {
+        frame: "lock_result",
+        ok: true,
+        resource_id: parsed.resource_id,
+        lock,
+        cursor: this.store.state().cursor,
+      });
+    } catch (error) {
+      if (error instanceof ResourceConflictError) {
+        this.sendFrame(connection, {
+          frame: "lock_result",
+          ok: false,
+          error: { code: "conflict", detail: "resource_locked" },
+          conflict: error.conflict,
+          holders: error.holders,
+          holder_agent_id: error.holders[0]?.agent_id ?? null,
+          cursor: this.store.state().cursor,
+        });
+        return;
+      }
+      this.sendSocketError(connection, error);
+    }
+  }
+
+  private handleRenewFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    try {
+      const parsed = parseResourceId(frame.resource_id);
+      const lock = this.resources.renew({
+        agentId: connection.session.agent_id,
+        resourceId: parsed.resource_id,
+        lockId: typeof frame.lock_id === "string" ? frame.lock_id : undefined,
+        leaseMs: frame.lease_ms !== undefined ? normalizeLeaseMs(frame.lease_ms) : undefined,
+        fence: typeof frame.fence === "number" ? frame.fence : undefined,
+      });
+      this.sendFrame(connection, {
+        frame: "renew_result",
+        ok: true,
+        resource_id: parsed.resource_id,
+        lock,
+        cursor: this.store.state().cursor,
+      });
+    } catch (error) {
+      this.sendSocketError(connection, error);
+    }
+  }
+
+  private handleUnlockFrame(connection: ConnectionState, frame: Record<string, unknown>): void {
+    this.requireHello(connection);
+    try {
+      const parsed = parseResourceId(frame.resource_id);
+      const lock = this.resources.release({
+        agentId: connection.session.agent_id,
+        resourceId: parsed.resource_id,
+        lockId: typeof frame.lock_id === "string" ? frame.lock_id : undefined,
+        reason: typeof frame.reason === "string" ? frame.reason : undefined,
+      });
+      this.sendFrame(connection, {
+        frame: "unlock_result",
+        ok: true,
+        resource_id: parsed.resource_id,
+        lock,
+        cursor: this.store.state().cursor,
+      });
+    } catch (error) {
+      this.sendSocketError(connection, error);
+    }
+  }
+
   private requireHello(connection: ConnectionState): void {
     if (!connection.hello) throw new MeshError("unauthorized", "hello_required");
   }
@@ -1294,16 +2069,52 @@ export class MeshDaemon implements DaemonHandle {
 
   private broadcast(event: MeshEvent): void {
     if (!BROADCAST_EVENT_TYPES.has(event.type)) return;
+    const category = eventCategory(event.type);
     const frame = JSON.stringify({ frame: "event", event });
     for (const connection of this.connections.values()) {
       if (!connection.hello) continue;
       if (connection.ws.readyState !== WebSocket.OPEN) continue;
+      if (connection.subscriptions.size > 0) {
+        if (!connection.subscriptions.has(category) && !connection.subscriptions.has("EVENT")) continue;
+      }
       try {
         connection.ws.send(frame);
       } catch {
         // A slow or dead subscriber is dropped by its close handler.
       }
     }
+  }
+
+  // --- workspace -----------------------------------------------------------
+
+  /**
+   * Create the agent's private workspace (0700) on first registration and record
+   * it once in the event log. Registration is the only path that creates a
+   * workspace, so a client cannot invent a path or claim another agent's.
+   */
+  private ensureAgentWorkspace(agentId: string): void {
+    const info = this.workspaces.ensureAgentWorkspace(agentId);
+    const state = this.store.state();
+    if (state.workspaces[agentId]) return;
+    const createdAt = nowIso();
+    this.bus.append({
+      type: "workspace.registered",
+      actor: agentId,
+      entity_id: agentId,
+      payload: {
+        agent_id: agentId,
+        path: info.path,
+        shared_path: info.shared_path,
+        created_at: createdAt,
+      },
+    });
+    this.audit.append({
+      actor: agentId,
+      action: "workspace.registered",
+      entity_type: "agent_workspace",
+      entity_id: agentId,
+      detail: { path: info.path, created: info.created },
+    });
   }
 
   // --- presence and heartbeat ----------------------------------------------
@@ -2034,9 +2845,36 @@ const BROADCAST_EVENT_TYPES = new Set([
   "session.closed",
   "agent.registered",
   "agent.updated",
+  "agent.trust_changed",
+  "workspace.registered",
+  "resource.registered",
+  "lock.granted",
+  "lock.renewed",
+  "lock.released",
+  "lock.expired",
+  "lock.revoked",
+  "conflict.opened",
+  "conflict.resolved",
+  "transfer.created",
+  "transfer.accepted",
   "daemon.stopping",
   "operator.snapshot",
 ]);
+
+/** Event category used by WebSocket subscriptions (RESOURCE, LOCK, CONFLICT, …). */
+function eventCategory(type: string): string {
+  if (type.startsWith("lock.")) return "LOCK";
+  if (type.startsWith("conflict.")) return "CONFLICT";
+  if (type.startsWith("resource.")) return "RESOURCE";
+  if (type.startsWith("transfer.")) return "TRANSFER";
+  if (type.startsWith("workspace.")) return "WORKSPACE";
+  if (type.startsWith("agent.")) return "AGENT";
+  if (type.startsWith("message.")) return "MESSAGE";
+  if (type.startsWith("presence.") || type === "lease.expired") return "PRESENCE";
+  if (type.startsWith("session.")) return "SESSION";
+  if (type.startsWith("channel.")) return "CHANNEL";
+  return "EVENT";
+}
 
 function messageIdOf(input: unknown): string | null {
   if (!isRecord(input)) return null;

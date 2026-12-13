@@ -23,7 +23,7 @@ import { tokenFromAuthorizationHeader } from "./identity/session.js";
 import type { Envelope } from "./protocol/envelope.js";
 import { createEnvelope } from "./protocol/envelope.js";
 import type { MeshErrorDetail } from "./protocol/errors.js";
-import type { PresenceState } from "./protocol/enums.js";
+import type { LockMode, PresenceState } from "./protocol/enums.js";
 import type { AckStatus } from "./protocol/messages.js";
 import {
   MESH_PROTOCOL_VERSION,
@@ -32,8 +32,14 @@ import {
 import { decodeCursor, encodeCursor } from "./protocol/cursor.js";
 import { isProcessAlive } from "./store/fsutil.js";
 import { readOperatorToken, resolveStateDir } from "./store/workspace.js";
-import type { MessageRecord, MeshEvent } from "./store/types.js";
-
+import type {
+  ConflictRecord,
+  MessageRecord,
+  MeshEvent,
+  ResourceLockRecord,
+  TransferRecord,
+} from "./store/types.js";
+import type { ResourceView } from "./resources/manager.js";
 export interface DaemonInfo {
   schema: "usb-mesh-daemon/v1";
   pid: number;
@@ -110,6 +116,68 @@ export interface AckResponse {
   delivery_status: string;
   ack: { status: AckStatus; code: string | null; note: string | null; acked_at: string };
   cursor: string;
+}
+
+/** A non-2xx daemon response, carrying the structured error body (phase 3). */
+export class MeshApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  readonly code: string | null;
+  readonly detail: string | null;
+
+  constructor(message: string, status: number, body: unknown) {
+    super(message);
+    this.name = "MeshApiError";
+    this.status = status;
+    this.body = body;
+    const error = typeof body === "object" && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>).error
+      : null;
+    const record = typeof error === "object" && error !== null && !Array.isArray(error)
+      ? (error as Record<string, unknown>)
+      : {};
+    this.code = typeof record.code === "string" ? record.code : null;
+    this.detail = typeof record.detail === "string" ? record.detail : null;
+  }
+}
+
+export interface LockGrant {
+  lock: ResourceLockRecord;
+  holders: Array<{ agent_id: string; lock_id: string; lock_mode: string; expires_at: string }>;
+  conflict: ConflictRecord | null;
+}
+
+export interface ResourceList {
+  resources: ResourceView[];
+  counts: { resources: number; locks_active: number; conflicts_open: number };
+  cursor: string;
+}
+
+export interface WorkspaceView {
+  agent_id: string;
+  workspace: {
+    agent_id: string;
+    path: string;
+    shared_path: string;
+    created_at: string;
+  } | null;
+  shared_path: string;
+  entries: Array<{ name: string; relative_path: string; kind: "file" | "directory"; size: number }>;
+  shared_entries: Array<{ name: string; relative_path: string; kind: "file" | "directory"; size: number }>;
+  cursor: string;
+}
+
+export interface TransferList {
+  box: "inbox" | "sent";
+  transfers: TransferRecord[];
+  cursor: string;
+}
+
+function errorFromResponse(response: { status: number; body: unknown; text: string }, context: string): MeshApiError {
+  const message = typeof response.body === "object" && response.body !== null
+    ? `${context} failed (${response.status}): ${JSON.stringify(response.body)}`
+    : `${context} failed (${response.status}): ${response.text}`;
+  return new MeshApiError(message, response.status, response.body);
 }
 
 interface Pending {
@@ -612,6 +680,223 @@ export class MeshClient {
     if (this.closed) throw new Error("mesh client is closed");
     this.cursorValue = maxCursor(this.cursorValue, cursor);
     this.socket.send(JSON.stringify({ frame: "resume", cursor }));
+  }
+
+  // --- phase 3: resources, locks, workspace, transfers ---------------------
+
+  /**
+   * Request a lock. `mode` defaults to SHARED. A refused request throws a
+   * `MeshApiError` whose `body.conflict` names the holder(s): the gate requires
+   * the refusal to be attributable, not a bare 409.
+   */
+  async lock(
+    resourceId: string,
+    options: { mode?: LockMode; leaseMs?: number; leaseDuration?: number; reason?: string } = {},
+  ): Promise<LockGrant> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/resources/request`, {
+      method: "POST",
+      token: this.sessionToken,
+      body: {
+        resource_id: resourceId,
+        mode: options.mode ?? "SHARED",
+        lease_ms: options.leaseMs,
+        lease_duration: options.leaseDuration,
+        reason: options.reason ?? "",
+      },
+    });
+    if (response.status !== 201 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh lock");
+    }
+    const body = response.body;
+    const holders = Array.isArray(body.holders) ? (body.holders as LockGrant["holders"]) : [];
+    const conflict = isRecord(body.conflict) ? (body.conflict as unknown as ConflictRecord) : null;
+    return { lock: body.lock as ResourceLockRecord, holders, conflict };
+  }
+
+  async unlock(
+    resourceId: string,
+    options: { lockId?: string; reason?: string } = {},
+  ): Promise<ResourceLockRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/resources/${encodeURIComponent(resourceId)}/release`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { lock_id: options.lockId, reason: options.reason },
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh unlock");
+    }
+    return response.body.lock as ResourceLockRecord;
+  }
+
+  async renew(
+    resourceId: string,
+    options: { lockId?: string; leaseMs?: number; fence?: number } = {},
+  ): Promise<ResourceLockRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/resources/${encodeURIComponent(resourceId)}/renew`,
+      {
+        method: "POST",
+        token: this.sessionToken,
+        body: { lock_id: options.lockId, lease_ms: options.leaseMs, fence: options.fence },
+      },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh renew");
+    }
+    return response.body.lock as ResourceLockRecord;
+  }
+
+  async resources(): Promise<ResourceList> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/resources`, { token: this.sessionToken });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh resources");
+    }
+    const body = response.body;
+    return {
+      resources: Array.isArray(body.resources) ? (body.resources as ResourceView[]) : [],
+      counts: isRecord(body.counts)
+        ? {
+          resources: Number(body.counts.resources ?? 0),
+          locks_active: Number(body.counts.locks_active ?? 0),
+          conflicts_open: Number(body.counts.conflicts_open ?? 0),
+        }
+        : { resources: 0, locks_active: 0, conflicts_open: 0 },
+      cursor: String(body.cursor ?? this.cursorValue),
+    };
+  }
+
+  async workspace(): Promise<WorkspaceView> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/workspace`, { token: this.sessionToken });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh workspace");
+    }
+    const body = response.body;
+    return {
+      agent_id: String(body.agent_id ?? this.agentId),
+      workspace: isRecord(body.workspace) ? (body.workspace as unknown as WorkspaceView["workspace"]) : null,
+      shared_path: String(body.shared_path ?? ""),
+      entries: Array.isArray(body.entries) ? (body.entries as WorkspaceView["entries"]) : [],
+      shared_entries: Array.isArray(body.shared_entries) ? (body.shared_entries as WorkspaceView["entries"]) : [],
+      cursor: String(body.cursor ?? this.cursorValue),
+    };
+  }
+
+  /** Operator-only: all conflict records, including open ones. */
+  async conflicts(): Promise<ConflictRecord[]> {
+    const body = await this.operatorCall("GET", "/mesh/v1/conflicts");
+    return Array.isArray(body.conflicts) ? (body.conflicts as ConflictRecord[]) : [];
+  }
+
+  /** Operator-only: resolve one conflict (`deny | revoke_holder | queue`). */
+  async resolveConflict(
+    conflictId: string,
+    resolution: "deny" | "revoke_holder" | "queue",
+    note?: string,
+  ): Promise<ConflictRecord> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+      { resolution, note },
+    );
+    return body.conflict as ConflictRecord;
+  }
+
+  /** Operator-only: revoke every live lease on a resource. */
+  async forceUnlock(resourceId: string, reason?: string): Promise<ResourceLockRecord[]> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/resources/${encodeURIComponent(resourceId)}/force-unlock`,
+      { reason },
+    );
+    return Array.isArray(body.revoked) ? (body.revoked as ResourceLockRecord[]) : [];
+  }
+
+  /** Operator-only: change an agent's trust level (never self-service). */
+  async setTrust(agentId: string, trustLevel: "RESTRICTED" | "VERIFIED" | "TRUSTED"): Promise<{
+    agent_id: string;
+    trust_level: string;
+    previous_trust_level: string;
+  }> {
+    const body = await this.operatorCall(
+      "POST",
+      `/mesh/v1/agents/${encodeURIComponent(agentId)}/trust`,
+      { trust_level: trustLevel },
+    );
+    return body as { agent_id: string; trust_level: string; previous_trust_level: string };
+  }
+
+  /** Send one managed transfer from this agent's workspace to one recipient. */
+  async transferSend(options: {
+    recipients?: string[];
+    recipient?: string;
+    path: string;
+    name?: string;
+  }): Promise<TransferRecord[]> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const recipients = options.recipients ?? (options.recipient ? [options.recipient] : []);
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/transfers`, {
+      method: "POST",
+      token: this.sessionToken,
+      body: { recipients, path: options.path, name: options.name },
+    });
+    if (response.status !== 201 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh transfer send");
+    }
+    return Array.isArray(response.body.transfers) ? (response.body.transfers as TransferRecord[]) : [];
+  }
+
+  async transferList(options: { box?: "inbox" | "sent" } = {}): Promise<TransferList> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const params = new URLSearchParams({ box: options.box ?? "inbox" });
+    const response = await requestJson(`${this.httpUrl}/mesh/v1/transfers?${params.toString()}`, {
+      token: this.sessionToken,
+    });
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh transfer list");
+    }
+    return {
+      box: response.body.box === "sent" ? "sent" : "inbox",
+      transfers: Array.isArray(response.body.transfers)
+        ? (response.body.transfers as TransferRecord[])
+        : [],
+      cursor: String(response.body.cursor ?? this.cursorValue),
+    };
+  }
+
+  async acceptTransfer(transferId: string): Promise<TransferRecord> {
+    if (this.closed) throw new Error("mesh client is closed");
+    const response = await requestJson(
+      `${this.httpUrl}/mesh/v1/transfers/${encodeURIComponent(transferId)}/accept`,
+      { method: "POST", token: this.sessionToken, body: {} },
+    );
+    if (response.status !== 200 || !isRecord(response.body)) {
+      throw errorFromResponse(response, "mesh transfer accept");
+    }
+    return response.body.transfer as TransferRecord;
+  }
+
+  private async operatorCall(
+    method: "GET" | "POST",
+    pathname: string,
+    body?: unknown,
+  ): Promise<Record<string, unknown>> {
+    const token = process.env.USB_MESH_OPERATOR_TOKEN ?? readOperatorToken(this.stateDir);
+    if (!token) {
+      throw new Error("operator token unavailable; run \"usb mesh init\" or set USB_MESH_OPERATOR_TOKEN");
+    }
+    const response = await requestJson(`${this.httpUrl}${pathname}`, { method, token, body });
+    if (response.status < 200 || response.status >= 300 || !isRecord(response.body)) {
+      throw errorFromResponse(response, `operator ${method} ${pathname}`);
+    }
+    return response.body;
   }
 
   onEvent(listener: (event: MeshEvent) => void): () => void {

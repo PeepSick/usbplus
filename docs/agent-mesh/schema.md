@@ -255,3 +255,103 @@ workspace, one workspace per machine in v1. With an 8 KiB payload ceiling the wo
 
 - **Retention** is the capacity lever: 100 msg/s for 30 days is ~259 M rows, which is why the default message retention is 30 days with per-scope overrides and why compaction is mandatory, not optional.
 - What must be **measured**, not assumed, before phase 1 is declared done: append + fsync p50/p95/p99 latency; snapshot write and rename time at 10⁵ and 10⁶ events; peak RSS of the dedupe index at 24 h × 100 msg/s; replay throughput (events/s) and `GET /state` size at 20 agents; SSE fan-out with 20 subscribers; lock-sweep cost with 10⁴ leases; daemon start time after a clean shutdown and after a torn append. If append p95 exceeds ~10 ms or compaction pauses the daemon for more than ~200 ms, the phase gate fails and the design is revisited (larger segments, incremental snapshot) rather than quietly relaxing the guarantee.
+
+## 10. Phase 3 implementation notes (additive)
+
+Phase 3 adds four projections to `MeshState`/`snapshotEntities`. They are derived from the
+append-only event log exactly like every other entity, so restart replay reconstructs them.
+
+### 10.1 `workspaces` (agent workspace registry)
+
+| Field | Type | Notes |
+|---|---|---|
+| `agent_id` | text PK | the session agent id |
+| `path` | text | `~/.usb-mesh/<ws>/agents/<agent-dir>/` (0700) |
+| `shared_path` | text | `~/.usb-mesh/<ws>/shared/` (0700, one per workspace) |
+| `created_at` | timestamptz | daemon clock |
+
+Event `workspace.registered` is appended once per agent, on registration. The agent id keeps
+its `usb-mesh:` wire form in the log and index; the directory name replaces `:` with `_`
+because Windows file names cannot contain a colon. This is presentation only — the stored id
+and every FK use the wire form.
+
+### 10.2 `resources`
+
+`resource_id` is the canonical `"<kind>:<value>"` form (protocol.md §14.1), not a `res_` ULID:
+the canonical key is the coordination key, and a second id would allow the same physical
+resource to be registered twice. Fields: `resource_type`, `locator`, `canonical_key`,
+`registered_by`, `task_id`, `metadata`, `created_at`, `last_seen_at`, `deleted_at`. Event
+`resource.registered` is written on the first request that names an unknown resource. The
+unique `(workspace_id, resource_type, canonical_key)` index of §3.9 becomes "one registry row
+per canonical id" in the FileStore.
+
+### 10.3 `locks` (resource leases)
+
+Adds the fencing field and the millisecond lease duration to §3.10:
+
+| Field | Type | Notes |
+|---|---|---|
+| `lock_id` | `lck_` + ULID PK | one row per grant |
+| `resource_id`, `resource_type` | text | canonical id + wire type |
+| `owner_agent_id` | text | holder |
+| `lock_mode` | text | `SHARED`/`EXCLUSIVE`/`READ`/`WRITE` |
+| `fence` | bigint | **increases per grant per resource**, never reused |
+| `acquired_at`, `expires_at`, `renewed_at`, `released_at` | timestamptz | daemon clock |
+| `lease_duration_ms` | int | 50 ms – 3 600 000 ms (default 120 000) |
+| `lock_reason` | text | ≤ 200 chars |
+| `status` | text | `GRANTED`→`RENEWED`→`RELEASED`/`EXPIRED`/`REVOKED` |
+| `release_reason` | text | `RELEASED`/`EXPIRED`/`REVOKED` |
+
+Events: `lock.granted`, `lock.renewed`, `lock.released`, `lock.expired`, `lock.revoked`. A
+renewal keeps `fence`; a re-grant after expiry takes `max(fence)+1`. Expiry is **lazy**:
+there is no reaper; every lock operation and resource read appends `lock.expired` for leases
+whose `expires_at <= now`, and the reducer ignores a second transition. Locks are runtime
+state, not persisted obligations (plan phase-3 rollback), so a restart may lazily expire them
+instead of resurrecting ownership.
+
+### 10.4 `conflicts`
+
+| Field | Type | Notes |
+|---|---|---|
+| `conflict_id` | `cf_` + ULID PK | |
+| `resource_id`, `resource_type` | text | |
+| `requester_agent_id` | text | the refused agent |
+| `requested_mode` | text | |
+| `holders` | jsonb | `[{agent_id, lock_id, lock_mode, expires_at}]` |
+| `conflict_kind` | text | `LOCK` (phase 3) |
+| `status` | text | `OPEN`/`QUEUED`/`RESOLVED`/`DENIED` |
+| `resolution` | text/null | `DENY`/`REVOKE_HOLDER`/`QUEUE` |
+| `created_at`, `resolved_at`, `resolved_by` | timestamptz/text | |
+
+Events: `conflict.opened`, `conflict.resolved`. A refusal also stores a protocol `CONFLICT`
+message addressed to each holder, so the holder sees the ownership claim without polling the
+operator surface.
+
+### 10.5 `transfers`
+
+One row per recipient copy, keyed by `transfer_id` (= the manifest's `message_id`):
+
+`transfer_id`, `manifest_id`, `message_id`, `schema` (`usb-mesh-transfer/v1`),
+`workspace_id`, `sender_agent_id`, `recipient_agent_ids[]`, `recipient_agent_id`,
+`original_name`, `size`, `sha256`, `created_at`, `status` (`CREATED`/`ACCEPTED`),
+`relative_path`, `manifest_relative_path`, `accepted_at`, `accepted_by`.
+
+Events: `transfer.created`, `transfer.accepted`. The file and its manifest are written to the
+recipient's `incoming/<transfer_id>/` with temp-file + fsync + rename; a torn tail cannot leave
+a half-written file at the final path. Maximum size 25 MB; larger input is refused
+(`payload_too_large`/`transfer_too_large`), never truncated. Cross-workspace recipients are
+refused before the copy starts.
+
+### 10.6 `agent.trust_changed`
+
+Operator-only event (`actor` = `usb-mesh:operator`) with `agent_id`, `trust_level`,
+`previous_trust_level`. It updates `agents.trust_level`; EXCLUSIVE locks read the current value
+on every request, so a downgrade takes effect on the next attempt. The operator token is
+required and the change is audited.
+
+### 10.7 Retention/removal
+
+Workspaces, resources, locks, conflicts and transfers live under their own names and are
+removed with the mesh package; USB+ catalog tables, the plugin contract and the AEL baseline
+are untouched (D11). A workspace's `shared/` directory is per mesh workspace, not global.
+

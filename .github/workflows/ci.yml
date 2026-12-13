@@ -158,7 +158,15 @@ jobs:
         # no vendor agent support is claimed.
         run: node scripts/check-mesh-2.mjs
 
-      - name: Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP)
+      - name: Agent Mesh resources, locks, leases, conflicts (phase 3, simulated clients)
+        # Two simulated clients contend for a real WRITE lock, SHARED/READ coexist,
+        # EXCLUSIVE is trust-gated by an operator-only route, leases expire lazily
+        # with fencing, conflicts are recorded/resolved, all ten resource kinds
+        # bind, path traversal/symlink escapes are refused and managed transfer
+        # manifests carry size + SHA-256. Simulated clients only.
+        run: node scripts/check-mesh-3.mjs
+
+      - name: "Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP, locks, workspace)"
         # USB+ mesh suites, NOT the frozen AEL baseline. Real daemon/store/audit
         # and a real stdio MCP server; simulated clients only. Blocks merge on
         # FAIL or INCOMPLETE (anything except PASS exits non-zero).
