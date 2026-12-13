@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { loadMeshInitial } from "../server-state";
 import { MessagesScreen } from "./MessagesScreen";
 
 export const metadata: Metadata = {
@@ -8,6 +9,9 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function MeshMessagesPage() {
-  return <MessagesScreen />;
+export const dynamic = "force-dynamic";
+
+export default async function MeshMessagesPage() {
+  const initial = await loadMeshInitial();
+  return <MessagesScreen initial={initial} />;
 }

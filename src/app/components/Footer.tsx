@@ -92,6 +92,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link href="/mesh" className="hover:text-cyan-300">
+                  Agent Mesh Command Center
+                </Link>
+              </li>
+              <li>
                 <a
                   href="https://github.com/PeepSick/usbplus"
                   target="_blank"

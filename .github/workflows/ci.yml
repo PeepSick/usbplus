@@ -37,6 +37,31 @@ jobs:
           DATABASE_URL: postgres://localhost:5432/usb_ci
           NEXT_TELEMETRY_DISABLED: 1
 
+      - name: D11 removal assertion (the mesh route trees stay additive)
+        # Move /mesh and /api/mesh aside and prove the rest of USB+ still
+        # builds. The trap restores both trees plus the files Next.js rewrites,
+        # so a failure can never leave the checkout modified.
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/d11"
+          rm -rf "$tmp"
+          mkdir -p "$tmp"
+          cp next-env.d.ts "$tmp/next-env.d.ts"
+          if [ -f AGENTS.md ]; then cp AGENTS.md "$tmp/AGENTS.md"; fi
+          mv src/app/mesh "$tmp/mesh"
+          mv src/app/api/mesh "$tmp/api-mesh"
+          restore() {
+            rm -rf src/app/mesh src/app/api/mesh
+            mv "$tmp/mesh" src/app/mesh
+            mv "$tmp/api-mesh" src/app/api/mesh
+            cp "$tmp/next-env.d.ts" next-env.d.ts
+            if [ -f "$tmp/AGENTS.md" ]; then cp "$tmp/AGENTS.md" AGENTS.md; else rm -f AGENTS.md; fi
+          }
+          trap restore EXIT
+          DATABASE_URL=postgres://localhost:5432/usb_ci NEXT_TELEMETRY_DISABLED=1 npm run build
+          restore
+          trap - EXIT
+
   cli:
     # The CLI is a bash script + python engines that users run on all three
     # platforms (Git Bash on Windows, the stock bash 3.2 on macOS), so the
@@ -173,6 +198,17 @@ jobs:
         # policy, append-only versioned decisions and a Council that cannot change
         # trust, grant resources, override an operator denial or execute anything.
         run: node scripts/check-mesh-4.mjs
+
+      - name: Agent Mesh Command Center UI and operator proxy (phase 5, real daemon + Next dev)
+        # Starts the real daemon and a real Next.js dev server (no prior build):
+        # snapshot shape/counts, SSE id/reconnect, offline/empty/no-agents/
+        # authority/error copy with no agent cards, graph edges only for real
+        # links, command proxy refusals (header/Origin/JSON) never forwarded,
+        # direct daemon call without the operator token refused, accepted action
+        # audited. Two simulated transport clients only: no vendor agent support.
+        run: node scripts/check-mesh-5.mjs
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
 
       - name: "Agent Mesh adversarial security suites (identity, authorization, audit, replay, recovery, MCP, locks, workspace, tasks, Council)"
         # USB+ mesh suites, NOT the frozen AEL baseline. Real daemon/store/audit

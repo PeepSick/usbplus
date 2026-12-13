@@ -4,23 +4,24 @@
  * **Contract note:** phase 1 of `@peepsick/usb-mesh` has no daemon SSE endpoint
  * (ui.md §2 plans `GET /mesh/v1/events`; `packages/mesh/src/runtime/daemon.ts`
  * exposes HTTP JSON + WebSocket only). This handler is therefore a server-side
- * **polling bridge**, not a pass-through proxy: every 2s it reads the operator
- * `GET /mesh/v1/state` snapshot and, when the cursor moved, emits one
- * `event: state` frame whose `id:` is the daemon cursor. Comment heartbeats keep
- * proxies from buffering the connection. When the daemon goes away the bridge
- * sends one `event: daemon` frame and closes; the browser switches to its 5s
- * polling fallback and retries SSE later. No event is synthesized and no cached
- * snapshot is replayed after a failed read.
+ * **polling bridge**, not a pass-through proxy: every 2s it reads the same
+ * enriched state payload `/api/mesh/state` serves and, when the daemon cursor
+ * moved, emits one `event: state` frame whose `id:` is the daemon cursor.
+ * `Last-Event-ID` is honoured: a reconnect at the cursor the client already has
+ * does not replay that frame. Comment heartbeats keep proxies from buffering the
+ * connection. When the daemon goes away the bridge sends one `event: daemon`
+ * frame and closes; the browser switches to its 5s polling fallback and retries
+ * SSE later. No event is synthesized and no cached snapshot is replayed after a
+ * failed read.
  */
 import type { NextRequest } from "next/server";
-import { callMeshDaemon } from "@/lib/mesh-daemon";
+import { readMeshState } from "@/lib/mesh-proxy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const POLL_MS = 2000;
 const HEARTBEAT_MS = 15000;
-const STATE_TIMEOUT_MS = 3000;
 
 const STREAM_HEADERS: Record<string, string> = {
   "Content-Type": "text/event-stream; charset=utf-8",
@@ -28,10 +29,6 @@ const STREAM_HEADERS: Record<string, string> = {
   Connection: "keep-alive",
   "X-Accel-Buffering": "no",
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -76,9 +73,9 @@ export async function GET(request: NextRequest): Promise<Response> {
         }
       };
 
-      // A `Last-Event-ID` is accepted but does not gate the bridge: every frame
-      // is a complete snapshot at the current cursor, so the client cannot miss
-      // an event by resuming with an older cursor.
+      // `Last-Event-ID` carries the cursor the browser already has. It is echoed
+      // as the first `id:` only when the daemon's cursor has moved, so a
+      // reconnect does not replay a snapshot the client already painted.
       request.signal.addEventListener(
         "abort",
         () => {
@@ -92,31 +89,30 @@ export async function GET(request: NextRequest): Promise<Response> {
         send("retry: 3000\n\n");
         send(": usb-mesh polling bridge attached\n\n");
 
-        let lastCursor: string | null = null;
+        let lastCursor: string | null = request.headers.get("last-event-id");
         let lastHeartbeatAt = 0;
 
         while (!abort.signal.aborted) {
-          const result = await callMeshDaemon("/mesh/v1/state", STATE_TIMEOUT_MS);
+          const result = await readMeshState();
           if (abort.signal.aborted) break;
 
           if (!result.ok) {
             send(
               `event: daemon\ndata: ${JSON.stringify({
-                state: "offline",
-                error: result.kind,
-                message: result.message,
-                request_id: result.requestId,
+                state: result.problem.state,
+                error: result.problem.error,
+                message: result.problem.message,
+                request_id: result.problem.request_id,
                 at: new Date().toISOString(),
               })}\n\n`,
             );
             break;
           }
 
-          const body = result.body;
-          const cursor = isRecord(body) && typeof body.cursor === "string" ? body.cursor : null;
+          const cursor = typeof result.body.cursor === "string" ? result.body.cursor : null;
 
           if (cursor !== lastCursor) {
-            send(`id: ${cursor ?? ""}\nevent: state\ndata: ${JSON.stringify(body)}\n\n`);
+            send(`id: ${cursor ?? ""}\nevent: state\ndata: ${JSON.stringify(result.body)}\n\n`);
             lastCursor = cursor;
             lastHeartbeatAt = Date.now();
           } else if (Date.now() - lastHeartbeatAt >= HEARTBEAT_MS) {

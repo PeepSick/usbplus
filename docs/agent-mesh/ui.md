@@ -276,3 +276,81 @@ Native app, public workspace sharing, an agent-facing view, screenshot/demo mode
 synthetic history, and any control the daemon does not expose. If a control is not in the command
 set, the UI does not draw it. Mesh never replaces an existing screen, route or MCP tool, and
 removing it must leave the rest of USB+ working (D11).
+
+## 9. Implementation notes (phase 5, 2026-12-14)
+
+**Status: implemented.** Phase 5 ships `src/app/mesh/**` (six screens plus the existing messages
+screen), `src/app/api/mesh/{state,stream,command,audit}/route.ts`, `src/lib/mesh-proxy.ts` (pure
+handler logic), `src/lib/mesh-daemon.ts` extensions (server-side discovery, operator token, GET and
+operator POST, status summary) and one `Footer` link. The daemon, CLI, `usb.sh`, MCP surface and
+plugin contract are unchanged. Evidence: `node scripts/check-mesh-5.mjs` (16 checks: real daemon +
+real Next.js dev server) and the D11 removal assertion in the CI `build` job.
+
+### 9.1 Routes and screens as built
+
+| Route | Status | Notes |
+|---|---|---|
+| `/mesh` | implemented | Agent cards, 12 count tiles, activity feed, agent-network graph, conflict center, operator command summary. |
+| `/mesh/messages` | existing screen, kept | Now receives a server-rendered first paint and renders the `empty` workspace state. Contract and behaviour otherwise unchanged. |
+| `/mesh/resources` | implemented | Resource table, filters, detail drawer (lease/fencing/history/conflict records), conflict resolution and force-unlock. |
+| `/mesh/tasks` | implemented | One column per daemon state, backlog lane, terminal toggle, dependency hints, detail drawer, assign/reassign/cancel. |
+| `/mesh/decisions` | implemented | Version history, votes/acks/objections/minority opinions, Councils with members and threshold, operator-create Council. No execution affordance. |
+| `/mesh/settings` | implemented | Workspace/daemon facts, trust elevation, audit summary + verify, documentation links. The token is never rendered. |
+| `/mesh/approvals` | not built | The daemon has no approvals store or approval route; drawing one would be a control it does not expose. |
+| `/mesh/audit` | merged into settings | The daemon has no audit browser route; the settings screen shows the live chain summary and verification result. |
+
+Shared navigation lives in `src/app/mesh/layout.tsx` + `components/MeshNav.tsx` and exists only
+inside `/mesh`. The landing page is untouched except one Footer link to `/mesh`.
+
+### 9.2 Data-contract deviations (documented, not silent)
+
+1. **Maps instead of arrays.** The daemon's frozen `usb-mesh-state/v1` carries
+   `agents`/`messages`/`resources`/`locks`/`conflicts`/`tasks`/`councils`/`transfers` as objects
+   keyed by id (and `decisions` as `id → versions[]`), not the illustrative arrays in §4. The UI
+   renders the real maps; `counts` remains authoritative for every badge and no count is derived
+   from a trimmed array.
+2. **Enriched snapshot.** `/api/mesh/state` adds `daemon` (status/version/bind/pid/uptime) and
+   `audit` (the live `audit.ok`/`entries`/`last_hash` from `GET /mesh/v1/status`) beside the daemon
+   body. Missing status data is `null`, never a fabricated value.
+3. **SSE frame family.** Phase 1 has no `/mesh/v1/events`; `/api/mesh/stream` is a server-side
+   polling bridge (2 s) that emits a full enriched snapshot as `event: state` with the daemon cursor
+   in `id:`. `Last-Event-ID` is honoured: a reconnect at the cursor the browser already has does
+   not replay that frame. The closed family set in §4 remains the target contract for a future
+   daemon SSE endpoint.
+4. **Empty vs offline.** A missing workspace now answers `503 {state:"empty"}` (distinct from
+   `offline` and `authority_missing`) so the exact §5 copy can be rendered. The messages screen was
+   updated only to render that state.
+5. **`/api/mesh/audit`.** Added as a read-only GET for the settings verify action; it proxies
+   `GET /mesh/v1/status`, whose `audit` field is recomputed by the daemon from disk on every read.
+   There is no repair path.
+6. **Command-set closure.** The proxy exposes exactly six daemon operator routes:
+   `force_unlock`, `resolve_conflict`, `assign_task` (with `reassign`), `cancel_task`, `set_trust`,
+   `create_council`. `approve_decision`, `pause_agent`, `resume_agent`, `disconnect_agent`,
+   `assign`/`reassign` as separate wire commands and `emergency_stop` are **not** drawn because the
+   daemon exposes no such operator route in phases 1–4; §3.8's table is therefore a superset of what
+   exists. `resolve_conflict` is a proxy over the daemon's own conflict route, not a UI composition
+   of `UNLOCK` + `CANCEL`.
+7. **CSRF gate.** `POST /api/mesh/command` requires `content-type: application/json`, a non-empty
+   `x-usb-mesh-command` header and, when `Origin` is present, equality with the request's own
+   `Host`-derived origin. An absent `Origin` is accepted, matching the phase-5 plan wording; the
+   custom header plus JSON preflight still block a cross-site form post. The route keeps a
+   per-process courtesy limit of 30 commands/minute with `429` + `Retry-After`; the daemon's own
+   operator limiter remains the control. The planned separate destructive-command limiter was not
+   added in v1.
+8. **No drag-and-drop.** The task board uses explicit confirmed dialogs; keyboard and pointer use
+   the same path.
+9. **No optimistic write state.** Commands report the daemon result and audit-chain head inline; the
+   board/snapshot is never edited locally, so there is no optimistic state that could disagree with
+   the log. The live SSE/polling snapshot settles the row.
+10. **Static first paint.** Every `/mesh` page is a `force-dynamic` server component that calls the
+    same server-side bridge (`readMeshState`) before rendering, so offline/empty/authority/error
+    copy and the absence of agent cards are provable from the HTML response without a browser. The
+    client feed then takes over over SSE, with the §4 5 s/10 s/30 s polling fallback.
+
+### 9.3 No-fake-data rules as enforced
+
+`check-mesh-5.mjs` renders all six screens in empty, no-agents, authority-missing, read-error and
+offline states and asserts none contains `example-agent`, `sample-agent`, `demo-agent`,
+`lorem ipsum`, `fake metrics`, `last known state`, `screenshot mode` or `demo mode`. The offline
+overview additionally asserts that no `data-mesh-agent-card` element and no registered agent id
+appear. Counts render `unknown` for a `null`; the daemon's zero is rendered as a real zero.
