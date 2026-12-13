@@ -51,3 +51,7 @@ export const ERROR_SCHEMA = "usb-mesh-error/v1";
 export const MESSAGES_SCHEMA = "usb-mesh-messages/v1";
 export const CHANNELS_SCHEMA = "usb-mesh-channels/v1";
 export const ACK_SCHEMA = "usb-mesh-ack/v1";
+export const RESOURCES_SCHEMA = "usb-mesh-resources/v1";
+export const CONFLICTS_SCHEMA = "usb-mesh-conflicts/v1";
+export const TRANSFERS_SCHEMA = "usb-mesh-transfers/v1";
+export const WORKSPACE_SCHEMA = "usb-mesh-workspace/v1";

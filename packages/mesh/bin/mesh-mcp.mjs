@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * `usb mesh mcp` — the MCP access surface for the Agent Mesh (phase 2).
+ * `usb mesh mcp` — the MCP access surface for the Agent Mesh (phase 3).
  *
  * Newline-delimited JSON-RPC over stdio, the same transport style as
  * `packages/cli/bin/usb-mcp.py`. Only `mesh_*` tools are exposed; the existing
  * `usb_*` surface is untouched (D11). MCP is an access surface, never the bus:
- * delivery, ordering, acknowledgement, retry and replay belong to the daemon,
- * and this server is a thin poll-based client of it.
+ * delivery, ordering, acknowledgement, retry, replay and leases belong to the
+ * daemon, and this server is a thin poll-based client of it.
  *
  * Polling degradation is real and is stated in the tool descriptions: there is
  * no server push here, latency is bounded by the poll interval, and an
@@ -21,7 +21,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 const SERVER_NAME = "usb-mesh";
-const SERVER_VERSION = "0.2.0";
+const SERVER_VERSION = "0.3.0";
 
 function log(message) {
   process.stderr.write(`usb mesh mcp: ${message}\n`);
@@ -157,6 +157,90 @@ const TOOLS = [
         note: { type: "string", description: "optional short note" },
       },
       required: ["message_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_lock",
+    description:
+      "Request a lease on a resource (`<kind>:<value>`, e.g. file:src/auth.ts, port:3000). "
+      + "Modes: READ/SHARED coexist; WRITE/EXCLUSIVE are single-holder. EXCLUSIVE requires "
+      + "operator-granted VERIFIED+ trust. A refusal names the holder; locks are advisory and "
+      + "leases expire unless renewed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resource_id: { type: "string", description: "canonical resource id (<kind>:<value>)" },
+        mode: { type: "string", enum: ["READ", "SHARED", "WRITE", "EXCLUSIVE"] },
+        lease_ms: { type: "integer", description: "lease duration in milliseconds (default 120000)" },
+        reason: { type: "string", description: "short reason recorded with the lease" },
+      },
+      required: ["resource_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_unlock",
+    description: "Release this agent's lease on a resource. Idempotent per holder; a stale lease is refused.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resource_id: { type: "string", description: "canonical resource id" },
+        lock_id: { type: "string", description: "optional lock id (lck_...) to release" },
+        reason: { type: "string", description: "short release reason" },
+      },
+      required: ["resource_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_renew",
+    description:
+      "Renew this agent's lease before expiry. Renewal after expiry fails (lease_expired); the "
+      + "next grant carries a larger fencing token, so a stale holder can never act on the new lease.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resource_id: { type: "string", description: "canonical resource id" },
+        lock_id: { type: "string", description: "optional lock id (lck_...) to renew" },
+        lease_ms: { type: "integer", description: "new lease duration in milliseconds" },
+        fence: { type: "integer", description: "fencing token this holder believes it owns" },
+      },
+      required: ["resource_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_resources",
+    description: "List resources with their live leases, holders, modes and fencing tokens.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "mesh_transfer_send",
+    description:
+      "Copy a file from this agent's workspace into a recipient's incoming/<msg_id>/ and record "
+      + "a usb-mesh-transfer/v1 manifest (size, SHA-256, sender, recipients). Files above 25 MB "
+      + "are refused; cross-workspace recipients are refused.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "recipient agent id (or comma-separated ids)" },
+        recipients: { type: "array", items: { type: "string" }, description: "recipient agent ids" },
+        path: { type: "string", description: "source path relative to this agent's workspace" },
+        name: { type: "string", description: "display name for the copy (defaults to the basename)" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mesh_transfer_list",
+    description: "List transfers received by (inbox) or sent from (sent) this agent, with manifest status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        box: { type: "string", enum: ["inbox", "sent"] },
+      },
       additionalProperties: false,
     },
   },
@@ -351,6 +435,125 @@ export async function runMeshMcpServer(options) {
             status: response.status,
           };
         }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_lock": {
+        if (typeof args.resource_id !== "string" || args.resource_id.length === 0) {
+          throw new Error("`resource_id` is required");
+        }
+        const active = await ensureSession();
+        const response = await api("/mesh/v1/resources/request", {
+          method: "POST",
+          token: active.token,
+          body: {
+            resource_id: args.resource_id,
+            mode: typeof args.mode === "string" ? args.mode : "SHARED",
+            lease_ms: typeof args.lease_ms === "number" ? args.lease_ms : undefined,
+            reason: typeof args.reason === "string" ? args.reason : "",
+          },
+        });
+        if (response.status !== 201) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "lock_failed" },
+            conflict: response.body?.conflict ?? null,
+            holders: response.body?.holders ?? [],
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_unlock": {
+        if (typeof args.resource_id !== "string" || args.resource_id.length === 0) {
+          throw new Error("`resource_id` is required");
+        }
+        const active = await ensureSession();
+        const response = await api(
+          `/mesh/v1/resources/${encodeURIComponent(args.resource_id)}/release`,
+          {
+            method: "POST",
+            token: active.token,
+            body: {
+              lock_id: typeof args.lock_id === "string" ? args.lock_id : undefined,
+              reason: typeof args.reason === "string" ? args.reason : undefined,
+            },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "unlock_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_renew": {
+        if (typeof args.resource_id !== "string" || args.resource_id.length === 0) {
+          throw new Error("`resource_id` is required");
+        }
+        const active = await ensureSession();
+        const response = await api(
+          `/mesh/v1/resources/${encodeURIComponent(args.resource_id)}/renew`,
+          {
+            method: "POST",
+            token: active.token,
+            body: {
+              lock_id: typeof args.lock_id === "string" ? args.lock_id : undefined,
+              lease_ms: typeof args.lease_ms === "number" ? args.lease_ms : undefined,
+              fence: typeof args.fence === "number" ? args.fence : undefined,
+            },
+          },
+        );
+        if (response.status !== 200) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "renew_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_resources": {
+        const active = await ensureSession();
+        const response = await api("/mesh/v1/resources", { token: active.token });
+        if (response.status !== 200) throw new Error(`resources failed (${response.status})`);
+        return { ok: true, ...response.body };
+      }
+      case "mesh_transfer_send": {
+        if (typeof args.path !== "string" || args.path.length === 0) {
+          throw new Error("`path` is required");
+        }
+        const recipients = Array.isArray(args.recipients)
+          ? args.recipients.filter((value) => typeof value === "string")
+          : typeof args.to === "string"
+            ? args.to.split(",").map((value) => value.trim()).filter(Boolean)
+            : [];
+        if (recipients.length === 0) throw new Error("`to` or `recipients` is required");
+        const active = await ensureSession();
+        const response = await api("/mesh/v1/transfers", {
+          method: "POST",
+          token: active.token,
+          body: {
+            recipients,
+            path: args.path,
+            name: typeof args.name === "string" ? args.name : undefined,
+          },
+        });
+        if (response.status !== 201) {
+          return {
+            ok: false,
+            error: response.body?.error ?? { code: "transfer_failed" },
+            status: response.status,
+          };
+        }
+        return { ok: true, ...response.body };
+      }
+      case "mesh_transfer_list": {
+        const active = await ensureSession();
+        const box = args.box === "sent" ? "sent" : "inbox";
+        const response = await api(`/mesh/v1/transfers?box=${box}`, { token: active.token });
+        if (response.status !== 200) throw new Error(`transfer list failed (${response.status})`);
         return { ok: true, ...response.body };
       }
       case "mesh_status": {

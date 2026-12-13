@@ -1,28 +1,32 @@
 # @peepsick/usb-mesh
 
-USB Agent Mesh core runtime. **Phases 1–2**: protocol envelopes, Ed25519 agent
+USB Agent Mesh core runtime. **Phases 1–3**: protocol envelopes, Ed25519 agent
 identity, an append-only `FileStore`, a loopback daemon with presence/heartbeat,
-a SHA-256 audit chain, and the phase-2 communication engine — direct/team/task/
-broadcast/supervisor messages, per-recipient inboxes, acknowledgements,
-retry/backoff, dead-lettering, history paging and the `mesh_*` MCP surface.
+a SHA-256 audit chain, the phase-2 communication engine (direct/team/task/
+broadcast/supervisor messages, inboxes, acknowledgements, retry/backoff,
+dead-lettering, history paging, the `mesh_*` MCP surface), and phase-3
+coordination: confined per-agent workspaces, managed transfers, resource locks
+with leases/fencing and operator-resolvable conflict records.
 
-> **There is no agent support in phases 1–2.** The test suites connect
+> **There is no agent support in phases 1–3.** The test suites connect
 > *simulated transport clients* with real Ed25519 identities over the real local
 > WebSocket/HTTP transport. They are not Claude Code, Codex or any vendor agent,
 > and no output, README or suite may claim otherwise. Real adapters are phase 6.
 
 ## What exists
 
-| Area | Phase 1–2 |
+| Area | Phase 1–3 |
 |---|---|
-| Protocol | `usb-mesh-protocol/v1` envelope, 21 frozen message types, presence/task/lock/trust enums, validators, opaque cursors; channel kinds DIRECT/TEAM/TASK/BROADCAST/SUPERVISOR |
-| Identity | Ed25519 keypairs, `agent_id = usb-mesh:<base32 fingerprint>`, signed envelopes, signed adapter-manifest verification shape (no adapter implementations) |
-| Store | `MeshStore` interface, `FileStore`: `events.jsonl` fsync per append, `snapshot-<seq>.json`, `indexes/`, `deadletters.jsonl`, `daemon.lock` via `O_EXCL`, torn-tail recovery, replay, event-id dedupe |
+| Protocol | `usb-mesh-protocol/v1` envelope, 21 frozen message types, presence/task/lock/trust enums, validators, opaque cursors; channel kinds DIRECT/TEAM/TASK/BROADCAST/SUPERVISOR; canonical resource ids `<kind>:<value>` for the ten resource kinds |
+| Identity | Ed25519 keypairs, `agent_id = usb-mesh:<base32 fingerprint>`, signed envelopes, signed adapter-manifest verification shape (no adapter implementations), operator-only trust changes |
+| Store | `MeshStore` interface, `FileStore`: `events.jsonl` fsync per append, `snapshot-<seq>.json`, `indexes/`, `deadletters.jsonl`, `daemon.lock` via `O_EXCL`, torn-tail recovery, replay, event-id dedupe; phase-3 workspaces/resources/locks/conflicts/transfers projections |
 | Delivery | per-recipient inbox, `POST /mesh/v1/messages/<id>/ack` + WS `ack`, at-least-once, retry/backoff, dead-letter after N attempts, `message_id` idempotency, ordering only inside `workspace+channel`/`task`, history paging |
-| Audit | SHA-256 hash chain (`prev_hash`/`hash`), verification, tamper-detection test hook |
-| Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop, team channel registry |
-| MCP | `usb mesh mcp --agent <id>`: stdio JSON-RPC exposing only `mesh_register`, `mesh_heartbeat`, `mesh_send`, `mesh_inbox`, `mesh_ack`, `mesh_status` |
-| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp` |
+| Workspace | `~/.usb-mesh/<ws>/agents/<agent-dir>/` (0700) + `shared/` (0700); path confinement (no absolute path, no `..`, no symlink component, no cross-agent root); `usb-mesh-transfer/v1` manifests, atomic copy into `incoming/<msg_id>/`, 25 MB limit, SHA-256, recipient accept |
+| Resources | ten kinds (`file`, `directory`, `port`, `process`, `database`, `git-branch`, `worktree`, `test-environment`, `build-environment`, `custom`); SHARED/READ coexist, WRITE/EXCLUSIVE single-holder; leases with lazy expiry and no reaper race; per-resource fencing token; conflict records + `CONFLICT` message to the holder; operator `deny`/`revoke_holder`/`queue`; operator force-unlock; operator trust route |
+| Audit | SHA-256 hash chain (`prev_hash`/`hash`), verification, tamper-detection test hook; lock/conflict/trust/workspace/transfer mutations audited |
+| Runtime | HTTP + WebSocket daemon bound to `127.0.0.1`, ephemeral port, scoped session tokens, operator token for command routes, presence/heartbeat lease expiry, event replay, graceful start/stop, team channel registry, WS `lock`/`unlock`/`renew` frames and event subscriptions |
+| MCP | `usb mesh mcp --agent <id>`: stdio JSON-RPC exposing only `mesh_register`, `mesh_heartbeat`, `mesh_send`, `mesh_inbox`, `mesh_ack`, `mesh_status`, `mesh_lock`, `mesh_unlock`, `mesh_renew`, `mesh_resources`, `mesh_transfer_send`, `mesh_transfer_list` (12 tools) |
+| CLI | `usb mesh init`, `up`, `status`, `agents`, `send`, `inbox`, `bind`, `mcp`, `lock`, `unlock`, `renew`, `resources`, `conflicts`, `workspace`, `transfer send|list` |
 
 ## Local security model (phase 1)
 
@@ -53,13 +57,20 @@ discovery/event/audit files.
 
 ## What does not exist yet
 
-- Resource locks, leases and conflicts (phase 3).
 - Tasks, dependencies, handoff and decisions (phase 4).
 - `/mesh` Command Center UI (phase 5).
-- Any real vendor adapter or `mesh_lock`/`mesh_task*`/`mesh_decision*` tool (phase 3–6).
-- Trust-level gating of BROADCAST: registration cannot reach `VERIFIED` until a trust
-  path exists, so phase 2 accepts broadcasts from registered agents and rate-limits them.
+- Any real vendor adapter (phase 6).
+- Trust-level gating of BROADCAST: registration cannot reach `VERIFIED` until the operator
+  trust route is called (phase 3 adds that route, but phase-2 broadcast behaviour is unchanged).
+- Process supervision, kill or remediation actions — locks are **advisory** and grant no
+  execution authority.
 - A Postgres backend (phase 7).
+
+Phase-3 limits, stated so the lock model is not over-read: a lock cannot bind a tool that does
+not speak the mesh; the `EXCLUSIVE` "heartbeat within 30 s" precondition is not enforced yet;
+presence-tied early lease release is deferred; `queue` records the operator decision without a
+waiter queue (phase 4). Lease expiry is lazy (no background reaper) so a restart may expire a
+lease rather than resurrect ownership.
 
 Nothing in the mesh grants execution, authorization or remediation authority.
 The existing 12 read-only `usb_*` MCP tools and the plugin contract are untouched.
@@ -89,6 +100,16 @@ node packages/mesh/bin/usb-mesh.mjs inbox --json
 # 6. MCP access surface and project-scope binding
 node packages/mesh/bin/usb-mesh.mjs mcp --agent claude-code
 node packages/mesh/bin/usb-mesh.mjs bind --agent claude-code --project .
+
+# 7. Phase 3: workspace, locks, conflicts, transfers
+node packages/mesh/bin/usb-mesh.mjs workspace --json
+node packages/mesh/bin/usb-mesh.mjs lock file:src/auth.ts --mode WRITE --lease-ms 120000
+node packages/mesh/bin/usb-mesh.mjs renew file:src/auth.ts --lease-ms 120000
+node packages/mesh/bin/usb-mesh.mjs unlock file:src/auth.ts
+node packages/mesh/bin/usb-mesh.mjs resources --json
+node packages/mesh/bin/usb-mesh.mjs conflicts --json      # operator token
+node packages/mesh/bin/usb-mesh.mjs transfer send --to usb-mesh:<fingerprint> --path notes.txt
+node packages/mesh/bin/usb-mesh.mjs transfer list --sent
 ```
 
 Via the product CLI, once the package is built:
@@ -140,6 +161,25 @@ await b.close();
 await daemon.stop();
 ```
 
+Phase 3 coordination uses the same client:
+
+```ts
+// a and b are connected MeshClients (see above)
+const grant = await a.lock("file:src/auth.ts", { mode: "WRITE", leaseMs: 120_000 });
+await b.lock("file:src/auth.ts", { mode: "WRITE" }).catch((error) => {
+  // 409 with body.holders[0].agent_id === a.agentId
+});
+await a.renew("file:src/auth.ts", { lockId: grant.lock.lock_id });
+await a.unlock("file:src/auth.ts", { lockId: grant.lock.lock_id });
+
+// Operator-only trust change (the operator token is read from the state dir)
+await a.setTrust(b.agentId, "VERIFIED");
+
+// Managed transfer: copy a file from a's workspace into b's incoming/<msg_id>/
+const [manifest] = await a.transferSend({ recipients: [b.agentId], path: "notes.txt" });
+await b.acceptTransfer(manifest.transfer_id);
+```
+
 Message ingest verifies provenance, classifies the channel and stores the
 envelope; the runtime then owns delivery. `inbox` may return the same message
 again after a disconnect — delivery is at-least-once and duplicate suppression is
@@ -150,12 +190,19 @@ the receiver's `message_id` check, never an exactly-once claim.
 ```bash
 node scripts/check-mesh-1.mjs
 node scripts/check-mesh-2.mjs
+node scripts/check-mesh-3.mjs
+node scripts/run-mesh-adversarial.mjs
 ```
 
-Both suites are offline, use a sandboxed `HOME`/temp directory, build the package
-first, and print:
+All suites are offline, use a sandboxed `HOME`/temp directory and build the package
+first. The phase suites print:
 
 ```text
 phase 1: two simulated transport clients, not agent support
 phase 2: two simulated transport clients, direct messaging and recovery (no vendor agent support claimed)
+phase 3: two simulated transport clients, real locks/leases/fencing/conflicts and workspace transfers (no vendor agent support claimed)
 ```
+
+The adversarial runner covers eight suites (identity, authorization, audit-integrity,
+event-replay, recovery, mcp-tools, resource-locks, workspace-isolation) and writes
+`artifacts/security/agent-mesh-adversarial-report.json`; only `PASS` exits zero.

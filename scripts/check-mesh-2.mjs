@@ -610,7 +610,7 @@ async function main() {
   );
   await clientB.ack(resendEnvelope.message_id, "RECEIVED");
 
-  // 11. MCP access surface: six mesh_* tools, no usb_* tools ---------------
+  // 11. MCP access surface: the twelve mesh_* tools, no usb_* tools ---------
   const mcp = startMcp(["--agent", "mcp-sim", "--root", stateRoot]);
   const init = await mcp.request("initialize", {
     protocolVersion: "2024-11-05",
@@ -621,12 +621,15 @@ async function main() {
   const toolsList = await mcp.request("tools/list", {});
   const toolNames = (toolsList.result?.tools ?? []).map((tool) => tool.name);
   check(
-    "the MCP server exposes exactly the six mesh_* tools (and no usb_* tool)",
+    "the MCP server exposes exactly the twelve mesh_* tools (and no usb_* tool)",
     init.result?.serverInfo?.name === "usb-mesh"
-      && toolNames.length === 6
+      && toolNames.length === 12
       && toolNames.every((name) => name.startsWith("mesh_"))
-      && ["mesh_register", "mesh_heartbeat", "mesh_send", "mesh_inbox", "mesh_ack", "mesh_status"]
-        .every((name) => toolNames.includes(name)),
+      && [
+        "mesh_register", "mesh_heartbeat", "mesh_send", "mesh_inbox", "mesh_ack", "mesh_status",
+        "mesh_lock", "mesh_unlock", "mesh_renew", "mesh_resources", "mesh_transfer_send",
+        "mesh_transfer_list",
+      ].every((name) => toolNames.includes(name)),
     JSON.stringify(toolNames),
   );
   const identityFile = path.join(stateRoot, "agents", "mcp-sim.json");
@@ -700,9 +703,9 @@ async function main() {
       && mcpStatusAfter.value?.pending === 0,
     JSON.stringify({ ack: mcpAck.value, status: mcpStatusAfter.value }),
   );
-  const unknownTool = await mcp.callTool("mesh_lock", {});
+  const unknownTool = await mcp.callTool("mesh_task_create", {});
   check(
-    "a tool outside this phase's surface is refused (no channel/lock/task authority)",
+    "a tool outside this phase's surface is refused (no task authority in phase 3)",
     unknownTool.isError === true,
     JSON.stringify(unknownTool.value),
   );

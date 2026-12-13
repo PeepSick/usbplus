@@ -40,9 +40,15 @@ const EXPECTED_TOOLS = [
   "mesh_ack",
   "mesh_heartbeat",
   "mesh_inbox",
+  "mesh_lock",
   "mesh_register",
+  "mesh_renew",
+  "mesh_resources",
   "mesh_send",
   "mesh_status",
+  "mesh_transfer_list",
+  "mesh_transfer_send",
+  "mesh_unlock",
 ];
 
 let workspace: ReturnType<typeof initWorkspace>;
@@ -216,11 +222,11 @@ afterAll(async () => {
 }, 30_000);
 
 describe("MCP tool surface", () => {
-  it("exposes exactly the six mesh_* tools and no usb_* tool", async () => {
+  it("exposes exactly the twelve mesh_* tools and no usb_* tool", async () => {
     const response = await mcp.request("tools/list", {});
     const tools = Array.isArray(response.result?.tools) ? response.result.tools : [];
     const names = tools.map((tool) => String((tool as Record<string, unknown>).name));
-    expect(names).toHaveLength(6);
+    expect(names).toHaveLength(12);
     expect([...names].sort()).toEqual([...EXPECTED_TOOLS].sort());
     expect(names.every((name) => name.startsWith("mesh_"))).toBe(true);
     expect(names.some((name) => name.startsWith("usb_"))).toBe(false);
@@ -236,6 +242,11 @@ describe("MCP tool surface", () => {
     const usbTool = await mcp.callTool("usb_install", {});
     expect(usbTool.isError).toBe(true);
     expect(usbTool.text).toMatch(/unknown tool/i);
+
+    // A phase-4 tool must not exist yet: the surface is additive per phase.
+    const futureTool = await mcp.callTool("mesh_task_create", {});
+    expect(futureTool.isError).toBe(true);
+    expect(futureTool.text).toMatch(/unknown tool/i);
   });
 
   it("fails closed without a live daemon/session", async () => {

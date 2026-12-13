@@ -121,6 +121,15 @@ parallel with phase 4's schema work, not with its own implementation. **Risk:** 
 model can give false safety; see risk register). **Rollback:** revert; locks are runtime state,
 not persisted obligations.
 
+**Status (2026-12-13): implemented.** `packages/mesh/src/workspace/*` (confined per-agent
+workspace, `shared/`, `usb-mesh-transfer/v1` manifests) and `packages/mesh/src/resources/*`
+(canonical `<kind>:<value>` ids, compatibility matrix, leases, fencing, conflict records,
+trust rule, force-unlock) are wired into the daemon, client, CLI and MCP surface. Evidence:
+`node scripts/check-mesh-3.mjs` (gate + every suite bullet listed above) and the two new
+adversarial suites (`resource-locks`, `workspace-isolation`) in the 8-suite runner. The gate
+text above is unchanged. Deliberately deferred: tasks/decisions (phase 4), Command Center UI
+(phase 5), adapters (phase 6), process supervision and any kill/remediation action.
+
 ## Phase 4 — Task orchestration and decisions
 
 **PRD §13 gate (verbatim):** "En az üç ajan birden fazla bağımlı görev üzerinde koordineli

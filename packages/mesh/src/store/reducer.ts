@@ -13,20 +13,27 @@
  */
 import { STORE_SCHEMA_VERSION } from "../protocol/constants.js";
 import type { Envelope } from "../protocol/envelope.js";
-import type { PresenceState, TrustLevel } from "../protocol/enums.js";
+import type { LockMode, LockStatus, PresenceState, ResourceType, TrustLevel } from "../protocol/enums.js";
 import type { AckStatus, ChannelKind, ConversationKind } from "../protocol/messages.js";
 import { scopeKeyFor } from "../protocol/messages.js";
 import { encodeCursor } from "../protocol/cursor.js";
 import type {
   AgentRecord,
+  AgentWorkspaceRecord,
   ChannelRecord,
+  ConflictRecord,
+  ConflictResolution,
+  ConflictStatus,
   DeadLetterRecord,
   MessageAckRecord,
   MessageRecord,
   MeshEvent,
   MeshState,
+  ResourceLockRecord,
+  ResourceRecord,
   SessionRecord,
   SnapshotEntities,
+  TransferRecord,
 } from "./types.js";
 
 export function emptyState(workspaceId: string): MeshState {
@@ -41,6 +48,11 @@ export function emptyState(workspaceId: string): MeshState {
     messages: {},
     channels: {},
     deadletters: {},
+    workspaces: {},
+    resources: {},
+    locks: {},
+    conflicts: {},
+    transfers: {},
     scope_seqs: {},
     counts: {
       events: 0,
@@ -49,6 +61,11 @@ export function emptyState(workspaceId: string): MeshState {
       messages: 0,
       channels: 0,
       deadletters: 0,
+      workspaces: 0,
+      resources: 0,
+      locks_active: 0,
+      conflicts_open: 0,
+      transfers: 0,
     },
   };
 }
@@ -82,6 +99,10 @@ function asAckStatus(value: unknown): AckStatus {
 function asEnvelope(value: unknown): Envelope | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   return value as Envelope;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function ttlForKind(kind: ConversationKind): number {
@@ -321,6 +342,174 @@ export function applyEvent(state: MeshState, event: MeshEvent): void {
       record.next_attempt_at = null;
       break;
     }
+    // --- phase 3: workspaces, resources, locks, conflicts, transfers --------
+    case "workspace.registered": {
+      const agentId = asString(payload.agent_id, event.entity_id ?? "");
+      if (!agentId) break;
+      const record: AgentWorkspaceRecord = {
+        agent_id: agentId,
+        path: asString(payload.path),
+        shared_path: asString(payload.shared_path),
+        created_at: asString(payload.created_at, event.ts),
+      };
+      state.workspaces[agentId] = record;
+      break;
+    }
+    case "agent.trust_changed": {
+      const agentId = asString(payload.agent_id, event.entity_id ?? "");
+      const agent = state.agents[agentId];
+      if (!agent) break;
+      agent.trust_level = asString(payload.trust_level, agent.trust_level) as TrustLevel;
+      agent.updated_at = event.ts;
+      break;
+    }
+    case "resource.registered": {
+      const resourceId = asString(payload.resource_id, event.entity_id ?? "");
+      if (!resourceId) break;
+      const record: ResourceRecord = {
+        resource_id: resourceId,
+        resource_type: asString(payload.resource_type) as ResourceType,
+        locator: asString(payload.locator),
+        canonical_key: asString(payload.canonical_key, resourceId),
+        registered_by: asString(payload.registered_by, event.actor),
+        task_id: asStringOrNull(payload.task_id),
+        metadata: isPlainRecord(payload.metadata) ? payload.metadata : {},
+        created_at: asString(payload.created_at, event.ts),
+        last_seen_at: asString(payload.last_seen_at, event.ts),
+        deleted_at: null,
+      };
+      state.resources[resourceId] = record;
+      break;
+    }
+    case "lock.granted": {
+      const lockId = asString(payload.lock_id, event.entity_id ?? "");
+      if (!lockId) break;
+      const record: ResourceLockRecord = {
+        lock_id: lockId,
+        resource_id: asString(payload.resource_id),
+        resource_type: asString(payload.resource_type) as ResourceType,
+        owner_agent_id: asString(payload.owner_agent_id),
+        task_id: asStringOrNull(payload.task_id),
+        lock_mode: asString(payload.lock_mode) as LockMode,
+        fence: asNumber(payload.fence, 1),
+        acquired_at: asString(payload.acquired_at, event.ts),
+        expires_at: asString(payload.expires_at, event.ts),
+        lease_duration_ms: asNumber(payload.lease_duration_ms, 120_000),
+        lock_reason: asString(payload.lock_reason),
+        status: "GRANTED",
+        renewed_at: null,
+        released_at: null,
+        release_reason: null,
+      };
+      state.locks[lockId] = record;
+      break;
+    }
+    case "lock.renewed": {
+      const lockId = asString(payload.lock_id, event.entity_id ?? "");
+      const record = state.locks[lockId];
+      if (!record) break;
+      if (record.status !== "GRANTED" && record.status !== "RENEWED") break;
+      record.status = "RENEWED";
+      record.expires_at = asString(payload.expires_at, record.expires_at);
+      record.renewed_at = asString(payload.renewed_at, event.ts);
+      record.lease_duration_ms = asNumber(payload.lease_duration_ms, record.lease_duration_ms);
+      record.fence = asNumber(payload.fence, record.fence);
+      break;
+    }
+    case "lock.released":
+    case "lock.expired":
+    case "lock.revoked": {
+      const lockId = asString(payload.lock_id, event.entity_id ?? "");
+      const record = state.locks[lockId];
+      if (!record) break;
+      if (record.status !== "GRANTED" && record.status !== "RENEWED") break;
+      const nextStatus: LockStatus = event.type === "lock.released"
+        ? "RELEASED"
+        : event.type === "lock.expired"
+          ? "EXPIRED"
+          : "REVOKED";
+      record.status = nextStatus;
+      record.released_at = asString(payload.released_at, event.ts);
+      record.release_reason = asStringOrNull(payload.release_reason)
+        ?? (nextStatus === "EXPIRED" ? "EXPIRED" : nextStatus === "REVOKED" ? "REVOKED" : null);
+      break;
+    }
+    case "conflict.opened": {
+      const conflictId = asString(payload.conflict_id, event.entity_id ?? "");
+      if (!conflictId) break;
+      const record: ConflictRecord = {
+        conflict_id: conflictId,
+        resource_id: asString(payload.resource_id),
+        resource_type: asString(payload.resource_type) as ResourceType,
+        requester_agent_id: asString(payload.requester_agent_id),
+        requested_mode: asString(payload.requested_mode) as LockMode,
+        holders: Array.isArray(payload.holders)
+          ? payload.holders.filter(isPlainRecord).map((holder) => ({
+            agent_id: asString(holder.agent_id),
+            lock_id: asString(holder.lock_id),
+            lock_mode: asString(holder.lock_mode) as LockMode,
+            expires_at: asString(holder.expires_at),
+          }))
+          : [],
+        conflict_kind: "LOCK",
+        status: "OPEN",
+        resolution: null,
+        created_at: asString(payload.created_at, event.ts),
+        resolved_at: null,
+        resolved_by: null,
+      };
+      state.conflicts[conflictId] = record;
+      break;
+    }
+    case "conflict.resolved": {
+      const conflictId = asString(payload.conflict_id, event.entity_id ?? "");
+      const record = state.conflicts[conflictId];
+      if (!record) break;
+      const status = asString(payload.status, "RESOLVED") as ConflictStatus;
+      record.status = status;
+      record.resolution = asString(payload.resolution) as ConflictResolution;
+      record.resolved_at = asString(payload.resolved_at, event.ts);
+      record.resolved_by = asString(payload.resolved_by, event.actor);
+      break;
+    }
+    case "transfer.created": {
+      const transferId = asString(payload.transfer_id, event.entity_id ?? "");
+      if (!transferId) break;
+      const status = payload.status === "ACCEPTED" ? "ACCEPTED" : "CREATED";
+      const record: TransferRecord = {
+        schema: "usb-mesh-transfer/v1",
+        transfer_id: transferId,
+        manifest_id: asString(payload.manifest_id, transferId),
+        message_id: asString(payload.message_id, transferId),
+        workspace_id: asString(payload.workspace_id, event.workspace_id),
+        sender_agent_id: asString(payload.sender_agent_id),
+        recipient_agent_ids: Array.isArray(payload.recipient_agent_ids)
+          ? payload.recipient_agent_ids.filter((value): value is string => typeof value === "string")
+          : [],
+        recipient_agent_id: asString(payload.recipient_agent_id),
+        original_name: asString(payload.original_name),
+        size: asNumber(payload.size),
+        sha256: asString(payload.sha256),
+        created_at: asString(payload.created_at, event.ts),
+        status,
+        relative_path: asString(payload.relative_path),
+        manifest_relative_path: asString(payload.manifest_relative_path),
+        accepted_at: asStringOrNull(payload.accepted_at),
+        accepted_by: asStringOrNull(payload.accepted_by),
+      };
+      state.transfers[transferId] = record;
+      break;
+    }
+    case "transfer.accepted": {
+      const transferId = asString(payload.transfer_id, event.entity_id ?? "");
+      const record = state.transfers[transferId];
+      if (!record) break;
+      if (record.status !== "CREATED") break;
+      record.status = "ACCEPTED";
+      record.accepted_at = asString(payload.accepted_at, event.ts);
+      record.accepted_by = asString(payload.accepted_by);
+      break;
+    }
     default:
       // Unknown event types are additive: the reducer ignores what it does not
       // understand but the log remains authoritative. Unknown *wire* types are
@@ -344,6 +533,15 @@ export function reduceEvents(workspaceId: string, events: readonly MeshEvent[], 
     messages: Object.keys(state.messages).length,
     channels: Object.keys(state.channels).length,
     deadletters: Object.keys(state.deadletters).length,
+    workspaces: Object.keys(state.workspaces).length,
+    resources: Object.keys(state.resources).length,
+    locks_active: Object.values(state.locks).filter(
+      (lock) => lock.status === "GRANTED" || lock.status === "RENEWED",
+    ).length,
+    conflicts_open: Object.values(state.conflicts).filter(
+      (conflict) => conflict.status === "OPEN" || conflict.status === "QUEUED",
+    ).length,
+    transfers: Object.keys(state.transfers).length,
   };
   return state;
 }
@@ -356,6 +554,11 @@ export function snapshotEntities(state: MeshState): SnapshotEntities {
     messages: state.messages,
     channels: state.channels,
     deadletters: state.deadletters,
+    workspaces: state.workspaces,
+    resources: state.resources,
+    locks: state.locks,
+    conflicts: state.conflicts,
+    transfers: state.transfers,
     scope_seqs: state.scope_seqs,
     counts: state.counts,
   };

@@ -5,8 +5,16 @@
  * filesystem path.
  */
 import type { Envelope } from "../protocol/envelope.js";
-import type { DeliveryStatus, PresenceState, TrustLevel } from "../protocol/enums.js";
+import type {
+  DeliveryStatus,
+  LockMode,
+  LockStatus,
+  PresenceState,
+  ResourceType,
+  TrustLevel,
+} from "../protocol/enums.js";
 import type { AckStatus, ChannelKind, ConversationKind } from "../protocol/messages.js";
+import type { TransferManifest } from "../workspace/transfer.js";
 
 export interface AgentRecord {
   agent_id: string;
@@ -95,6 +103,86 @@ export interface DeadLetterRecord {
   envelope: Envelope | null;
 }
 
+/** One agent's private workspace registration (phase 3). */
+export interface AgentWorkspaceRecord {
+  agent_id: string;
+  /** Absolute path of `~/.usb-mesh/<ws>/agents/<agent-dir>/`. */
+  path: string;
+  /** Absolute path of the workspace-wide `shared/` directory. */
+  shared_path: string;
+  created_at: string;
+}
+
+/** A registered resource (schema.md §3.9). The id is the canonical `<kind>:<value>` form. */
+export interface ResourceRecord {
+  resource_id: string;
+  resource_type: ResourceType;
+  locator: string;
+  canonical_key: string;
+  registered_by: string;
+  task_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  last_seen_at: string;
+  deleted_at: string | null;
+}
+
+/** A lease (schema.md §3.10) plus the phase-3 fencing token. */
+export interface ResourceLockRecord {
+  lock_id: string;
+  resource_id: string;
+  resource_type: ResourceType;
+  owner_agent_id: string;
+  task_id: string | null;
+  lock_mode: LockMode;
+  /** Monotonically increasing per resource; a stale holder can never act on a newer lease. */
+  fence: number;
+  acquired_at: string;
+  expires_at: string;
+  lease_duration_ms: number;
+  lock_reason: string;
+  status: LockStatus;
+  renewed_at: string | null;
+  released_at: string | null;
+  release_reason: string | null;
+}
+
+export type ConflictStatus = "OPEN" | "QUEUED" | "RESOLVED" | "DENIED";
+export type ConflictResolution = "DENY" | "REVOKE_HOLDER" | "QUEUE";
+
+export interface ConflictHolder {
+  agent_id: string;
+  lock_id: string;
+  lock_mode: LockMode;
+  expires_at: string;
+}
+
+/** A refused lock request, kept as a record the operator can resolve (phase 3). */
+export interface ConflictRecord {
+  conflict_id: string;
+  resource_id: string;
+  resource_type: ResourceType;
+  requester_agent_id: string;
+  requested_mode: LockMode;
+  holders: ConflictHolder[];
+  conflict_kind: "LOCK" | "DEPENDENCY" | "SCHEDULE";
+  status: ConflictStatus;
+  resolution: ConflictResolution | null;
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+}
+
+/** A managed transfer, one record per recipient copy (schema.md phase-3 appendix). */
+export interface TransferRecord extends TransferManifest {
+  transfer_id: string;
+  /** Path of the copy, relative to the recipient's workspace root. */
+  relative_path: string;
+  manifest_relative_path: string;
+  accepted_at: string | null;
+  accepted_by: string | null;
+}
+
 export interface MeshState {
   store_schema_version: 1;
   workspace_id: string;
@@ -106,6 +194,12 @@ export interface MeshState {
   messages: Record<string, MessageRecord>;
   channels: Record<string, ChannelRecord>;
   deadletters: Record<string, DeadLetterRecord>;
+  /** Phase 3: resource coordination, all derived from the event log. */
+  workspaces: Record<string, AgentWorkspaceRecord>;
+  resources: Record<string, ResourceRecord>;
+  locks: Record<string, ResourceLockRecord>;
+  conflicts: Record<string, ConflictRecord>;
+  transfers: Record<string, TransferRecord>;
   /** Last assigned scope sequence per ordering scope. */
   scope_seqs: Record<string, number>;
   counts: {
@@ -115,6 +209,11 @@ export interface MeshState {
     messages: number;
     channels: number;
     deadletters: number;
+    workspaces: number;
+    resources: number;
+    locks_active: number;
+    conflicts_open: number;
+    transfers: number;
   };
 }
 
@@ -157,6 +256,11 @@ export interface SnapshotEntities {
   messages: Record<string, MessageRecord>;
   channels: Record<string, ChannelRecord>;
   deadletters: Record<string, DeadLetterRecord>;
+  workspaces: Record<string, AgentWorkspaceRecord>;
+  resources: Record<string, ResourceRecord>;
+  locks: Record<string, ResourceLockRecord>;
+  conflicts: Record<string, ConflictRecord>;
+  transfers: Record<string, TransferRecord>;
   scope_seqs: Record<string, number>;
   counts: MeshState["counts"];
 }
