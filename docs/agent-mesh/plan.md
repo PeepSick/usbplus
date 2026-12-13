@@ -248,6 +248,27 @@ for a family whose `evidence/` directory is missing or incomplete.
 **Depends on:** phases 1–5. **Risk:** high (false capability claims are the easiest failure to
 ship). **Rollback:** remove a family's adapter; the capability row becomes `unsupported`.
 
+**Status (2026-12-14): implemented, gate not met — stated honestly.**
+`packages/mesh/src/adapters/{types,manifest,registry,negotiate}.ts` implements the three-state
+capability contract with reason + evidence, the `usb-mesh-adapter/v1` signed manifest (canonical
+serialization, Ed25519 over the pinned publisher key, artifact integrity, not-before/expiry,
+closed capability and permission vocabularies), handshake negotiation against the daemon/MCP
+surface (unknown capability refused, unsupported never granted), the honest matrix and the
+evidence-bundle verifier (`manifest.json`, `checksums.json`, `evidence.json`, event-log excerpt,
+audit-chain segment, registration + heartbeat + message round trip + task/lock operation). The
+`usb mesh adapters list|show|verify|bind|record` CLI is additive and offline; the binding writer
+now accepts `--mesh-agent` and stays idempotent and foreign-entry-refusing. Evidence:
+`node scripts/check-mesh-6.mjs` (63 checks, fixture-labelled bundles only, no vendor support
+claimed) and the `cli` CI job on three OSes. **The PRD gate is not met:** Claude Code 2.1.330,
+Codex CLI 0.171.0 and OpenCode 2.1.4 are installed on the verification host but no authenticated
+session was run (no logins, no model turns, no browser), so no `evidence/<adapter>/<date>/` bundle
+exists. Claude/Codex/OpenCode are `degraded` with reason `evidence_pending`; Gemini CLI and
+Cursor are `unsupported` (`agent_not_installed`), Copilot has no writer for the agent, Aider has
+no MCP client, Continue has no writer/fixture. Families B/C/D have no real bundle either. The
+plan is not amended to make the gate pass. Deliberately deferred: authenticated vendor sessions
+and their evidence capture, a shipped process-adapter connector (family B), and publishing the
+`/adapter` + `/testing` subpaths.
+
 ## Phase 7 — Distributed mesh (deferred, not in v1)
 
 **PRD §13 gate (verbatim):** "Aynı proje üzerinde farklı makinelerde çalışan ajanlar

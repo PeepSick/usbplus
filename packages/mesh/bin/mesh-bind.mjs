@@ -41,14 +41,14 @@ export function supportedAgents() {
 }
 
 /** The entry this command writes for one agent; the only entry it will bless. */
-export function meshEntry(agent) {
+export function meshEntry(agent, meshAgent = agent) {
   if (agent === "opencode") {
-    return { type: "local", command: ["usb", "mesh", "mcp", "--agent", agent] };
+    return { type: "local", command: ["usb", "mesh", "mcp", "--agent", meshAgent] };
   }
   if (agent === "vscode") {
-    return { type: "stdio", command: "usb", args: ["mesh", "mcp", "--agent", agent] };
+    return { type: "stdio", command: "usb", args: ["mesh", "mcp", "--agent", meshAgent] };
   }
-  return { command: "usb", args: ["mesh", "mcp", "--agent", agent] };
+  return { command: "usb", args: ["mesh", "mcp", "--agent", meshAgent] };
 }
 
 function stableJson(value) {
@@ -75,6 +75,15 @@ function checkAgent(agent) {
 function checkServer(server) {
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(server)) {
     throw new BindRefusal(`invalid server name '${server}' (expected [a-z0-9][a-z0-9-]{0,63})`);
+  }
+}
+
+/** The mesh identity named in `usb mesh mcp --agent <mesh-agent-id>`. */
+function checkMeshAgent(meshAgent) {
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(meshAgent)) {
+    throw new BindRefusal(
+      `invalid mesh agent id '${meshAgent}' (expected [a-z0-9][a-z0-9-]{0,63})`,
+    );
   }
 }
 
@@ -244,16 +253,18 @@ function writeAtomic(file, contents) {
 export function planMeshBind(options) {
   checkAgent(options.agent);
   checkServer(options.server);
+  const meshAgent = options.meshAgent ?? options.agent;
+  checkMeshAgent(meshAgent);
   const root = projectRoot(options.project);
   const spec = AGENTS[options.agent];
-  const entry = meshEntry(options.agent);
+  const entry = meshEntry(options.agent, meshAgent);
   const { configPath, missingDirs } = configTarget(root, spec);
 
   const base = {
     schema: SCHEMA,
     action: "bind",
     agent: options.agent,
-    mesh_agent: options.agent,
+    mesh_agent: meshAgent,
     project: root,
     config: spec.config,
     config_path: configPath,

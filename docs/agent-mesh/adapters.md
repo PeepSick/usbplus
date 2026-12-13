@@ -1,9 +1,15 @@
 # Agent adapters — contract, capability negotiation, trust and the compatibility matrix
 
-Status: **design only.** No adapter runtime exists yet. This fixes the contract phase 6 implements
-and the honesty rules every adapter is reviewed against (D6). Where it and
-[design-brief.md](design-brief.md) disagree, the brief wins — including its terminology: **adapter
-means agent connector**, `DEFAULT_ADAPTERS` entries are install targets, mesh tools are `mesh_*`.
+Status: **phase 6 implemented (2026-12-14).** The contract in §2–§5 is implemented in
+`packages/mesh/src/adapters/*` (capability types, signed `usb-mesh-adapter/v1` manifest,
+negotiation against the daemon/MCP surface, honest registry, evidence-bundle verifier), the
+`usb mesh adapters list|show|verify|bind|record` CLI, and `scripts/check-mesh-6.mjs`. **No matrix
+row claims `supported`:** the host has Claude Code 2.1.330, Codex CLI 0.171.0 and OpenCode 2.1.4
+installed, but no authenticated session was run and no evidence bundle was produced, so those rows are
+`degraded` with reason `evidence_pending`. "unsupported" remains a valid, documented result.
+Where this document and [design-brief.md](design-brief.md) disagree, the brief wins — including
+its terminology: **adapter means agent connector**, `DEFAULT_ADAPTERS` entries are install
+targets, mesh tools are `mesh_*`.
 
 ## 1. What an adapter is, and what it is not
 
@@ -143,8 +149,10 @@ references the bundle for its publisher key and nothing else.
 | `required_permissions` | object | subset of the plugin baseline vocabulary; anything wider is an error |
 | `entrypoint` | string | the adapter's launch command, **not** an agent command; no metacharacters, no absolute path |
 | `integrity_hash` | string | SHA-256 over the adapter's files, sorted by path |
-| `publisher_identity` | string | key id in the trust bundle (`scripts/build-trust-bundle.mjs` format) |
-| `signature` | string | base64 Ed25519 over the canonical document excluding `signature` |
+| `publisher_identity` | string | key id in the trust bundle (`ed25519:<base32>`); unknown key ids are refused |
+| `signature` | string | base64url Ed25519 over the canonical document excluding `signature` |
+| `not_before` | RFC 3339 (optional) | before this instant the manifest is refused (`E_MANIFEST_WINDOW`) |
+| `expires_at` | RFC 3339 (optional) | at/after this instant the manifest is refused (`E_MANIFEST_WINDOW`) |
 | id vocabulary (used by `capabilities`) | enum | closed dotted set: `presence`, `messaging.direct`, `events.publish`, `events.subscribe`, `resources.lock`, `tasks.claim`, `tasks.report`, `tasks.handoff`, `observation.file_write`, `observation.process`, `identity.attestation` |
 
 ```json
@@ -155,7 +163,8 @@ references the bundle for its publisher key and nothing else.
     "messaging.direct": { "state": "degraded", "reason": "pull delivery; latency = poll interval" } },
   "required_permissions": { "filesystem": "read-only", "network": false, "execute": false, "remediation": false },
   "entrypoint": "usb mesh adapter run claude-code-mcp", "integrity_hash": "<sha256>",
-  "publisher_identity": "usb-mesh-publisher:peepsick", "signature": "<base64 ed25519>" }
+  "publisher_identity": "ed25519:<base32 key id>", "signature": "<base64url ed25519>",
+  "expires_at": "2027-01-01T00:00:00.000Z" }
 ```
 
 ### 4.1 Validation rules
@@ -188,6 +197,12 @@ Adapters are written against `@peepsick/usb-mesh` (D1: ESM, TypeScript, no nativ
 | `/testing` | offline conformance harness: a fake runtime that fails on undeclared calls |
 
 The harness is a test double: it proves **contract** conformance only, never `supported` evidence (§3.1).
+
+Phase 6 shipped the contract itself — capability types, manifest canonicalization/signing/verification,
+negotiation against the real daemon/MCP surface, the honest registry and the evidence-bundle verifier
+(`packages/mesh/src/adapters/*`, `usb mesh adapters`). The `/adapter`, `/manifest` and `/testing`
+**subpath exports are not published yet**, and no process adapter (family B) connector ships in this
+phase; the matrix is honest about that.
 
 ### 5.1 ADK workflow
 
@@ -230,30 +245,40 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 | 11 | §6 matrix row updated; no cell improved without evidence |
 | 12 | conformance suite added as `scripts/check-mesh-adapter-<id>.mjs` in the `cli` CI job |
 
-## 6. Compatibility matrix
+## 6. Compatibility matrix — observed state (2026-12-14)
 
 - "Mechanism available today" is a **repository fact**: which MCP config writer already ships
   (`packages/cli/bin/usb-agent-bind.mjs`, six agents) versus which have none. Those bindings are
   untouched here (D11) — a mesh adapter is a second, separate artifact.
-- No cell is `supported` today: phase 6 has not run. Where a cell above says `supported`, it is the
-  design ceiling for that family, not evidence; everything else is `degraded` or `unsupported`.
+- This is the **observed** state on the verification host, not a design ceiling. Every cell is
+  `degraded` (with its limitation) or `unsupported` (with the exact reason). No cell is
+  `supported`, because no evidence bundle at `evidence/<adapter>/<date>/` exists.
+- Real installations observed on the host: **Claude Code 2.1.330**, **Codex CLI 0.171.0**,
+  **OpenCode 2.1.4** (`--version` only). No authenticated session was run, no vendor model turn was executed and
+  no browser was opened, so those three rows carry `degraded` with reason `evidence_pending`.
+- Gemini CLI and Cursor are **not installed** on the host; GitHub Copilot has **no USB writer for
+  the agent** (the editor MCP client is not the agent identity); Aider has **no MCP client surface
+  USB targets**; Continue has **no USB writer and no fixture**. Those rows are `unsupported`.
 - `verification status` separates the **binding** (verified by `scripts/check-agent-bind.mjs`)
-  from the **mesh adapter** (unverified everywhere). Trust is a ceiling: `RESTRICTED` until an
-  operator approves, and no agent identity reaches `TRUSTED`, because USB cannot attest the
+  from the **mesh adapter** (unverified without a bundle). Trust is a ceiling: `RESTRICTED` until
+  an operator approves, and no agent identity reaches `TRUSTED`, because USB cannot attest the
   process holding the key (ADR-0005).
+- `scripts/check-mesh-6.mjs` fails the build if a row below (or a row in the code matrix in
+  `packages/mesh/src/adapters/registry.ts`) claims `supported` without a matching verified bundle.
 
-| Agent | Integration mechanism available today | Presence | Direct messaging | Task claim/report | Resource locks | File-write interception | Process/port observation | Handoff | Trust level | Verification status |
-|---|---|---|---|---|---|---|---|---|---|---|
-| **Claude Code** | shipped writer, project `.mcp.json` (`mcpServers`); no hook writer, no socket | `degraded` — heartbeat only while a mesh tool is called | `degraded` — pull via `mesh_inbox`; latency ≥ poll interval | `degraded` — agent must call `mesh_task_assign`/`mesh_task_update` | `advisory` — enforced among mesh clients only | `unsupported` — the agent's own writes are never seen (D6) | `unsupported` from the adapter; runtime-side consented observation only | `degraded` — message + reassignment, no context transfer | `RESTRICTED` (ceiling `VERIFIED`) | binding verified; **mesh adapter unverified** |
-| **OpenAI Codex CLI** | shipped writer, project `.codex/config.toml` (TOML, trust-gated) | `degraded` as above, **plus** inert unless the project is Codex-trusted | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified (20 frozen fixtures); **mesh adapter unverified** |
-| **OpenCode** | shipped writer, `opencode.json` (`mcp`, local argv) | `degraded` | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; **mesh adapter unverified** |
-| **Gemini CLI** | shipped writer, `.gemini/settings.json` (`mcpServers`) | `degraded` | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; **mesh adapter unverified** |
-| **Cursor** | shipped writer, `.cursor/mcp.json` (`mcpServers`) | `degraded` | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; **mesh adapter unverified** |
-| **GitHub Copilot** | only the editor surface is writable (`.vscode/mcp.json`, `servers`); no writer for the Copilot CLI or cloud agent | `unsupported` for the agent itself — the editor's MCP client is not the agent identity | `degraded` through the editor surface | `unsupported` | `advisory` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | no fixture; **unsupported today** |
-| **Aider** | none — no MCP client USB targets, no writer; instructions-only integration is documentation, not binding | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | **unsupported** — nothing to verify |
-| **Continue** | upstream MCP support exists, but USB ships no writer and no fixture | `unsupported` today | `unsupported` today | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | **unsupported today** — writer gap, not a protocol limit |
-| **Custom MCP agents** | the mesh MCP surface itself (`mesh_*` tools, D3) | `degraded` by construction | `degraded` — pull | `degraded` | `advisory` | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | harness-covered; **real-runtime unverified** |
-| **Custom CLI agents** | `@peepsick/usb-mesh/adapter` over WebSocket — the only push-capable family | **`supported` (design ceiling)** — heartbeat while the process lives; `idle` reported separately | **`supported` (design ceiling)** — push delivery | **`supported` (design ceiling)** | `enforced` between mesh clients; `advisory` for direct file writes | `unsupported` — no interception | `supported` only if the adapter owns the child process, else `unsupported` | **`supported` (design ceiling)** | `VERIFIED` ceiling after operator approval | **unverified** — no real-runtime evidence yet |
+| Agent | Family | Integration mechanism available today | Presence | Direct messaging | Task claim/report | Resource locks | File-write interception | Process/port observation | Handoff | Trust level | Verification status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **Claude Code** | A | shipped writer, project `.mcp.json` (`mcpServers`); no hook writer, no socket | `degraded` — heartbeat only while a mesh tool is called | `degraded` — pull via `mesh_inbox`; latency ≥ poll interval | `degraded` — explicit `mesh_task_*` calls only | `degraded` (advisory) — only mesh-aware clients are refused | `unsupported` — the agent's own writes are never seen (D6) | `unsupported` — no observation surface | `degraded` — message + reassignment, no context transfer | `RESTRICTED` | binding verified; mesh adapter unverified: `evidence_pending` (Claude Code 2.1.330 installed; no authenticated session, no bundle) |
+| **OpenAI Codex CLI** | A | shipped writer, project `.codex/config.toml` (TOML, trust-gated) | `degraded` — heartbeat only on a tool call; inert unless the project is Codex-trusted | `degraded` — pull | `degraded` — explicit calls only | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; mesh adapter unverified: `evidence_pending` (Codex CLI 0.171.0 installed; no authenticated session, no bundle) |
+| **OpenCode** | A | shipped writer, `opencode.json` (`mcp`, local argv) | `degraded` — heartbeat only on a tool call | `degraded` — pull | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; mesh adapter unverified: `evidence_pending` (OpenCode 2.1.4 installed; no authenticated session, no bundle) |
+| **Gemini CLI** | A | shipped writer, `.gemini/settings.json` (`mcpServers`) | `unsupported` — not installed on the verification host | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | binding verified; mesh adapter unsupported: `agent_not_installed` |
+| **Cursor** | A | shipped writer, `.cursor/mcp.json` (`mcpServers`) | `unsupported` — not installed on the verification host | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | binding verified; mesh adapter unsupported: `agent_not_installed` |
+| **GitHub Copilot** | A | only the editor surface is writable (`.vscode/mcp.json`, `servers`); no writer for the Copilot CLI or cloud agent | `unsupported` — the editor MCP client is not the agent identity | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | unsupported: no writer for the agent, no fixture |
+| **Aider** | D | none — no MCP client USB targets, no writer; instructions-only integration is documentation, not binding | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | unsupported: no integration surface, nothing to verify |
+| **Continue** | D | upstream MCP support exists, but USB ships no writer and no fixture | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | unsupported: writer gap, not a protocol limit |
+| **Custom MCP agents** | C | the mesh MCP surface itself (`mesh_*` tools, D3) | `degraded` — poll-only by construction | `degraded` — pull | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | harness covered; real-runtime unverified: `evidence_pending` |
+| **Custom CLI agents (family B)** | B | `@peepsick/usb-mesh/adapter` over WebSocket — the push-capable family | `degraded` — design ceiling only; a socket keeps presence while the process lives | `degraded` — design ceiling only; push not yet proven in a real run | `degraded` | `degraded` (advisory) | `unsupported` — no interception | `degraded` — only if the adapter owns the child process | `degraded` | `VERIFIED` ceiling after operator approval | design ceiling; real-runtime unverified: `evidence_pending` |
+| **USB mesh CLI (family D)** | D | `usb mesh send` / `inbox` / `lock` / `task` (one-shot commands, no background process) | `degraded` — liveness only while a command runs | `degraded` — one round trip per command | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` — ownership only | `RESTRICTED` | offline suite covered; real-runtime unverified: `evidence_pending` |
 
 - **MCP is a degraded mode, not parity.** A surface adapter pulls; delivery, ordering, ack and
   replay guarantees still hold, but the agent learns about them late.
@@ -265,6 +290,14 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 ## 7. Verification plan per adapter family
 
 Phase 6's gate is "four agent families connect and communicate in real runtimes" ([plan.md](plan.md)).
+
+**Phase-6 observation (2026-12-14):** the gate is **not met**, honestly. Claude Code 2.1.330,
+Codex CLI 0.171.0 and OpenCode 2.1.4 are installed on the verification host, but none was
+authenticated (no logins, no vendor model turns, no browser), so no session, event-log excerpt or
+audit-chain segment could be recorded. Family A therefore has no real-runtime bundle, families
+B/C/D have no bundle either, and `evidence/` is empty. The adapter contract, negotiation,
+verification and CLI are implemented and covered by `scripts/check-mesh-6.mjs` with
+**fixture-labelled** bundles; a fixture proves contract conformance only and is never evidence.
 
 | Family | Members | What proves it | Evidence recorded |
 |---|---|---|---|
