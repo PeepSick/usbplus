@@ -250,17 +250,22 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 - "Mechanism available today" is a **repository fact**: which MCP config writer already ships
   (`packages/cli/bin/usb-agent-bind.mjs`, six agents) versus which have none. Those bindings are
   untouched here (D11) — a mesh adapter is a second, separate artifact.
-- This is the **observed** state on the verification host, not a design ceiling. Every cell is
-  `degraded` (with its limitation) or `unsupported` (with the exact reason). No cell is
-  `supported`, because no evidence bundle at `evidence/<adapter>/<date>/` exists.
-- Real installations observed on the host: **Claude Code 2.1.330**, **Codex CLI 0.171.0**,
-  **OpenCode 2.1.4** (`--version` only). No authenticated session was run, no vendor model turn was executed and
-  no browser was opened, so those three rows carry `degraded` with reason `evidence_pending`.
+- This is the **observed** state on the verification host, not a design ceiling. Every capability cell is
+  `degraded` (with its limitation) or `unsupported` (with the exact reason). Three family-A rows now carry a
+  signed `runtime_observed` bundle (`evidence/<adapter>/2026-12-14/`, verified by
+  `usb mesh adapters verify ... --publisher-key`), but their capability cells stay `degraded`: a real run
+  confirms the pull surface and its latency, it does not turn MCP polling into parity.
+- Real installations **and real sessions** observed on the host: **Claude Code 2.1.330**, **Codex CLI 0.171.0**,
+  **OpenCode 2.1.4**. Each ran a real authenticated session that registered, sent a heartbeat, completed one
+  DIRECT message round trip with an ACK, and took and released a single-holder WRITE lock. OpenCode needed
+  an explicitly selected NVIDIA model because the default OpenCode Go subscription is expired; that is recorded
+  in its bundle notes.
 - Gemini CLI and Cursor are **not installed** on the host; GitHub Copilot has **no USB writer for
   the agent** (the editor MCP client is not the agent identity); Aider has **no MCP client surface
   USB targets**; Continue has **no USB writer and no fixture**. Those rows are `unsupported`.
 - `verification status` separates the **binding** (verified by `scripts/check-agent-bind.mjs`)
-  from the **mesh adapter** (unverified without a bundle). Trust is a ceiling: `RESTRICTED` until
+  from the **mesh adapter** (now backed by a signed runtime-observed bundle for the three family-A members
+  above). Trust is a ceiling: `RESTRICTED` until
   an operator approves, and no agent identity reaches `TRUSTED`, because USB cannot attest the
   process holding the key (ADR-0005).
 - `scripts/check-mesh-6.mjs` fails the build if a row below (or a row in the code matrix in
@@ -268,9 +273,9 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 
 | Agent | Family | Integration mechanism available today | Presence | Direct messaging | Task claim/report | Resource locks | File-write interception | Process/port observation | Handoff | Trust level | Verification status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **Claude Code** | A | shipped writer, project `.mcp.json` (`mcpServers`); no hook writer, no socket | `degraded` — heartbeat only while a mesh tool is called | `degraded` — pull via `mesh_inbox`; latency ≥ poll interval | `degraded` — explicit `mesh_task_*` calls only | `degraded` (advisory) — only mesh-aware clients are refused | `unsupported` — the agent's own writes are never seen (D6) | `unsupported` — no observation surface | `degraded` — message + reassignment, no context transfer | `RESTRICTED` | binding verified; mesh adapter unverified: `evidence_pending` (Claude Code 2.1.330 installed; no authenticated session, no bundle) |
-| **OpenAI Codex CLI** | A | shipped writer, project `.codex/config.toml` (TOML, trust-gated) | `degraded` — heartbeat only on a tool call; inert unless the project is Codex-trusted | `degraded` — pull | `degraded` — explicit calls only | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; mesh adapter unverified: `evidence_pending` (Codex CLI 0.171.0 installed; no authenticated session, no bundle) |
-| **OpenCode** | A | shipped writer, `opencode.json` (`mcp`, local argv) | `degraded` — heartbeat only on a tool call | `degraded` — pull | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; mesh adapter unverified: `evidence_pending` (OpenCode 2.1.4 installed; no authenticated session, no bundle) |
+| **Claude Code** | A | shipped writer, project `.mcp.json` (`mcpServers`); no hook writer, no socket | `degraded` — heartbeat only while a mesh tool is called | `degraded` — pull via `mesh_inbox`; latency ≥ poll interval | `degraded` — explicit `mesh_task_*` calls only | `degraded` (advisory) — only mesh-aware clients are refused | `unsupported` — the agent's own writes are never seen (D6) | `unsupported` — no observation surface | `degraded` — message + reassignment, no context transfer | `RESTRICTED` | binding verified; runtime-observed bundle `evidence/claude-code/2026-12-14` verifies (Claude Code 2.1.330; register, heartbeat, DIRECT round trip + ACK, WRITE lock + release) |
+| **OpenAI Codex CLI** | A | shipped writer, project `.codex/config.toml` (TOML, trust-gated) | `degraded` — heartbeat only on a tool call; inert unless the project is Codex-trusted | `degraded` — pull | `degraded` — explicit calls only | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; runtime-observed bundle `evidence/codex/2026-12-14` verifies (Codex CLI 0.171.0; register, heartbeat, DIRECT round trip + ACK, WRITE lock + release) |
+| **OpenCode** | A | shipped writer, `opencode.json` (`mcp`, local argv) | `degraded` — heartbeat only on a tool call | `degraded` — pull | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | binding verified; runtime-observed bundle `evidence/opencode/2026-12-14` verifies (OpenCode 2.1.4; register, heartbeat, DIRECT round trip + ACK, WRITE lock + release) |
 | **Gemini CLI** | A | shipped writer, `.gemini/settings.json` (`mcpServers`) | `unsupported` — not installed on the verification host | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | binding verified; mesh adapter unsupported: `agent_not_installed` |
 | **Cursor** | A | shipped writer, `.cursor/mcp.json` (`mcpServers`) | `unsupported` — not installed on the verification host | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | binding verified; mesh adapter unsupported: `agent_not_installed` |
 | **GitHub Copilot** | A | only the editor surface is writable (`.vscode/mcp.json`, `servers`); no writer for the Copilot CLI or cloud agent | `unsupported` — the editor MCP client is not the agent identity | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `RESTRICTED` | unsupported: no writer for the agent, no fixture |
@@ -291,13 +296,32 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 
 Phase 6's gate is "four agent families connect and communicate in real runtimes" ([plan.md](plan.md)).
 
-**Phase-6 observation (2026-12-14):** the gate is **not met**, honestly. Claude Code 2.1.330,
-Codex CLI 0.171.0 and OpenCode 2.1.4 are installed on the verification host, but none was
-authenticated (no logins, no vendor model turns, no browser), so no session, event-log excerpt or
-audit-chain segment could be recorded. Family A therefore has no real-runtime bundle, families
-B/C/D have no bundle either, and `evidence/` is empty. The adapter contract, negotiation,
-verification and CLI are implemented and covered by `scripts/check-mesh-6.mjs` with
-**fixture-labelled** bundles; a fixture proves contract conformance only and is never evidence.
+**Phase-6 observation (2026-12-14):** the gate is **not met**, honestly, but family A is now real.
+Claude Code 2.1.330, Codex CLI 0.171.0 and OpenCode 2.1.4 each ran an authenticated session against a
+real local daemon (loopback port 47834, isolated state root) and produced a signed `runtime_observed`
+bundle at `evidence/<adapter>/2026-12-14/`. Each run performed `mesh_register`, `mesh_heartbeat`,
+one DIRECT message round trip with an ACK from a second real client, and a WRITE lock taken and
+released. `usb mesh adapters verify <adapter> --evidence evidence/<adapter>/2026-12-14
+--publisher-key <key-id>=<base64url-public-key>` reports `supported` for all three bundles. That is
+**1 of the 4 families** the gate requires; families B, C and D still have no real-runtime bundle, so
+the gate is not met and the plan is amended, not the evidence. The adapter contract, negotiation,
+verification and CLI remain covered by `scripts/check-mesh-6.mjs`; its fixture-labelled bundles prove
+contract conformance and are never evidence of agent support.
+
+Recorded runs (bundle notes carry the exact ids):
+
+- Claude Code: session `ses_01M9RYBP8WRDF5B1F26J7NPDC7` (register/heartbeat/send), lock session
+  `ses_01M9RYC884RZ73Y19E7M0VQA57`, unlock/inbox/ack session `ses_01M9RYCKZGRD16WTNCGV0QDX2C`;
+  message `msg_01M9RYBRFEHAF7NZH19VK2BTXD`, reply `msg_01M9RYBS9B9VRYD302HX6W5Q0M`, lock
+  `lck_01M9RYC88N3SHNHKZ31WD3VK7X`.
+- Codex CLI: one session `ses_01M9RYEJR514SNA65SVQ8AH4H1`; message
+  `msg_01M9RYEJSENT92WZ8A5MGK0QH8`, reply `msg_01M9RYEK9RV453P08E5S893EKD`, lock
+  `lck_01M9RYEJT39MMHKV4S965YKQ8Q`. Model `gpt-6.2-astra` (the configured `gpt-6.3-astra` is not
+  supported with this ChatGPT account).
+- OpenCode: one session `ses_01M9RYG1XEAYMSC7DA4QD6CA9H`; message
+  `msg_01M9RYG4JAQBAWJ8KP4EBQ5S95`, reply `msg_01M9RYG5EJX2JVNFD0GJ3FJN9C`, lock
+  `lck_01M9RYG5Q2EYD16AE75M3561JT`. Model `nvidia/nvidia/nemotron-3.5-lightning-30b-a3b`; the
+  default OpenCode Go subscription is expired, so the run is recorded with that exact limitation.
 
 | Family | Members | What proves it | Evidence recorded |
 |---|---|---|---|

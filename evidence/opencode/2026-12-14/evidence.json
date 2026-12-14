@@ -1,0 +1,37 @@
+{
+  "schema": "usb-mesh-evidence/v1",
+  "adapter_id": "opencode",
+  "evidence_class": "runtime_observed",
+  "session_id": "ses_01M9RYG1XEAYMSC7DA4QD6CA9H",
+  "agent_id": "usb-mesh:HMESZ4L7IMHADESLMYMXX4RBQURJTR474IKJVKTUZWLEKGXVPW4Q",
+  "agent_version": "v2.1.4",
+  "adapter_version": "0.4.0",
+  "protocol_version": "usb-mesh-protocol/v1",
+  "os": "Windows_NT 10.0.26300 (x64)",
+  "node": "v24.15.0",
+  "recorded_at": "2026-12-14T00:16:48.439Z",
+  "operations": {
+    "registration": {
+      "verified_at": "2026-12-14T00:16:01.454Z",
+      "detail": "mesh_register over stdio MCP; registered agent usb-mesh:HMESZ4L7IMHADESLMYMXX4RBQURJTR474IKJVKTUZWLEKGXVPW4Q in workspace ws_01M9RYBAP132KB1XN9D8ASTA2T, session ses_01M9RYG1XEAYMSC7DA4QD6CA9H (daemon events seq 38,40)"
+    },
+    "heartbeat": {
+      "verified_at": "2026-12-14T00:16:02.640Z",
+      "detail": "mesh_heartbeat presence_state ONLINE accepted (daemon event seq 42)"
+    },
+    "message_round_trip": {
+      "verified_at": "2026-12-14T00:16:09.247Z",
+      "detail": "mesh_send DIRECT to peer usb-mesh:CRMYZP2NVOVDOXBSWRDXI7K74R3GH46PDS5NVDKJLDHUY2GDWXIQ, acknowledgement_required=true; peer acked msg_01M9RYG4JAQBAWJ8KP4EBQ5S95 and replied msg_01M9RYG5EJX2JVNFD0GJ3FJN9C; OpenCode read it with mesh_inbox and acked the reply with mesh_ack (events seq 43,45,46,50)",
+      "message_id": "msg_01M9RYG4JAQBAWJ8KP4EBQ5S95",
+      "reply_message_id": "msg_01M9RYG5EJX2JVNFD0GJ3FJN9C"
+    },
+    "task_or_lock": {
+      "verified_at": "2026-12-14T00:16:05.346Z",
+      "detail": "mesh_lock file:src/auth.ts mode WRITE granted lock lck_01M9RYG5Q2EYD16AE75M3561JT; released with mesh_unlock at 2026-12-14T00:16:06.849Z (events seq 47,48)",
+      "lock_id": "lck_01M9RYG5Q2EYD16AE75M3561JT"
+    }
+  },
+  "event_log_excerpt": "events.jsonl",
+  "audit_chain_segment": "audit.jsonl",
+  "notes": "Real OpenCode 2.1.4 session (model nvidia/nvidia/nemotron-3.5-lightning-30b-a3b chosen because the default OpenCode Go subscription is expired), project opencode.json, MCP tools invoked through OpenCode's tool interface. All seven operations happened in one mesh session. Sessions: ses_01M9RYG1XEAYMSC7DA4QD6CA9H."
+}
