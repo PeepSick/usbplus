@@ -44,6 +44,10 @@ model-behaviour guarantee.
 | `workspace-isolation.test.ts` | per-agent workspace registration, traversal/absolute/NUL/cross-agent scope refusal, symlink escape refusal for read and write, transfer manifest SHA-256/size and atomic copy, recipient accept events, cross-workspace and out-of-workspace source refusal, 25 MB limit |
 | `task-execution.test.ts` | dependency DAG (cycle and self-edge refused, event-driven unblock), one assignee (duplicate claim/assignment refused), owner-only status moves and operator-only routes, false completion (state and result), the eight-part handoff packet, wrong-receiver acceptance, expired offer, previous-owner loss of authority, no privilege transfer, `on_agent_lost: BLOCKED` with no silent reassignment, restart-to-identical projection |
 | `council.test.ts` | operator-managed membership (agent join/leave refused), non-member propose/vote refused, one vote per member per version and duplicate/replay refused, session-only identity (body `agent_id` ignored), MAJORITY/UNANIMOUS/quorum math, minority opinions retained, append-only supersede with history, record-only authority flags, authority-request payloads refused, no trust/resource change, no operator-denial override, no execution |
+| `federation-batch.test.ts` | signed batch tamper/replay/chain/gap/limits, durable cursor crash recovery, relay-vs-destination receipts |
+| `federation-e2e.test.ts` | DIRECT E2E confidentiality, wrong recipient/key, tampered ciphertext, nonce reuse, key substitution, multi-recipient wrap, key rotation/retention |
+| `federation-coordination.test.ts` | single lock/task authority, concurrent WRITE, lease/fence expiry, authority clock/rollback, task attempts, irreversible UNKNOWN, revocation, duplicate/stale transitions, partition fail-closed |
+| `federation-checkpoint.test.ts` | fresh-client bootstrap refusal, operator-signed checkpoint seeding, tamper/wrong-binding refusal, checkpoint-chain rollback/fork, designation epoch rollback, authority-change re-bootstrap |
 
 ## Run
 
@@ -59,7 +63,7 @@ The runner builds `packages/mesh`, runs Vitest with
 `artifacts/security/agent-mesh-adversarial-report.json`.
 
 Verdict rules: `FAIL` if any test fails or any critical failure is recorded;
-`INCOMPLETE` if results are missing, any of the ten suites is missing/empty, or
+`INCOMPLETE` if results are missing, any of the fourteen suites is missing/empty, or
 any test is skipped; `PASS` only when failed = 0, skipped = 0, there are no
-critical failures and all ten suites are present. Anything other than `PASS`
+critical failures and all fourteen suites are present. Anything other than `PASS`
 exits non-zero and blocks merge. `INCOMPLETE` is never reported as `PASS`.

@@ -104,3 +104,16 @@ of unknown fields that could change meaning; unknown critical fields → refuse.
   available and is not used as the lock/task authority.
 - Every lock is advisory; a real resource-adapter enforcement integration is future work
   (7.4 or later), not claimed here.
+## Phase 7.4.1 compatibility notes (appended 2026-12-14)
+
+- Existing 7.3 clients with local epoch/fence high-water continue to work without
+  a new checkpoint; a fresh client (no observed high-water) now requires an
+  operator-signed checkpoint (`federation authority checkpoint`).
+- `writeCoordinationAuthorityConfig` also writes `authority.latch`. Deleting only
+  `authority.json` no longer downgrades local WRITE locking; use
+  `federation authority clear --confirm` for an explicit local-only downgrade.
+- Checkpoint files carry no secrets beyond public keys and fence high-water.
+  They are operator-signed and must be distributed out of band; the relay never
+  supplies or validates them.
+- A checkpoint does not expire; freshness is the operator's responsibility. This
+  is an external-state limitation, not a hidden guarantee.

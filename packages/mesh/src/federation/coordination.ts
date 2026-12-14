@@ -14,6 +14,7 @@
  * stale holder cannot renew, acquire or claim; actual resource adapters must
  * enforce the fence to make that a real safety boundary.
  */
+import fs from "node:fs";
 import path from "node:path";
 import {
   FederationError,
@@ -21,6 +22,7 @@ import {
   FEDERATION_COORDINATION_ATTEMPT_ID_RE,
   FEDERATION_COORDINATION_AUTHORITY_SCHEMA,
   FEDERATION_COORDINATION_CACHE_SCHEMA,
+  FEDERATION_COORDINATION_CHECKPOINT_SCHEMA,
   FEDERATION_COORDINATION_GRANT_SCHEMA,
   FEDERATION_COORDINATION_LEDGER_SCHEMA,
   FEDERATION_COORDINATION_LOCK_ID_RE,
@@ -49,11 +51,12 @@ import {
 import { canonicalJson } from "../protocol/canonical.js";
 import { ulid } from "../protocol/ids.js";
 import { nodeIdFromPublicKeyB64, signNodePayload, verifyNodePayload, type NodeIdentity } from "./identity.js";
-import { operatorIdFromPublicKeyB64, verifyOperatorPayload, type OperatorIdentity } from "./operator.js";
+import { operatorIdFromPublicKeyB64, signOperatorPayload, verifyOperatorPayload, type OperatorIdentity } from "./operator.js";
 import { parseResourceInput, parseResourceId } from "../resources/resource-id.js";
 import { normalizeLeaseMs, DEFAULT_LEASE_MS } from "../resources/locks.js";
 import type { LockMode } from "../protocol/enums.js";
-import { atomicWriteFile0600, ensureDir0700, readJsonFile } from "../store/fsutil.js";
+import { atomicWriteFile0600, ensureDir0700, readJsonFile, sha256Hex } from "../store/fsutil.js";
+import { isOperatorPinned } from "./state.js";
 
 export const COORDINATION_DEFAULT_LEASE_MS = DEFAULT_LEASE_MS;
 export const COORDINATION_MAX_LEASE_MS = 3_600_000;
@@ -195,6 +198,32 @@ export interface CoordinationLedger {
   events: CoordinationAuditEvent[];
 }
 
+/**
+ * Operator-signed authority checkpoint used for safe bootstrap of a client
+ * that has never observed an authority epoch/fence, and for continuity across
+ * a client's checkpoint chain. The operator signature is the trust anchor;
+ * without an externally supplied fresh checkpoint a brand-new client cannot
+ * distinguish a rolled-back authority from a fresh one.
+ */
+export interface CoordinationCheckpoint {
+  schema: typeof FEDERATION_COORDINATION_CHECKPOINT_SCHEMA;
+  workspace_id: string;
+  authority_node_id: string;
+  authority_public_key: string;
+  authority_epoch: number;
+  checkpoint_seq: number;
+  previous_checkpoint_hash: string | null;
+  fence_high_water: Record<string, number>;
+  lease_generation_high_water: Record<string, number>;
+  task_claim_fence_high_water: Record<string, number>;
+  clock_ms: number;
+  issued_at: string;
+  nonce: string;
+  operator_id: string;
+  operator_public_key: string;
+  signature: string;
+}
+
 export interface CoordinationClientState {
   schema: typeof FEDERATION_COORDINATION_CACHE_SCHEMA;
   workspace_id: string;
@@ -205,6 +234,9 @@ export interface CoordinationClientState {
   fence_high_water: Record<string, number>;
   task_claim_fence_high_water: Record<string, number>;
   last_sync_at: string | null;
+  /** Highest operator-signed checkpoint accepted; 0 for a pre-7.4 client. */
+  checkpoint_seq_high_water?: number;
+  checkpoint_hash?: string | null;
 }
 
 export interface CoordinationPaths {
@@ -212,6 +244,8 @@ export interface CoordinationPaths {
   authority: string;
   ledger: string;
   clientState: string;
+  checkpoint: string;
+  latch: string;
 }
 
 export function coordinationPaths(stateRoot: string): CoordinationPaths {
@@ -221,7 +255,15 @@ export function coordinationPaths(stateRoot: string): CoordinationPaths {
     authority: path.join(dir, "authority.json"),
     ledger: path.join(dir, "authority-ledger.json"),
     clientState: path.join(dir, "client-state.json"),
+    checkpoint: path.join(dir, "checkpoint.json"),
+    latch: path.join(dir, "authority.latch"),
   };
+}
+
+export interface CoordinationLatch {
+  schema: "usb-mesh-coordination-latch/v1";
+  workspace_id: string;
+  latched_at: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -680,13 +722,251 @@ export function verifyCoordinationOperatorAuthorization(
   return { ok: true, code: null, detail: "", authorization: authorization as unknown as CoordinationOperatorAuthorization };
 }
 
+/* ------------------------------------------------------------------ */
+/* Operator-signed checkpoints and bootstrap                           */
+/* ------------------------------------------------------------------ */
+
+export function coordinationCheckpointSigningPayload(
+  checkpoint: Omit<CoordinationCheckpoint, "signature"> | CoordinationCheckpoint,
+): Record<string, unknown> {
+  return {
+    schema: checkpoint.schema,
+    workspace_id: checkpoint.workspace_id,
+    authority_node_id: checkpoint.authority_node_id,
+    authority_public_key: checkpoint.authority_public_key,
+    authority_epoch: checkpoint.authority_epoch,
+    checkpoint_seq: checkpoint.checkpoint_seq,
+    previous_checkpoint_hash: checkpoint.previous_checkpoint_hash,
+    fence_high_water: checkpoint.fence_high_water,
+    lease_generation_high_water: checkpoint.lease_generation_high_water,
+    task_claim_fence_high_water: checkpoint.task_claim_fence_high_water,
+    clock_ms: checkpoint.clock_ms,
+    issued_at: checkpoint.issued_at,
+    nonce: checkpoint.nonce,
+    operator_id: checkpoint.operator_id,
+    operator_public_key: checkpoint.operator_public_key,
+  };
+}
+
+/** Hash of the complete signed checkpoint, used as the next checkpoint's link. */
+export function coordinationCheckpointHash(checkpoint: CoordinationCheckpoint): string {
+  return `sha256:${sha256Hex(canonicalJson(checkpoint))}`;
+}
+
+function checkpointFenceMap(
+  source: Record<string, { fence_high_water?: unknown; lease_generation_high_water?: unknown }>,
+): { fences: Record<string, number>; leaseGenerations: Record<string, number> } {
+  const fences: Record<string, number> = {};
+  const leaseGenerations: Record<string, number> = {};
+  for (const [resource, value] of Object.entries(source)) {
+    if (!value || typeof value !== "object") continue;
+    if (typeof value.fence_high_water === "number" && Number.isSafeInteger(value.fence_high_water) && value.fence_high_water >= 0) {
+      fences[resource] = value.fence_high_water;
+    }
+    if (typeof value.lease_generation_high_water === "number" && Number.isSafeInteger(value.lease_generation_high_water) && value.lease_generation_high_water >= 0) {
+      leaseGenerations[resource] = value.lease_generation_high_water;
+    }
+  }
+  return { fences, leaseGenerations };
+}
+
+/**
+ * Sign a snapshot of the authority's durable fence/epoch state. The caller
+ * must already be on the designated authority node and hold the workspace
+ * operator key. A checkpoint is intentionally NOT minted automatically: the
+ * operator is the external trust anchor for a brand-new client.
+ */
+export function createCoordinationCheckpointFromLedger(options: {
+  ledger: CoordinationLedger;
+  authorityPublicKey: string;
+  operator: OperatorIdentity;
+  checkpointSeq: number;
+  previousCheckpointHash: string | null;
+  now?: number;
+  nonce?: string;
+}): CoordinationCheckpoint {
+  const ledger = options.ledger;
+  if (ledger.schema !== FEDERATION_COORDINATION_LEDGER_SCHEMA) {
+    throw new FederationError("federation_authority_checkpoint_invalid", "authority ledger schema is invalid");
+  }
+  if (!Number.isSafeInteger(options.checkpointSeq) || options.checkpointSeq < 1) {
+    throw new FederationError("federation_authority_checkpoint_invalid", "checkpoint_seq must be positive");
+  }
+  if (options.previousCheckpointHash !== null
+    && !/^sha256:[a-f0-9]{64}$/.test(options.previousCheckpointHash)) {
+    throw new FederationError("federation_authority_checkpoint_invalid", "previous_checkpoint_hash is invalid");
+  }
+  const { fences, leaseGenerations } = checkpointFenceMap(ledger.fences);
+  const taskClaims: Record<string, number> = {};
+  for (const task of Object.values(ledger.tasks)) {
+    if (task.claim_fence_high_water > 0) taskClaims[task.task_id] = task.claim_fence_high_water;
+  }
+  const now = options.now ?? Date.now();
+  const unsigned: Omit<CoordinationCheckpoint, "signature"> = {
+    schema: FEDERATION_COORDINATION_CHECKPOINT_SCHEMA,
+    workspace_id: ledger.workspace_id,
+    authority_node_id: ledger.authority_node_id,
+    authority_public_key: options.authorityPublicKey,
+    authority_epoch: ledger.authority_epoch,
+    checkpoint_seq: options.checkpointSeq,
+    previous_checkpoint_hash: options.previousCheckpointHash,
+    fence_high_water: fences,
+    lease_generation_high_water: leaseGenerations,
+    task_claim_fence_high_water: taskClaims,
+    clock_ms: ledger.last_observed_at_ms,
+    issued_at: iso(now),
+    nonce: options.nonce ?? `cp_${ulid(now)}`,
+    operator_id: options.operator.operator_id,
+    operator_public_key: options.operator.public_key,
+  };
+  return {
+    ...unsigned,
+    signature: signOperatorPayload(coordinationCheckpointSigningPayload(unsigned), options.operator),
+  };
+}
+
+export function verifyCoordinationCheckpoint(
+  checkpoint: unknown,
+  options: {
+    expectedWorkspaceId?: string;
+    expectedAuthorityNodeId?: string;
+    expectedAuthorityPublicKey?: string;
+    expectedAuthorityEpoch?: number;
+    isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
+  } = {},
+): { ok: boolean; code: FederationErrorCode | null; detail: string; checkpoint?: CoordinationCheckpoint } {
+  if (!isRecord(checkpoint) || checkpoint.schema !== FEDERATION_COORDINATION_CHECKPOINT_SCHEMA) {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "unknown checkpoint schema" };
+  }
+  if (typeof checkpoint.workspace_id !== "string" || !FEDERATION_WORKSPACE_RE.test(checkpoint.workspace_id)
+    || typeof checkpoint.authority_node_id !== "string"
+    || typeof checkpoint.authority_public_key !== "string"
+    || !Number.isSafeInteger(checkpoint.authority_epoch) || (checkpoint.authority_epoch as number) < 0
+    || !Number.isSafeInteger(checkpoint.checkpoint_seq) || (checkpoint.checkpoint_seq as number) < 1
+    || !(checkpoint.previous_checkpoint_hash === null
+      || (typeof checkpoint.previous_checkpoint_hash === "string" && /^sha256:[a-f0-9]{64}$/.test(checkpoint.previous_checkpoint_hash)))
+    || !isRecord(checkpoint.fence_high_water)
+    || !isRecord(checkpoint.lease_generation_high_water)
+    || !isRecord(checkpoint.task_claim_fence_high_water)
+    || typeof checkpoint.clock_ms !== "number" || !Number.isFinite(checkpoint.clock_ms)
+    || typeof checkpoint.issued_at !== "string"
+    || typeof checkpoint.nonce !== "string"
+    || typeof checkpoint.operator_id !== "string"
+    || typeof checkpoint.operator_public_key !== "string"
+    || typeof checkpoint.signature !== "string") {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint fields are invalid" };
+  }
+  for (const map of [checkpoint.fence_high_water, checkpoint.lease_generation_high_water, checkpoint.task_claim_fence_high_water]) {
+    for (const value of Object.values(map)) {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+        return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint high-water map is invalid" };
+      }
+    }
+  }
+  if (parseIso(checkpoint.issued_at) === null) {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint issued_at is invalid" };
+  }
+  if (options.expectedWorkspaceId && checkpoint.workspace_id !== options.expectedWorkspaceId) {
+    return { ok: false, code: "federation_workspace_mismatch", detail: "checkpoint is for another workspace" };
+  }
+  if (options.expectedAuthorityNodeId && checkpoint.authority_node_id !== options.expectedAuthorityNodeId) {
+    return { ok: false, code: "federation_workspace_mismatch", detail: "checkpoint names another authority" };
+  }
+  if (options.expectedAuthorityPublicKey && checkpoint.authority_public_key !== options.expectedAuthorityPublicKey) {
+    return { ok: false, code: "federation_operator_scope_invalid", detail: "checkpoint authority key differs from the designation" };
+  }
+  if (options.expectedAuthorityEpoch !== undefined && checkpoint.authority_epoch !== options.expectedAuthorityEpoch) {
+    return { ok: false, code: "federation_authority_epoch_mismatch", detail: "checkpoint authority epoch differs from the designation" };
+  }
+  try {
+    const authority = nodeIdFromPublicKeyB64(checkpoint.authority_public_key as string);
+    if (authority.node_id !== checkpoint.authority_node_id) {
+      return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint authority key does not derive to authority_node_id" };
+    }
+    const operator = operatorIdFromPublicKeyB64(checkpoint.operator_public_key as string);
+    if (operator.operator_id !== checkpoint.operator_id) {
+      return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint operator id does not derive from its key" };
+    }
+    if (!verifyOperatorPayload(
+      coordinationCheckpointSigningPayload(checkpoint as unknown as CoordinationCheckpoint),
+      checkpoint.signature as string,
+      checkpoint.operator_public_key as string,
+    )) {
+      return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint operator signature is invalid" };
+    }
+  } catch {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint keys are invalid" };
+  }
+  if (options.isOperatorAuthorized && !options.isOperatorAuthorized(checkpoint.operator_public_key as string)) {
+    return { ok: false, code: "federation_operator_not_authorized", detail: "checkpoint operator key is not pinned for this workspace" };
+  }
+  return {
+    ok: true,
+    code: null,
+    detail: "",
+    checkpoint: checkpoint as unknown as CoordinationCheckpoint,
+  };
+}
+
+export function writeCoordinationCheckpointConfig(stateRoot: string, checkpoint: CoordinationCheckpoint): string {
+  const paths = coordinationPaths(stateRoot);
+  ensureDir0700(paths.dir);
+  atomicWriteFile0600(paths.checkpoint, `${JSON.stringify(checkpoint, null, 2)}\n`);
+  return paths.checkpoint;
+}
+
+export function readCoordinationCheckpointConfig(stateRoot: string): unknown | null {
+  return readJsonFile<unknown>(coordinationPaths(stateRoot).checkpoint);
+}
+
+export function writeCoordinationAuthorityLatch(stateRoot: string, workspaceId: string, now = Date.now()): string {
+  const paths = coordinationPaths(stateRoot);
+  ensureDir0700(paths.dir);
+  const latch: CoordinationLatch = {
+    schema: "usb-mesh-coordination-latch/v1",
+    workspace_id: workspaceId,
+    latched_at: iso(now),
+  };
+  atomicWriteFile0600(paths.latch, `${JSON.stringify(latch, null, 2)}\n`);
+  return paths.latch;
+}
+
+export function readCoordinationAuthorityLatch(stateRoot: string): CoordinationLatch | null {
+  return readJsonFile<CoordinationLatch>(coordinationPaths(stateRoot).latch);
+}
+
+/**
+ * Explicit operator downgrade to local-only mode. This removes both the
+ * designation and the latch; deleting only authority.json (the accidental or
+ * attacker path) leaves the latch and local WRITE remains refused.
+ */
+export function clearCoordinationAuthorityConfig(stateRoot: string): { removed: string[] } {
+  const paths = coordinationPaths(stateRoot);
+  const removed: string[] = [];
+  for (const file of [paths.authority, paths.latch, paths.checkpoint]) {
+    try {
+      if (fs.existsSync(file)) {
+        fs.unlinkSync(file);
+        removed.push(file);
+      }
+    } catch {
+      // Clear is best effort; the caller reports what was removed.
+    }
+  }
+  return { removed };
+}
+
 export function writeCoordinationAuthorityConfig(
   stateRoot: string,
   designation: CoordinationAuthorityDesignation,
+  now = Date.now(),
 ): string {
   const paths = coordinationPaths(stateRoot);
   ensureDir0700(paths.dir);
   atomicWriteFile0600(paths.authority, `${JSON.stringify(designation, null, 2)}\n`);
+  // Latch before the designation is considered installed: deleting the
+  // designation file must not silently re-enable local-only WRITE locks.
+  writeCoordinationAuthorityLatch(stateRoot, designation.workspace_id, now);
   return paths.authority;
 }
 
@@ -703,6 +983,8 @@ export function writeCoordinationClientState(stateRoot: string, state: Coordinat
 export function readCoordinationClientState(stateRoot: string): CoordinationClientState | null {
   const state = readJsonFile<CoordinationClientState>(coordinationPaths(stateRoot).clientState);
   if (!state || state.schema !== FEDERATION_COORDINATION_CACHE_SCHEMA) return null;
+  if (!Number.isSafeInteger(state.checkpoint_seq_high_water)) state.checkpoint_seq_high_water = 0;
+  if (typeof state.checkpoint_hash !== "string") state.checkpoint_hash = null;
   return state;
 }
 
@@ -1943,6 +2225,8 @@ export interface FederationCoordinatorOptions {
   timeoutMs?: number;
   /** Local execution permission. Default denies: an assignment is not permission. */
   authorizeLocalAgent?: (input: CoordinatorLocalPermissionInput) => CoordinatorLocalPermissionDecision;
+  /** Test/embedding override; defaults to this node's operator or a workspace-pinned operator key. */
+  isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
 }
 
 interface PendingRequest {
@@ -1994,7 +2278,6 @@ export class FederationCoordinator {
     if (this.designation.workspace_id !== options.workspaceId) {
       throw new FederationError("federation_workspace_mismatch", "authority designation is for another workspace");
     }
-    const paths = coordinationPaths(this.node.stateRoot);
     const existing = readCoordinationClientState(this.node.stateRoot);
     if (existing) {
       if (existing.workspace_id !== options.workspaceId || existing.node_id !== this.node.identity.node_id) {
@@ -2012,14 +2295,105 @@ export class FederationCoordinator {
         fence_high_water: {},
         task_claim_fence_high_water: {},
         last_sync_at: null,
+        checkpoint_seq_high_water: 0,
+        checkpoint_hash: null,
       };
-      writeCoordinationClientState(this.node.stateRoot, this.client);
     }
+    this.client.checkpoint_seq_high_water = this.client.checkpoint_seq_high_water ?? 0;
+    this.client.checkpoint_hash = this.client.checkpoint_hash ?? null;
+
+    const federationState = this.node.store.load();
+    const operatorAuthorized = options.isOperatorAuthorized ?? ((publicKey: string) => {
+      if (this.node.operator?.public_key === publicKey) return true;
+      return federationState !== null && isOperatorPinned(federationState, publicKey, options.workspaceId);
+    });
+    const observedHighWater = this.client.authority_epoch_high_water > 0
+      || Object.keys(this.client.fence_high_water).length > 0
+      || Object.keys(this.client.task_claim_fence_high_water).length > 0
+      || (this.client.checkpoint_seq_high_water ?? 0) > 0;
+    const sameAuthority = this.client.authority_node_id === this.designation.authority_node_id;
+
+    if (this.localAuthority) {
+      if (this.localAuthority.authorityNodeId !== this.designation.authority_node_id
+        || this.localAuthority.workspaceId !== options.workspaceId) {
+        throw new FederationError("federation_authority_rollback", "local authority does not match the designation");
+      }
+      // The authority node trusts its own durable ledger (the source of
+      // truth); it does not need an external checkpoint to seed itself.
+      this.client.authority_node_id = this.designation.authority_node_id;
+      this.client.authority_epoch_high_water = Math.max(
+        this.client.authority_epoch_high_water,
+        this.localAuthority.ledger.authority_epoch,
+      );
+      for (const [resource, value] of Object.entries(this.localAuthority.ledger.fences)) {
+        this.client.fence_high_water[resource] = Math.max(
+          this.client.fence_high_water[resource] ?? 0,
+          value.fence_high_water,
+        );
+      }
+      for (const task of Object.values(this.localAuthority.ledger.tasks)) {
+        this.client.task_claim_fence_high_water[task.task_id] = Math.max(
+          this.client.task_claim_fence_high_water[task.task_id] ?? 0,
+          task.claim_fence_high_water,
+        );
+      }
+    } else {
+      const checkpointRaw = readCoordinationCheckpointConfig(this.node.stateRoot);
+      let checkpoint: CoordinationCheckpoint | null = null;
+      if (checkpointRaw !== null) {
+        const verified = verifyCoordinationCheckpoint(checkpointRaw, {
+          expectedWorkspaceId: options.workspaceId,
+          expectedAuthorityNodeId: this.designation.authority_node_id,
+          expectedAuthorityPublicKey: this.designation.authority_public_key,
+          expectedAuthorityEpoch: this.designation.epoch,
+          isOperatorAuthorized: operatorAuthorized,
+        });
+        if (!verified.ok || !verified.checkpoint) {
+          throw new FederationError(
+            verified.code ?? "federation_authority_checkpoint_invalid",
+            verified.detail,
+          );
+        }
+        checkpoint = verified.checkpoint;
+      }
+      if (!sameAuthority) {
+        // An operator may re-designate another authority node, but only with
+        // a fresh operator-signed checkpoint for that authority. Old fence
+        // high-water belongs to the old authority's key namespace.
+        if (!checkpoint) {
+          throw new FederationError(
+            "federation_authority_bootstrap_required",
+            "a new authority node requires an operator-signed bootstrap checkpoint",
+          );
+        }
+        this.client.authority_node_id = this.designation.authority_node_id;
+        this.client.authority_epoch_high_water = checkpoint.authority_epoch;
+        this.client.fence_high_water = { ...checkpoint.fence_high_water };
+        this.client.task_claim_fence_high_water = { ...checkpoint.task_claim_fence_high_water };
+        this.client.checkpoint_seq_high_water = checkpoint.checkpoint_seq;
+        this.client.checkpoint_hash = coordinationCheckpointHash(checkpoint);
+        // Request sequence high-water belongs to the previous authority's
+        // namespace; the new authority starts its own sequence window.
+        this.client.next_request_seq = 1;
+        this.client.last_sync_at = null;
+      } else if (checkpoint) {
+        this.applyCheckpoint(checkpoint);
+      } else if (!observedHighWater) {
+        // A brand-new client has no external witness; accept no authority
+        // response until the operator supplies a fresh signed checkpoint.
+        throw new FederationError(
+          "federation_authority_bootstrap_required",
+          "a fresh client requires an operator-signed authority checkpoint before coordination can be used",
+        );
+      }
+    }
+
     // A designation may move the authority only by explicit operator action;
     // a client state carrying a higher epoch than the designation is rollback.
     if (this.client.authority_epoch_high_water > this.designation.epoch) {
       throw new FederationError("federation_authority_rollback", "authority designation epoch is below the pinned client high-water");
     }
+    writeCoordinationClientState(this.node.stateRoot, this.client);
     this.node.setCoordinationHandler((message) => {
       this.handleMessage(message);
     });
@@ -2028,6 +2402,48 @@ export class FederationCoordinator {
         this.failPending(new FederationError("federation_revoked", "this node was revoked"));
       }
     });
+  }
+
+  private applyCheckpoint(checkpoint: CoordinationCheckpoint): void {
+    const hash = coordinationCheckpointHash(checkpoint);
+    const storedSeq = this.client.checkpoint_seq_high_water ?? 0;
+    const storedHash = this.client.checkpoint_hash ?? null;
+    if (storedSeq > 0) {
+      if (checkpoint.checkpoint_seq < storedSeq) {
+        throw new FederationError("federation_authority_checkpoint_rollback", "authority checkpoint sequence regressed");
+      }
+      if (checkpoint.checkpoint_seq === storedSeq) {
+        if (hash !== storedHash) {
+          throw new FederationError("federation_authority_checkpoint_rollback", "authority checkpoint hash differs at the same sequence");
+        }
+      } else if (checkpoint.checkpoint_seq !== storedSeq + 1
+        || checkpoint.previous_checkpoint_hash !== storedHash) {
+        throw new FederationError("federation_authority_checkpoint_rollback", "authority checkpoint chain continuity is broken");
+      }
+    }
+    // For a pre-7.4 client (observed high-water, no stored checkpoint) the
+    // operator-signed checkpoint is the first external anchor; for a fresh
+    // client it is the bootstrap anchor. Never lower a local high-water.
+    if (checkpoint.authority_epoch < this.client.authority_epoch_high_water) {
+      throw new FederationError("federation_authority_rollback", "authority checkpoint epoch regressed below the client high-water");
+    }
+    this.client.authority_epoch_high_water = Math.max(
+      this.client.authority_epoch_high_water,
+      checkpoint.authority_epoch,
+    );
+    for (const [resource, fence] of Object.entries(checkpoint.fence_high_water)) {
+      this.client.fence_high_water[resource] = Math.max(this.client.fence_high_water[resource] ?? 0, fence);
+    }
+    for (const [taskId, fence] of Object.entries(checkpoint.task_claim_fence_high_water)) {
+      this.client.task_claim_fence_high_water[taskId] = Math.max(
+        this.client.task_claim_fence_high_water[taskId] ?? 0,
+        fence,
+      );
+    }
+    if (checkpoint.checkpoint_seq >= storedSeq) {
+      this.client.checkpoint_seq_high_water = checkpoint.checkpoint_seq;
+      this.client.checkpoint_hash = hash;
+    }
   }
 
   private handleMessage(message: unknown): void {

@@ -311,10 +311,15 @@ than delivering a delayed grant later.
    or sign any grant; this is a trust anchor, not a Byzantine-fault-tolerant
    system.
 4. **Full snapshot rollback.** Clients that observed a higher epoch/fence reject
-   the rolled-back response. A brand-new client with no local high-water cannot
-   independently detect a full restore of an older authority snapshot. There is
-   no external monotonic witness; safety relies on the signed high-water chain
-   and operator discipline.
+   the rolled-back response. Phase 7.4.1 adds operator-signed checkpoints and
+   requires a fresh client to bootstrap from one before coordination is allowed;
+   see [phase-7.4-authority-recovery.md](phase-7.4-authority-recovery.md). A
+   rollback cannot be detected without an external trusted state: if the
+   operator supplies an old but valid checkpoint (or an attacker can replace
+   both the checkpoint and the client's local state), a new client can still be
+   bootstrapped to the older state. Safety therefore relies on the signed
+   high-water chain, checkpoint chain continuity and operator discipline; it is
+   not an external monotonic witness.
 5. **Single authority by design.** A compromised authority can issue valid
    grants/tasks for its workspace. Operator keys are the root of designation;
    their compromise is outside this protocol.

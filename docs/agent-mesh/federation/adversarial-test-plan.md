@@ -163,3 +163,15 @@ Real multi-machine S4 checks remain a separate release exercise; same-host loopb
 not presented as physical multi-machine evidence. See
 [phase-7.3-authority.md](phase-7.3-authority.md) for the authority model and residual
 risks. 7.4 is not started.
+## Phase 7.4.1 adversarial coverage (appended 2026-12-14)
+
+- New 14th suite `federation-checkpoint`: fresh-client bootstrap refusal, valid
+  operator checkpoint seeding, tampered/wrong-workspace/wrong-authority/
+  wrong-epoch/unpinned-operator refusal, contiguous checkpoint chain, rollback
+  and same-sequence fork rejection, designation epoch rollback, authority-change
+  re-bootstrap, and authority-node self-seeding from its durable ledger.
+- `check-federation-7.3.mjs` now also proves: fresh client without checkpoint
+  refuses coordination; CLI checkpoint verifies on a peer; corrupting authority.json
+  and deleting authority.json (with latch present) do not re-enable local WRITE;
+  `authority clear --confirm` removes designation/checkpoint/latch and only then
+  restores local-only WRITE.

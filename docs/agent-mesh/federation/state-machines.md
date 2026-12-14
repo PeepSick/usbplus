@@ -160,3 +160,17 @@ The mesh labels every distributed lock `enforcement: "advisory"` because it does
 intercept arbitrary real-resource writes. A local daemon in a workspace with a valid
 authority designation refuses local WRITE/EXCLUSIVE locks. This is a fail-closed
 namespace guard, not an OS-level fence.
+## 10. Phase 7.4.1 authority bootstrap/checkpoint states (appended 2026-12-14)
+
+- Fresh remote coordinator: `NO_HIGH_WATER -> (no checkpoint) BOUNDARY_REFUSED`
+  (`federation_authority_bootstrap_required`); `NO_HIGH_WATER -> (valid
+  operator checkpoint) BOOTSTRAPPED`, pinning epoch/fence/task high-water and
+  checkpoint sequence/hash.
+- Existing client: `OBSERVED -> (checkpoint seq == stored && hash matches)
+  OBSERVED`; `OBSERVED -> (seq < stored or same-seq fork or broken link)
+  CHECKPOINT_ROLLBACK_REFUSED`; `OBSERVED -> (next linked seq) OBSERVED`.
+- Authority node: `FRESH_AUTHORITY -> seeded from own durable ledger`, no
+  external checkpoint required.
+- Local designation: `DESIGNATED(latch) -> delete/corrupt authority.json ->
+  LATCH_HELD (local WRITE still refused) -> authority clear --confirm ->
+  LOCAL_ONLY`. A latch is never removed by deleting only the designation file.

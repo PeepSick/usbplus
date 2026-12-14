@@ -26,7 +26,7 @@ gate from the product requirements.
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
 | [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
-| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes** (7.4 not started): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
+| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
@@ -101,3 +101,10 @@ authority failover, quorum, global ordering or exactly-once claim. Distributed l
 labelled advisory unless a real resource adapter enforces the fence. See
 [federation/phase-7.3-authority.md](federation/phase-7.3-authority.md). Phase 7.4 is not
 started; earlier phase-accurate "not started" lines remain as history.
+## Phase 7.4 progress (appended 2026-12-14)
+
+Phase 7.4 hardening is in progress, not a final release. 7.4.1 adds operator-signed
+authority checkpoints, safe fresh-client bootstrap, checkpoint-chain/epoch continuity,
+a deletion/corruption-resistant local latch and an explicit local-only downgrade.
+See [federation/phase-7.4-authority-recovery.md](federation/phase-7.4-authority-recovery.md).
+Phase 8 is not started; final federation release requires separate approval.

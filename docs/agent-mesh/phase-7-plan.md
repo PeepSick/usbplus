@@ -157,5 +157,5 @@ the 13-suite adversarial runner with 0 skips), and the evidence bundle under
 `evidence/federation/2026-12-14-7.3/`. Distributed locks are explicitly advisory until a
 real resource adapter enforces the fence.
 
-Phase 7.4 has not started. The older "7.3 not started" wording in section 11 is retained
+Phase 7.4 hardening is in progress: 7.4.1 authority recovery is implemented. The older "7.3 not started" wording in section 11 is retained
 as the status at the time of the 7.1/7.2 appends.

@@ -2,7 +2,7 @@
   "schema": "usb-mesh-evidence-checksums/v1",
   "algorithm": "sha256",
   "files": {
-    "evidence.json": "804fea9921ec6c72abc60208f7674ba589a67e24244cb84f9363aee45aa96438",
-    "README.md": "eda7ec849025586b3e30d5739e07a00f0594aad57b2e9c7dc7a910703c8e7662"
+    "evidence.json": "f02d165fb407c40e10407ed5362022cf5f1a1c106e9fd8fe3ca870e6ef89bc5a",
+    "README.md": "388dab6ec6008fa20e6eecf771bb2f30b15662a243e0ca1eeece2b1ea84cb424"
   }
 }
