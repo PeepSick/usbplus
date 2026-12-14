@@ -174,3 +174,16 @@ Guarantees remain explicit: single designated authority, durable monotonic fenci
 the stated rollback limitation, signed request/response, idempotent retry and fail-closed
 partition behavior. No global ordering, exactly-once execution, automatic failover or
 Byzantine consensus is claimed.
+## 12. Phase 7.4.1 authority recovery failure semantics (appended 2026-12-14)
+
+| Failure | Behavior |
+|---|---|
+| Fresh client without checkpoint | coordination refused with `federation_authority_bootstrap_required`; no authority request is sent |
+| Checkpoint tampered/wrong workspace/wrong authority/wrong epoch/unpinned operator | refused (`federation_authority_checkpoint_invalid`, `federation_workspace_mismatch`, `federation_operator_not_authorized`, `federation_authority_epoch_mismatch`) |
+| Checkpoint sequence regression or same-sequence fork | `federation_authority_checkpoint_rollback`; local high-water is never lowered |
+| Broken checkpoint link (`previous_checkpoint_hash`) | `federation_authority_checkpoint_rollback` |
+| Authority re-designation without a new checkpoint | `federation_authority_bootstrap_required` |
+| Designation file deleted or corrupted | latch still reserves local WRITE; daemon remains fail-closed |
+| Explicit `authority clear --confirm` | designation, checkpoint and latch removed; local-only WRITE allowed after daemon restart; other nodes are not notified |
+| Full snapshot rollback + old valid checkpoint + fresh client | indistinguishable from a legitimate fresh bootstrap; documented external-state limitation |
+| Authority node self-bootstrap | seeds from its own durable ledger; no external checkpoint required |

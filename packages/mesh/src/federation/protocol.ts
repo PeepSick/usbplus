@@ -36,6 +36,7 @@ export const FEDERATION_COORDINATION_LEDGER_SCHEMA = "usb-mesh-coordination-ledg
 export const FEDERATION_COORDINATION_CACHE_SCHEMA = "usb-mesh-coordination-cache/v1";
 export const FEDERATION_COORDINATION_GRANT_SCHEMA = "usb-mesh-coordination-lock-grant/v1";
 export const FEDERATION_COORDINATION_OPERATOR_SCOPE_SCHEMA = "usb-mesh-coordination-operator-scope/v1";
+export const FEDERATION_COORDINATION_CHECKPOINT_SCHEMA = "usb-mesh-coordination-checkpoint/v1";
 export const FEDERATION_COORDINATION_REQUEST_ID_RE = /^cr_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_COORDINATION_TASK_ID_RE = /^task_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_COORDINATION_ATTEMPT_ID_RE = /^att_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -138,6 +139,9 @@ export type FederationErrorCode =
   | "federation_authority_unavailable"
   | "federation_authority_rollback"
   | "federation_authority_epoch_mismatch"
+  | "federation_authority_bootstrap_required"
+  | "federation_authority_checkpoint_invalid"
+  | "federation_authority_checkpoint_rollback"
   | "federation_lock_authority_required"
   | "federation_lock_conflict"
   | "federation_lock_denied"

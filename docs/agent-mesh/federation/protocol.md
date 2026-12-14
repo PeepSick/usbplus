@@ -458,3 +458,17 @@ task registry vocabulary is unchanged). Stable error codes added in 7.3 include
 
 **7.4 is not started.** 7.3 is same-host loopback evidence, not physical multi-machine
 validation; no automatic failover, quorum, global ordering or exactly-once claim exists.
+### 12.4 Phase 7.4.1 authority checkpoint extension
+
+`usb-mesh-coordination-checkpoint/v1` is an operator-signed statement of
+`{workspace, authority_node_id, authority_public_key, authority_epoch,
+checkpoint_seq, previous_checkpoint_hash, fence_high_water,
+lease_generation_high_water, task_claim_fence_high_water, clock_ms, issued_at,
+nonce, operator_id, operator_public_key, signature}`. It is not a relay frame and
+the relay never supplies or validates it. Fresh clients require a verified
+checkpoint before coordination is allowed (`federation_authority_bootstrap_required`);
+clients that already observed high-water continue under the 7.3 rules. A client
+rejects checkpoint sequence regression, same-sequence forks and broken
+`previous_checkpoint_hash` links (`federation_authority_checkpoint_rollback`).
+See phase-7.4-authority-recovery.md for the full recovery procedure and the
+external-state limitation.

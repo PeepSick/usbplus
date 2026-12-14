@@ -1170,6 +1170,6 @@ main()
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);
     console.log("  note     real relay + real node daemons on loopback (same host, NOT physical multi-machine).");
     console.log("           per-origin ordering only; at-least-once delivery; no global order / exactly-once claim.");
-    console.log("           7.3 (distributed locks/tasks) is implemented in its own suite; 7.4 not started.");
+    console.log("           7.3 (distributed locks/tasks) is implemented in its own suite; 7.4 hardening in progress.");
     process.exitCode = failures.length === 0 ? 0 : 1;
   });

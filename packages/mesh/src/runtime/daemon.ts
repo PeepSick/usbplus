@@ -301,8 +301,22 @@ export class MeshDaemon implements DaemonHandle {
       : path.dirname(this.stateDir);
     let coordinationDesignated = false;
     try {
-      const authorityFile = path.join(federationRoot, "federation", "coordination", "authority.json");
-      if (fs.existsSync(authorityFile)) {
+      const coordinationDir = path.join(federationRoot, "federation", "coordination");
+      const authorityFile = path.join(coordinationDir, "authority.json");
+      const latchFile = path.join(coordinationDir, "authority.latch");
+      // The latch is written when the designation is installed and survives
+      // accidental/attacker deletion of authority.json. It keeps local WRITE
+      // reserved until the operator explicitly clears the coordination
+      // designation (authority clear removes both files).
+      if (fs.existsSync(latchFile)) {
+        try {
+          const latch = JSON.parse(fs.readFileSync(latchFile, "utf8")) as { workspace_id?: unknown };
+          coordinationDesignated = latch?.workspace_id === undefined || latch.workspace_id === this.workspaceId;
+        } catch {
+          coordinationDesignated = true;
+        }
+      }
+      if (!coordinationDesignated && fs.existsSync(authorityFile)) {
         // A corrupt local designation fails closed (local WRITE reserved); a
         // valid designation for another workspace does not affect this one.
         try {

@@ -1,6 +1,6 @@
 {
   "schema": "usb-mesh-federation-7.3-evidence/v1",
-  "generated_at": "2026-12-14T17:58:20.544Z",
+  "generated_at": "2026-12-14T19:21:11.557Z",
   "runtime_observed": true,
   "workspace_id": "ws_01J0000000000000000000000C",
   "topology": {
@@ -14,16 +14,18 @@
     "note": "Same-host loopback evidence only; two real hosts remain a separate release exercise."
   },
   "authority": {
-    "authority_node_id": "usb-mesh-node:CPBJWU6YZYPCGPDPCSWDRJBL2XGRPEB6WBSAUJNKSMO6BUE2JPVQ",
+    "authority_node_id": "usb-mesh-node:37XI54L6GHBH4YS45BZ4FTILHKRM4WR2YHJYZLR26TCIM3NCRKTA",
     "node_ids": {
-      "a": "usb-mesh-node:CPBJWU6YZYPCGPDPCSWDRJBL2XGRPEB6WBSAUJNKSMO6BUE2JPVQ",
-      "b": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
-      "c": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA"
+      "a": "usb-mesh-node:37XI54L6GHBH4YS45BZ4FTILHKRM4WR2YHJYZLR26TCIM3NCRKTA",
+      "b": "usb-mesh-node:B5E4VIHGF3OPAJOO726ASB3QUIQDYAAAD2OOMCTYYCEK2CVHHZAA",
+      "c": "usb-mesh-node:QM3RKUIQNGRTENOXEKL7GHYJ6H6DSI25MR6GURYG3F6AYEMFL62Q"
     },
-    "operator_id": "usb-mesh-operator:EF37FIOYEE6HJJ5T25HQ6XHAVBNNI3QPYSYLXNGR6YIFK653RHJA",
+    "operator_id": "usb-mesh-operator:SXURZHNQEESEVTHYOIMIIQW55EXYR2SU2FIXMPOFB3EJH67TFNHQ",
     "operator_key_distinct_from_node_key": true,
     "authority_epoch": 1,
     "designation_verified_on_peer": true,
+    "bootstrap_checkpoint_seq": 1,
+    "bootstrap_checkpoint_verified_on_peer": true,
     "relay_is_transport_only": true,
     "automatic_failover": false,
     "quorum": false,
@@ -31,7 +33,7 @@
     "exactly_once_claim": false
   },
   "locks": {
-    "winner_node_id": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
+    "winner_node_id": "usb-mesh-node:B5E4VIHGF3OPAJOO726ASB3QUIQDYAAAD2OOMCTYYCEK2CVHHZAA",
     "winner_agent_id": "agent-b",
     "canonical_resource_id": "file:src/evidence-lock.ts",
     "mode": "WRITE",
@@ -41,10 +43,10 @@
     "alias_conflict_code": "federation_lock_conflict",
     "renew_kept_fence": true,
     "replacement_fence": 2,
-    "replacement_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA"
+    "replacement_node_id": "usb-mesh-node:QM3RKUIQNGRTENOXEKL7GHYJ6H6DSI25MR6GURYG3F6AYEMFL62Q"
   },
   "tasks": {
-    "task_id": "task_01M9TV8XXWF7VWAE29B1QN9SH6",
+    "task_id": "task_01M9V00MEW5K4CV7ZZJ7442G2Q",
     "states": [
       "CREATED",
       "ASSIGNED",
@@ -53,11 +55,11 @@
       "IN_PROGRESS",
       "COMPLETED"
     ],
-    "attempt_id": "att_01M9TV8XZ1AKN8QAGYDQ3C0MRD",
+    "attempt_id": "att_01M9V00MFV5976VY6W472NYN8G",
     "claim_fence": 1,
     "assignment_is_not_execution_permission": true,
     "irreversible": {
-      "task_id": "task_01M9TV8Y0RZ8WZDJ5YPE8JMZ31",
+      "task_id": "task_01M9V00MHDC1C5T2GHFH99FK7N",
       "state_after_lease_expiry": "UNKNOWN",
       "reconciliation_required": true,
       "reclaim_refusal_code": "federation_task_invalid_transition",
@@ -72,21 +74,21 @@
   },
   "asymmetric_partition": {
     "isolated_holder_fence": 1,
-    "winner_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA",
+    "winner_node_id": "usb-mesh-node:QM3RKUIQNGRTENOXEKL7GHYJ6H6DSI25MR6GURYG3F6AYEMFL62Q",
     "winner_fence": 2,
     "reconnect_active_lock_ids": [
-      "lck_01M9TV963V1EMBJ3TV0FSAJJHR"
+      "lck_01M9V00WM7DJM7H5D74DF40XPN"
     ],
     "expired_holder_lock_present_after_reconnect": false,
     "stale_renew_refusal_code": "federation_lock_expired"
   },
   "revocation": {
-    "revoked_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA",
+    "revoked_node_id": "usb-mesh-node:QM3RKUIQNGRTENOXEKL7GHYJ6H6DSI25MR6GURYG3F6AYEMFL62Q",
     "operator_revoke_accepted": true,
     "revoked_node_state": "REVOKED",
-    "revoked_lease_id": "lck_01M9TV965FT8PWEYS47N0ZSYB1",
+    "revoked_lease_id": "lck_01M9V00WNTJ9QFFYTH59G2R48Z",
     "revoked_lease_fence": 1,
-    "next_holder_node_id": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
+    "next_holder_node_id": "usb-mesh-node:B5E4VIHGF3OPAJOO726ASB3QUIQDYAAAD2OOMCTYYCEK2CVHHZAA",
     "next_fence": 2,
     "revoked_renew_refusal_code": "federation_revoked"
   },
@@ -105,7 +107,7 @@
   "limitations": [
     "All locks are advisory unless a real resource adapter enforces the fence; the mesh does not intercept arbitrary real-resource writes.",
     "No automatic authority failover, quorum or Byzantine consensus exists.",
-    "A full authority snapshot rollback is detectable only by clients that already observed a higher epoch/fence.",
+    "A full authority snapshot rollback is rejected by clients with a higher epoch/fence high-water; a fresh client requires an operator-signed checkpoint. Without external trusted freshness an old but valid checkpoint can still bootstrap a rolled-back state.",
     "Lease expiry trusts the authority host clock with a persisted monotonic floor.",
     "Same-host loopback is not physical multi-machine validation.",
     "No global ordering or exactly-once execution claim."

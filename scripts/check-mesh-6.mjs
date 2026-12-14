@@ -982,6 +982,8 @@ async function main() {
         && federation73Body?.authority?.global_ordering_claim === false
         && federation73Body?.authority?.exactly_once_claim === false
         && federation73Body?.authority?.designation_verified_on_peer === true
+        && federation73Body?.authority?.bootstrap_checkpoint_seq === 1
+        && federation73Body?.authority?.bootstrap_checkpoint_verified_on_peer === true
         && federation73Body?.locks?.enforcement === "advisory"
         && federation73Body?.locks?.alias_conflict_code === "federation_lock_conflict"
         && federation73Body?.locks?.renew_kept_fence === true

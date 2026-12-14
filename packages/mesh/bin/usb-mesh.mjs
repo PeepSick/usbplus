@@ -164,7 +164,14 @@ const USAGE = `usage: usb mesh <command> [options]
                           lock/task authority; copy authority.json to each node
                           (peers verify it against pinned operator keys)
   federation authority status [--root DIR] [--json]
-                          show the local designation and whether it verifies
+                          show the local designation/latch and whether it verifies
+  federation authority checkpoint [--out FILE] [--seq N] [--root DIR] [--json]
+                          sign an operator checkpoint of the authority fence/epoch
+                          high-water; required to bootstrap a brand-new client
+  federation authority clear --confirm [--root DIR] [--json]
+                          explicit operator downgrade to local-only: removes the
+                          designation, checkpoint and latch (deleting only
+                          authority.json does NOT re-enable local WRITE locks)
   federation up [--root DIR] [--reconnect-base-ms N] [--reconnect-max-ms N]
           [--exit-after-ms N] [--json]
                           run the federation node daemon (relay link + 7.2 event
@@ -286,6 +293,8 @@ function parseArgs(argv) {
     "--reconnect-max-ms",
     "--freshness-max-age-ms",
     "--epoch",
+    "--out",
+    "--seq",
     "--tls-ca",
     "--tls-cert",
     "--tls-key",
@@ -299,6 +308,7 @@ function parseArgs(argv) {
     "--sent",
     "--reassign",
     "--allow-degraded",
+    "--confirm",
   ]);
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -1882,6 +1892,7 @@ async function commandFederation(flags) {
       const body = {
         configured: raw !== null,
         verified: verified !== null,
+        latched: runtime.readCoordinationAuthorityLatch(stateRoot) !== null,
         designation: verified?.designation ?? null,
         error,
         workspace_id: state.workspace_id,
@@ -1891,14 +1902,112 @@ async function commandFederation(flags) {
         return;
       }
       if (!body.configured) {
-        process.stdout.write("no coordination authority designation in this state root\n");
+        process.stdout.write(`no coordination authority designation in this state root${body.latched ? " (latch present, local WRITE stays reserved)" : ""}\n`);
         return;
       }
-      process.stdout.write(`authority ${body.designation?.authority_node_id ?? "(unverified)"} verified=${body.verified}\n`);
+      process.stdout.write(`authority ${body.designation?.authority_node_id ?? "(unverified)"} verified=${body.verified} latched=${body.latched}\n`);
       if (error) process.stdout.write(`  error ${error}\n`);
       return;
     }
-    fail(`unknown authority command ${sub}; expected set|status`);
+    if (sub === "checkpoint") {
+      if (!node.operator) fail("authority checkpoint needs an operator key; run federation operator-init");
+      let loaded;
+      try {
+        loaded = runtime.loadCoordinationDesignation(node, state.workspace_id, Date.now());
+      } catch (cause) {
+        fail(cause instanceof Error ? cause.message : "authority designation does not verify");
+      }
+      if (!loaded || loaded.designation.authority_node_id !== node.identity.node_id) {
+        fail("checkpoint must be exported on the designated authority node");
+      }
+      const paths = runtime.coordinationPaths(stateRoot);
+      const ledger = fs.existsSync(paths.ledger)
+        ? JSON.parse(fs.readFileSync(paths.ledger, "utf8"))
+        : null;
+      if (!ledger) fail("authority ledger does not exist yet; start the authority once before exporting a checkpoint");
+      const operatorAuthorized = (publicKey) => node.operator.public_key === publicKey
+        || state.operator_keys.some((entry) => entry.public_key === publicKey && entry.workspace_id === state.workspace_id);
+      const rawCheckpoint = runtime.readCoordinationCheckpointConfig(stateRoot);
+      let checkpointSeq = flags.seq === undefined ? 1 : Number(flags.seq);
+      let previousCheckpointHash = null;
+      if (rawCheckpoint !== null) {
+        const verifiedCheckpoint = runtime.verifyCoordinationCheckpoint(rawCheckpoint, {
+          expectedWorkspaceId: state.workspace_id,
+          expectedAuthorityNodeId: node.identity.node_id,
+          expectedAuthorityPublicKey: node.identity.public_key,
+          expectedAuthorityEpoch: loaded.designation.epoch,
+          isOperatorAuthorized: operatorAuthorized,
+        });
+        if (!verifiedCheckpoint.ok || !verifiedCheckpoint.checkpoint) {
+          fail(`existing checkpoint does not verify: ${verifiedCheckpoint.detail}`);
+        }
+        const existingCheckpoint = verifiedCheckpoint.checkpoint;
+        const nextSeq = existingCheckpoint.checkpoint_seq + 1;
+        if (flags.seq !== undefined && checkpointSeq !== nextSeq) {
+          fail(`--seq must be the next checkpoint sequence ${nextSeq} to preserve chain continuity`);
+        }
+        checkpointSeq = nextSeq;
+        previousCheckpointHash = runtime.coordinationCheckpointHash(existingCheckpoint);
+      }
+      if (!Number.isSafeInteger(checkpointSeq) || checkpointSeq < 1) fail("--seq must be a positive integer");
+      const checkpoint = runtime.createCoordinationCheckpointFromLedger({
+        ledger,
+        authorityPublicKey: node.identity.public_key,
+        operator: node.operator,
+        checkpointSeq,
+        previousCheckpointHash,
+        now: Date.now(),
+      });
+      // Always advance the local chain head; --out additionally copies the
+      // signed checkpoint to the requested file. Otherwise repeated exports
+      // using --out would reuse checkpoint_seq=1 with a different hash.
+      const chainHeadFile = runtime.writeCoordinationCheckpointConfig(stateRoot, checkpoint);
+      let file = chainHeadFile;
+      if (flags.out !== undefined) {
+        const outFile = path.resolve(flags.out);
+        if (outFile !== path.resolve(chainHeadFile)) {
+          fs.mkdirSync(path.dirname(outFile), { recursive: true });
+          runtime.atomicWriteFile0600(outFile, `${JSON.stringify(checkpoint, null, 2)}\n`);
+        }
+        file = outFile;
+      }
+      const body = {
+        checkpoint: true,
+        file,
+        checkpoint_seq: checkpointSeq,
+        previous_checkpoint_hash: previousCheckpointHash,
+        checkpoint_hash: runtime.coordinationCheckpointHash(checkpoint),
+        authority_node_id: node.identity.node_id,
+        authority_epoch: checkpoint.authority_epoch,
+        resource_fences: Object.keys(checkpoint.fence_high_water).length,
+        task_claim_fences: Object.keys(checkpoint.task_claim_fence_high_water).length,
+        operator_id: node.operator.operator_id,
+        next: "copy checkpoint.json to every client that has never observed this authority; clients pin the checkpoint chain",
+      };
+      if (flags.json) {
+        print(body, true);
+        return;
+      }
+      process.stdout.write(`checkpoint ${checkpointSeq} signed by operator ${node.operator.operator_id}\n`);
+      process.stdout.write(`  file     ${file}\n`);
+      process.stdout.write(`  hash     ${body.checkpoint_hash}\n`);
+      process.stdout.write("  copy it to fresh clients; they verify the operator signature and pin the fence/epoch high-water\n");
+      return;
+    }
+    if (sub === "clear") {
+      if (flags.confirm !== true) fail("authority clear requires --confirm (explicit local-only downgrade)");
+      if (!node.operator) fail("authority clear needs the operator key to be present; this is not an accidental/deletion path");
+      const result = runtime.clearCoordinationAuthorityConfig(stateRoot);
+      const body = { cleared: true, removed: result.removed, workspace_id: state.workspace_id, local_only: true };
+      if (flags.json) {
+        print(body, true);
+        return;
+      }
+      process.stdout.write(`cleared coordination designation (${result.removed.length} file(s)); restart local daemons to allow local WRITE locks\n`);
+      process.stdout.write("  this is an explicit operator downgrade; other federated nodes are not notified\n");
+      return;
+    }
+    fail(`unknown authority command ${sub}; expected set|status|checkpoint|clear`);
   }
 
   if (action === "up") {

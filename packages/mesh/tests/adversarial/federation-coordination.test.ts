@@ -745,6 +745,22 @@ describe("idempotent delivery and partition fail-closed", () => {
     const remoteAuthority = fakeNode(env.authorityIdentity, tempRoot(), clock);
     void remoteAuthority;
     const caller = fakeNode(env.nodeB, root, clock);
+    // Existing 7.3-era client with local high-water may operate without a new
+    // checkpoint (backward compatibility); it still fails closed when the
+    // authority is unreachable.
+    writeCoordinationClientState(root, {
+      schema: "usb-mesh-coordination-cache/v1",
+      workspace_id: WORKSPACE,
+      node_id: env.nodeB.node_id,
+      authority_node_id: env.authorityIdentity.node_id,
+      next_request_seq: 1,
+      authority_epoch_high_water: 1,
+      fence_high_water: {},
+      task_claim_fence_high_water: {},
+      last_sync_at: null,
+      checkpoint_seq_high_water: 0,
+      checkpoint_hash: null,
+    });
     const coordinator = new FederationCoordinator({
       node: caller,
       workspaceId: WORKSPACE,

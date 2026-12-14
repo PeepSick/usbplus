@@ -621,6 +621,47 @@ async function main() {
   artifacts.daemons.push({ child: authorityChild, root: nodeA });
   await waitFor(() => status(nodeA)?.runtime?.connected, 20_000, "authority daemon connected");
 
+  // Phase 7.4 safe bootstrap: a fresh client with no observed epoch/fence
+  // refuses coordination until the operator supplies a signed checkpoint.
+  let bootstrapCode = null;
+  try {
+    new mesh.FederationCoordinator({
+      node: nodeBInstance,
+      workspaceId: WORKSPACE,
+      designation: realDesignation,
+      now: () => Date.now(),
+      timeoutMs: 5_000,
+    });
+  } catch (error) {
+    bootstrapCode = error instanceof mesh.FederationError ? error.code : "unexpected";
+  }
+  check("a fresh client without an operator checkpoint refuses coordination (safe bootstrap)", bootstrapCode === "federation_authority_bootstrap_required");
+  const checkpointCliPath = path.join(sandbox, "checkpoint-cli.json");
+  const checkpointCli = runCli([
+    "federation", "authority", "checkpoint", "--root", nodeA, "--out", checkpointCliPath, "--json",
+  ]);
+  const checkpointCliBody = checkpointCli.status === 0 ? JSON.parse(checkpointCli.stdout) : null;
+  const checkpoint = checkpointCli.status === 0 ? readJson(checkpointCliPath) : null;
+  check("CLI exports an operator-signed authority checkpoint from the designated node", checkpointCli.status === 0
+    && checkpointCliBody?.checkpoint_seq === 1 && checkpoint?.checkpoint_seq === 1
+    && typeof checkpoint?.signature === "string");
+  const checkpointOnB = mesh.verifyCoordinationCheckpoint(checkpoint, {
+    expectedWorkspaceId: WORKSPACE,
+    expectedAuthorityNodeId: infoA.node_id,
+    expectedAuthorityPublicKey: mesh.loadNodeIdentity(nodeA).public_key,
+    expectedAuthorityEpoch: realDesignation.epoch,
+    isOperatorAuthorized: (publicKey) => {
+      const state = new mesh.FederationStateStore(nodeB, infoB.node_id).load();
+      return state?.operator_keys.some((entry) => entry.public_key === publicKey) === true;
+    },
+  });
+  check("the operator-signed authority checkpoint verifies on a peer against pinned operator keys", checkpointOnB.ok === true
+    && checkpointOnB.checkpoint.checkpoint_seq === 1
+    && checkpointOnB.checkpoint.authority_epoch === realDesignation.epoch);
+  for (const nodeRoot of [nodeB, nodeC]) {
+    mesh.writeCoordinationCheckpointConfig(nodeRoot, checkpoint);
+  }
+
   const coordinatorB = new mesh.FederationCoordinator({
     node: nodeBInstance,
     workspaceId: WORKSPACE,
@@ -813,6 +854,52 @@ async function main() {
     && revokedRenew.code === "federation_revoked");
   await coordinatorB.releaseLock({ resource: revokeResource, lockId: afterRevocation.lock.lock_id, agentId: "agent-b" });
 
+  // Phase 7.4 designation deletion/modification/downgrade attacks: a local
+  // latch (written with the designation) keeps local WRITE reserved after the
+  // designation file is corrupted or deleted. Only an explicit operator
+  // `authority clear --confirm` re-enables local-only WRITE locks.
+  const authorityFilePath = path.join(nodeB, "federation", "coordination", "authority.json");
+  const latchFilePath = path.join(nodeB, "federation", "coordination", "authority.latch");
+  check("the local coordination latch is present alongside the designation", fs.existsSync(latchFilePath));
+  const originalAuthorityFile = fs.readFileSync(authorityFilePath);
+  const runLocalWriteAttempt = async (label) => {
+    const daemon = await mesh.startDaemon({ stateRoot: nodeB, workspaceId: WORKSPACE, heartbeatSweepMs: 250 });
+    artifacts.localDaemons.push(daemon);
+    const client = await MeshClient.connect({
+      stateDir: path.join(nodeB, WORKSPACE),
+      identity: mesh.generateIdentity(),
+      displayName: `simulated local client (${label})`,
+    });
+    artifacts.localClients.push(client);
+    let refusal = null;
+    let grant = null;
+    try {
+      grant = await client.lock("file:src/local-latch.ts", { mode: "WRITE", leaseMs: 60_000 });
+    } catch (error) {
+      refusal = error;
+    }
+    await client.unlock("file:src/local-latch.ts").catch(() => undefined);
+    await client.close().catch(() => undefined);
+    await daemon.stop().catch(() => undefined);
+    return { refusal, grant };
+  };
+  fs.writeFileSync(authorityFilePath, "{corrupt-authority-json");
+  const modifiedAttempt = await runLocalWriteAttempt("corrupt designation");
+  check("corrupting authority.json does not re-enable a local WRITE lock", modifiedAttempt.refusal !== null
+    && modifiedAttempt.grant === null && String(modifiedAttempt.refusal.message).includes("federation_lock_authority_required"));
+  fs.writeFileSync(authorityFilePath, originalAuthorityFile);
+  fs.unlinkSync(authorityFilePath);
+  const deletedAttempt = await runLocalWriteAttempt("deleted designation");
+  check("deleting authority.json does not re-enable a local WRITE lock while the latch survives", deletedAttempt.refusal !== null
+    && deletedAttempt.grant === null && String(deletedAttempt.refusal.message).includes("federation_lock_authority_required"));
+  const clear = runCli(["federation", "authority", "clear", "--root", nodeB, "--confirm", "--json"]);
+  const clearBody = clear.status === 0 ? JSON.parse(clear.stdout) : null;
+  check("explicit operator authority clear removes the designation, checkpoint and latch", clear.status === 0
+    && clearBody?.local_only === true && !fs.existsSync(latchFilePath) && !fs.existsSync(authorityFilePath));
+  const clearedAttempt = await runLocalWriteAttempt("explicit local-only downgrade");
+  check("after explicit operator clear, local-only WRITE locks work again", clearedAttempt.refusal === null
+    && clearedAttempt.grant?.lock?.lock_mode === "WRITE");
+
   // Secret scan: no private keys or authorization tokens in captured logs/status.
   const combinedLogs = artifacts.children.map((child) => child.stdoutText).join("\n");
   check("logs and status contain no private keys or operator/key tokens",
@@ -857,6 +944,6 @@ main()
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);
     console.log("  note     real relay + authority daemon + node clients on loopback (same host, NOT physical multi-machine).");
     console.log("           no automatic failure failover; fencing is advisory unless a real resource adapter enforces it;");
-    console.log("           no global ordering / exactly-once claim. Phase 7.4 is not started.");
+    console.log("           no global ordering / exactly-once claim. Phase 7.4 hardening is in progress (no final release).");
     process.exitCode = failures.length === 0 ? 0 : 1;
   });
