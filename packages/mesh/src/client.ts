@@ -536,7 +536,7 @@ export class MeshClient {
   /** Presence heartbeat over the real WebSocket transport. */
   async heartbeat(state: PresenceState = "ONLINE"): Promise<HeartbeatResponse> {
     if (this.closed) throw new Error("mesh client is closed");
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<HeartbeatResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.heartbeatWaiter = null;
         this.heartbeatReject = null;
@@ -553,6 +553,12 @@ export class MeshClient {
       };
       this.socket.send(JSON.stringify({ frame: "heartbeat", presence_state: state }));
     });
+    // A daemon error frame can arrive while the caller is already tearing the
+    // test/daemon down and no longer observes this promise. Mark it handled so a
+    // late `session_disconnected` is not an unhandled rejection that crashes the
+    // process; callers that await it still receive the rejection.
+    promise.catch(() => undefined);
+    return promise;
   }
 
   /** Send one signed envelope over the live socket. */
