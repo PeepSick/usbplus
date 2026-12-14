@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/coordination-response.json",
+  "title": "usb-mesh-coordination-response/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "request_id", "request_seq", "workspace_id", "authority_node_id",
+    "requester_node_id", "action", "ok", "result", "error", "authority_epoch",
+    "issued_at", "protocol_version", "signature"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-coordination-response/v1" },
+    "request_id": { "type": "string", "pattern": "^cr_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "request_seq": { "type": "integer", "minimum": 1 },
+    "workspace_id": { "type": "string", "pattern": "^ws_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "authority_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "requester_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "action": { "type": "string" },
+    "ok": { "type": "boolean" },
+    "result": { "type": ["object", "null"] },
+    "error": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["code", "detail"],
+      "properties": {
+        "code": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "authority_epoch": { "type": "integer", "minimum": 0 },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "protocol_version": { "const": "usb-mesh-federation/v1" },
+    "signature": {
+      "type": "object", "additionalProperties": false,
+      "required": ["alg", "key_id", "value"],
+      "properties": {
+        "alg": { "const": "Ed25519" },
+        "key_id": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    }
+  }
+}

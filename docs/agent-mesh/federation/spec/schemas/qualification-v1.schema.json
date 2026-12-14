@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/qualification.json",
+  "title": "usb-mesh-federation-qualification/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "generated_at", "evidence_kind", "fixture", "classification",
+    "hosts", "relay", "scenarios", "secrets", "collected_by"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-federation-qualification/v1" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "evidence_kind": { "enum": ["runtime_observed", "fixture"] },
+    "fixture": { "type": "boolean" },
+    "classification": {
+      "enum": ["same_host_loopback", "container_single_host", "independent_hosts", "physical_multi_machine"]
+    },
+    "hosts": {
+      "type": "array", "minItems": 3,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": [
+          "host_id", "host_fingerprint", "os", "os_version", "arch",
+          "non_loopback_address", "node_id", "node_key_fingerprint"
+        ],
+        "properties": {
+          "host_id": { "type": "string" },
+          "host_fingerprint": { "type": "string" },
+          "os": { "type": "string" },
+          "os_version": { "type": "string" },
+          "arch": { "type": "string" },
+          "non_loopback_address": { "type": "string" },
+          "node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+          "node_key_fingerprint": { "type": "string" }
+        }
+      }
+    },
+    "relay": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relay_url", "relay_host_id", "relay_host_fingerprint"],
+      "properties": {
+        "relay_url": { "type": "string", "pattern": "^wss://" },
+        "relay_host_id": { "type": "string" },
+        "relay_host_fingerprint": { "type": "string" }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "status", "runtime_observed", "observed_at", "summary", "evidence_refs"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "enum": ["PASS", "FAIL", "NOT_RUN"] },
+          "runtime_observed": { "type": "boolean" },
+          "observed_at": { "type": "string", "format": "date-time" },
+          "summary": { "type": "string" },
+          "evidence_refs": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "secrets": {
+      "type": "object", "additionalProperties": false,
+      "required": ["private_keys_in_bundle", "tokens_in_bundle", "pairing_codes_in_bundle"],
+      "properties": {
+        "private_keys_in_bundle": { "type": "boolean" },
+        "tokens_in_bundle": { "type": "boolean" },
+        "pairing_codes_in_bundle": { "type": "boolean" }
+      }
+    },
+    "collected_by": { "type": "string" },
+    "notes": { "type": "string" }
+  }
+}

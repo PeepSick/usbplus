@@ -53,9 +53,14 @@ The following are in scope:
 
 - `@peepsick/usb-cli`
 - `@peepsick/usb-sdk`
+- `@peepsick/usb-mesh` and `@peepsick/usb-mesh-relay` (Agent Mesh federation)
 - `usbplus.peepsicklabs.com` website and API
 - Install scripts served by `/api/install`
 - MCP server endpoint `/api/mcp`
+
+For Agent Mesh federation vulnerabilities, follow
+[`docs/agent-mesh/federation/spec/security-disclosure.md`](docs/agent-mesh/federation/spec/security-disclosure.md)
+in addition to this policy.
 
 ## Out of Scope
 

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/destination-receipt.json",
+  "title": "usb-mesh-federation-receipt/v1 (destination)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "kind", "receipt_for", "batch_id", "workspace_id", "origin_node_id",
+    "origin_seq", "applied_seq", "recipient_node_id", "protocol_version", "created_at", "signature"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-federation-receipt/v1" },
+    "kind": { "const": "destination" },
+    "receipt_for": { "type": "string" },
+    "batch_id": { "type": "string", "pattern": "^fb_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "workspace_id": { "type": "string", "pattern": "^ws_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "origin_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "origin_seq": { "type": "integer", "minimum": 1 },
+    "applied_seq": { "type": "integer", "minimum": 0 },
+    "recipient_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "protocol_version": { "const": "usb-mesh-federation/v1" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "signature": {
+      "type": "object", "additionalProperties": false,
+      "required": ["alg", "key_id", "value"],
+      "properties": {
+        "alg": { "const": "Ed25519" },
+        "key_id": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    }
+  }
+}
