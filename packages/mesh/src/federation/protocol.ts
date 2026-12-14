@@ -2,13 +2,14 @@
  * `usb-mesh-federation/v1` node-side protocol constants, message types and
  * stable error codes (phase 7.1).
  *
- * Scope of 7.1: node identity, relay transport, operator pairing, revocation and
- * health. Batch replication (7.2), E2E DIRECT content (7.2/7.4) and cross-node
- * locks/tasks (7.3) are deliberately absent: no `events` field exists here.
+ * 7.1 covers node identity, relay transport, operator pairing, revocation and
+ * health. 7.2 adds signed batches, receipts, E2E content types and the
+ * replication frames below. Cross-node locks/tasks (7.3) remain absent: no
+ * lock/task federation frames exist here.
  *
  * The relay package keeps its own copy of the wire strings because it is a
- * separate self-hosted package; `scripts/check-federation-7.1.mjs` asserts both
- * copies stay identical.
+ * separate self-hosted package; the 7.1/7.2 checks assert both copies stay
+ * identical.
  */
 import type { FederationNodeState } from "./state.js";
 
@@ -21,6 +22,25 @@ export const FEDERATION_RELAY_ID_PREFIX = "usb-mesh-relay:";
 export const FEDERATION_PAIRING_TOKEN_SCHEMA = "usb-mesh-federation-pairing-token/v1";
 export const FEDERATION_OPERATOR_KEY_SCHEMA = "usb-mesh-federation-operator-key/v1";
 export const FEDERATION_OPERATOR_ID_PREFIX = "usb-mesh-operator:";
+export const FEDERATION_BATCH_SCHEMA = "usb-mesh-federation-batch/v1";
+export const FEDERATION_RECEIPT_SCHEMA = "usb-mesh-federation-receipt/v1";
+export const FEDERATION_RELAY_RECEIPT_SCHEMA = "usb-mesh-relay-receipt/v1";
+export const FEDERATION_E2E_SCHEMA = "usb-mesh-federation-e2e/v1";
+export const FEDERATION_E2E_KEY_SCHEMA = "usb-mesh-federation-e2e-key/v1";
+
+/** Bounded batch envelope (protocol §3): at most 256 events and 1 MiB. */
+export const FEDERATION_BATCH_MAX_EVENTS = 256;
+export const FEDERATION_BATCH_MAX_BYTES = 1024 * 1024;
+/** Receiver-side bounds: replay window, gap window, held batches, seen event ids. */
+export const FEDERATION_BATCH_REPLAY_WINDOW_MS = 24 * 60 * 60_000;
+export const FEDERATION_BATCH_MAX_GAP = 64;
+export const FEDERATION_BATCH_MAX_HELD = 32;
+export const FEDERATION_BATCH_MAX_SEEN_EVENTS = 4096;
+export const FEDERATION_BATCH_MAX_SEEN_BATCHES = 64;
+export const FEDERATION_BATCH_RATE_PER_MINUTE = 120;
+/** Outbound local-first queue bound. */
+export const FEDERATION_OUTBOUND_MAX_BATCHES = 128;
+export const FEDERATION_BATCH_ID_RE = /^fb_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export const FEDERATION_NODE_ID_RE = /^usb-mesh-node:[A-Z2-7]{52}$/;
 export const FEDERATION_RELAY_ID_RE = /^usb-mesh-relay:[A-Z2-7]{52}$/;
@@ -82,7 +102,17 @@ export type FederationErrorCode =
   | "federation_operator_not_authorized"
   | "federation_operator_nonce_replayed"
   | "federation_revocation_stale"
-  | "federation_distrusted";
+  | "federation_distrusted"
+  | "federation_batch_too_large"
+  | "federation_chain_mismatch"
+  | "federation_sequence_gap"
+  | "federation_decrypt_failed"
+  | "federation_receipt_invalid"
+  | "federation_e2e_key_untrusted"
+  | "federation_nonce_reused"
+  | "federation_queue_full"
+  | "federation_storage_limit"
+  | "federation_resync_required";
 
 export class FederationError extends Error {
   readonly code: FederationErrorCode;
@@ -293,6 +323,106 @@ export interface FederationUnpairAckMessage extends BaseMessage {
   target_node_id: string;
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 7.2 — batches, receipts, resync and E2E content (additive)    */
+/* ------------------------------------------------------------------ */
+
+export interface FederationBatchSignature {
+  alg: "Ed25519";
+  key_id: string;
+  value: string;
+}
+
+/** One replicated event. `content` is an optional E2E envelope, never plaintext. */
+export interface FederationBatchEvent {
+  event_id: string;
+  event: Record<string, unknown>;
+  content?: Record<string, unknown> | null;
+}
+
+/**
+ * Signed batch envelope. The signed canonical payload is every field except
+ * `signature`; `recipients` is the routing metadata the relay is allowed to see.
+ */
+export interface FederationBatch {
+  schema: typeof FEDERATION_BATCH_SCHEMA;
+  batch_id: string;
+  workspace_id: string;
+  origin_node_id: string;
+  origin_seq: number;
+  prev_batch_hash: string;
+  created_at: string;
+  protocol_version: string;
+  recipients: string[];
+  events: FederationBatchEvent[];
+  receipt_for: string | null;
+  signature: FederationBatchSignature;
+}
+
+/** Destination receipt: the destination DUPLICABLY applied the batch. */
+export interface FederationDestinationReceipt {
+  schema: typeof FEDERATION_RECEIPT_SCHEMA;
+  kind: "destination";
+  receipt_for: string;
+  batch_id: string;
+  workspace_id: string;
+  origin_node_id: string;
+  origin_seq: number;
+  applied_seq: number;
+  recipient_node_id: string;
+  protocol_version: string;
+  created_at: string;
+  signature: FederationBatchSignature;
+}
+
+/**
+ * Relay receipt: the relay accepted/stored/forwarded the batch. It is NOT
+ * delivery, NOT persistence by the destination and never a destination receipt.
+ */
+export interface FederationRelayReceipt {
+  schema: typeof FEDERATION_RELAY_RECEIPT_SCHEMA;
+  kind: "relay";
+  relay_id: string;
+  batch_id: string;
+  workspace_id: string;
+  origin_node_id: string;
+  origin_seq: number;
+  status: "accepted" | "stored" | "forwarded";
+  recipients: Array<{ node_id: string; state: "forwarded" | "queued" }>;
+  protocol_version: string;
+  issued_at: string;
+  signature: FederationBatchSignature;
+}
+
+export interface FederationBatchMessage extends BaseMessage {
+  type: "batch";
+  batch: FederationBatch;
+}
+
+export interface FederationRelayReceiptMessage extends BaseMessage {
+  type: "relay.receipt";
+  receipt: FederationRelayReceipt;
+}
+
+export interface FederationDestinationReceiptMessage extends BaseMessage {
+  type: "federation.receipt";
+  target_node_id: string;
+  receipt: FederationDestinationReceipt;
+}
+
+export interface FederationResyncMessage extends BaseMessage {
+  type: "federation.resync";
+  workspace_id: string;
+  target_node_id: string;
+  origin_node_id: string;
+  from_node_id: string;
+  last_seq: number;
+  last_batch_hash: string;
+  requested_from_seq: number;
+  issued_at: string;
+  signature: string;
+}
+
 export type RelayToNodeMessage =
   | RelayChallengeMessage
   | RelayReadyMessage
@@ -307,6 +437,10 @@ export type RelayToNodeMessage =
   | FederationUnpairMessage
   | RelayRevokeAckMessage
   | FederationUnpairAckMessage
+  | FederationBatchMessage
+  | FederationRelayReceiptMessage
+  | FederationDestinationReceiptMessage
+  | FederationResyncMessage
   | { type: "pong"; protocol_version: string; issued_at: string };
 
 /** The payload a relay signs when it issues a challenge. */

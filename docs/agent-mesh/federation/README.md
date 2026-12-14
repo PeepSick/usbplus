@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete, implementation not started.** Phase 6 closed at
+Status: **specification complete; phases 7.1 and 7.2 implemented, 7.3 not started.** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 is implemented; 7.2 and 7.3 are not started.** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 is appended below; 7.3 is not started.** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -75,9 +75,10 @@ Implementation notes that matter to the spec above:
 - Evidence is labelled `same_host_loopback`, `physical_multimachine: false`; real two-host
   validation still requires its own recorded run.
 
-**Not started (explicit):** 7.2 event replication/receipts/cursors and 7.3 cross-node
-locks/tasks with fencing. No code, CLI command, capability claim or test in this change
-implements them.
+**Historical 7.1 boundary:** 7.2 event replication/receipts/cursors and 7.3 cross-node
+locks/tasks with fencing were not part of the 7.1 change. **7.2 is now implemented** (see the
+appended 7.2 section); **7.3 cross-node locks/tasks with fencing is not started** and has no
+code, CLI command, capability claim or test.
 
 ### 7.1 residual risks (recorded, not hidden)
 
@@ -95,7 +96,7 @@ implements them.
 
 ## 7.1 security hardening (appended 2026-12-14)
 
-**Additive hardening on top of the merged 7.1. 7.2/7.3 are still not started.**
+**Additive hardening on top of the merged 7.1. At the time of this hardening 7.2/7.3 were not started; 7.2 is appended below, 7.3 is not started.**
 
 - **Operator identity is separate from the node key.** `federation init` (or
   `federation operator-init`) creates `<state>/federation/operator.key`
@@ -118,3 +119,79 @@ implements them.
   Windows ACL protection is best-effort against local administrators.
 
 
+
+## Implementation status - phase 7.2 (appended 2026-12-14)
+
+**7.2 is implemented: replicated events, receipts, durable cursors and E2E DIRECT/TEAM/BROADCAST.
+7.3 (cross-node locks/tasks with fencing) is not started.**
+
+| 7.2 deliverable | Location |
+|---|---|
+| signed batch envelope, canonical payload, chain hash, shape/limits, destination & relay receipts | `packages/mesh/src/federation/batch.ts` |
+| per-origin inbound cursor/chain/gap/held/replay/rate/storage engine; outbound bounded queue and local FileStore pull; crash-atomic pending apply | `packages/mesh/src/federation/replication.ts` |
+| daemon runtime: local events -> signed batches -> relay; apply inbound idempotently to a replica FileStore; verify and record both receipt kinds | `packages/mesh/src/federation/replication-runtime.ts` |
+| E2E X25519 + HKDF-SHA256 + AES-256-GCM, per-agent key store/rotation retention, signed key records, trust pins, nonce registry | `packages/mesh/src/federation/e2e.ts` |
+| relay store-and-forward queue (durable TTL / per-origin / byte bounds), pairing-derived routing, relay receipts, destination receipt forwarding | `packages/mesh-relay/src/{server,state,protocol}.ts` |
+| tests (3 OS, offline, real relay + real node daemons) | `scripts/check-federation-7.2.mjs` |
+| evidence (same host / loopback, **not** physical multi-machine) | `evidence/federation/2026-12-14-7.2/` |
+| adversarial suites | `packages/mesh/tests/adversarial/federation-{batch,e2e}.test.ts` in the 12-suite runner |
+
+Design facts and boundaries:
+
+- **Batch:** canonical Ed25519 signature over `{batch_id, workspace_id, origin_node_id,
+  origin_seq, prev_batch_hash, created_at, protocol_version, recipients[], events[], receipt_for}`
+  (all fields except `signature`). `origin_seq` is strictly increasing per origin and
+  `prev_batch_hash = sha256(canonical previous signed batch)`. At most 256 events / 1 MiB. The
+  signed `recipients` list is routing metadata the untrusted relay may see.
+- **Receive:** per origin, signature/workspace/protocol/recipient/replay-window/rate checks,
+  duplicate batch id is idempotent, old seq with new content is `federation_replay`, a wrong
+  `prev_batch_hash` is `federation_chain_mismatch`, a missing seq is held and reported as
+  `federation_sequence_gap` (never jumped), excess gap state is bounded, and the cursor/chain
+  plus pending events are written in one atomic rename before idempotent event-id application.
+  A crash mid-apply/cursor is recovered by replaying pending events; no loss and no duplicate.
+- **Local-first:** outbound batches are signed and persisted before any network I/O; the queue
+  is bounded and local events continue to append while the relay is down. The relay stores
+  batches for paired offline peers with TTL/per-origin/byte limits and drops them on revocation.
+- **Receipts:** a relay receipt (signed by the relay) proves only acceptance/storage/forwarding
+  and is never delivery. A destination receipt (signed by the paired destination node) carries
+  batch id, origin id, origin_seq and applied_seq and is created only after durable apply.
+  Forged/mismatched receipts are refused; relay receipts are never recorded as destination proof.
+- **E2E:** each agent has a persistent X25519 key; the public half is signed by the agent's
+  Ed25519 identity. A random content key encrypts the payload with AES-256-GCM; the key is
+  wrapped per recipient with X25519 ECDH + HKDF-SHA256. AAD binds schema/mode/workspace/
+  protocol/message id/sender identity+key id/public key and every recipient identity. Nonces
+  are random and tracked so reuse/replay is refused. Sender keys resolve only through pinned
+  signed records; substitution and rollback are refused. Rotation retains old keys for a
+  bounded window; expired retention is a hard decrypt failure. A content-bearing batch that
+  cannot be decrypted is refused whole (`federation_decrypt_failed`).
+- **Access control:** workspace-bound signed batches, explicit recipients, paired-only relay
+  routing, and revoked/distrusted checks at both relay and destination. A revoked node gets no
+  new content (queued batches dropped, local authorization/recipient selection stop, reconnect
+  refused).
+- **No global ordering / no exactly-once:** ordering is per origin; delivery is at-least-once
+  with idempotent event-id application. No UI or evidence may imply a total order.
+- **Tests:** `scripts/check-federation-7.2.mjs` (offline, 3 OS, real relay + real node daemons)
+  covers batch integrity, replay/rollback/gap, limits, cursor crash/restart, receipts, E2E
+  capture/keys/nonces/rotation, cross-workspace/unauthorized/revoked and local-first partition.
+  The adversarial runner now requires twelve suites (the original ten plus `federation-batch`
+  and `federation-e2e`) with strict PASS/FAIL/INCOMPLETE and no skips.
+- **7.3 not started:** no distributed locks, tasks, fencing or conflict merging exist here;
+  their lock/task/presence merge semantics remain specification only.
+
+### 7.2 residual risks (recorded, not hidden)
+
+- Loopback evidence is not physical multi-machine validation; clock skew, NAT and real partition
+  behavior on two hosts remain a separate release exercise.
+- The relay remains untrusted for integrity/confidentiality but is trusted for availability: it
+  can delay/drop batches and cause TTL-expiry gaps, and it sees routing metadata. DIRECT
+  ciphertext content stays opaque to it.
+- E2E protects payload, not metadata. Agent private-key compromise or a compromised operator
+  key defeats the corresponding authority; there is no escrow.
+- The replication daemon applies verified inbound events into a dedicated append-only replica
+  FileStore; wiring arbitrary application semantics (locks/tasks/Councils) is 7.3+ work.
+- Rotation announcements are signed key records with retention; there is no online attestation
+  and no automatic key-erasure guarantee beyond the local bounded-retention store.
+- Receipts are not a durable ledger at the relay: if the origin is offline a destination receipt
+  can be dropped and is re-emitted on idempotent re-delivery. Delivery is at-least-once.
+- If a relay was upgraded from 7.1 without re-pairing, it has no pairing record for existing
+  peers and refuses store-and-forward until operators re-pair through the upgraded relay.

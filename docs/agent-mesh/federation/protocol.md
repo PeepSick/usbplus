@@ -150,7 +150,7 @@ Failures are audited and never downgraded to "trusted".
 
 7.1 implements Â§1 identities (node + relay), Â§2 pairing (token/approval) and Â§6 control
 messages limited to pairing/revocation/health. It does **not** implement Â§3 (batch envelope),
-Â§4 (receive/ordering/replay) or Â§5 (E2E DIRECT content); 7.2 and 7.3 are not started.
+Â§4 (receive/ordering/replay) or Â§5 (E2E DIRECT content); at 7.1 time 7.2 and 7.3 were not started; 7.2 is now appended in section 11 and 7.3 remains not started.
 
 ### 9.1 Transport handshake (`usb-mesh-relay/v1`)
 
@@ -205,7 +205,7 @@ failures â†’ `federation_pairing_binding_mismatch`. Unknown revocation freshness
 
 ## 10. Security hardening — authenticated node ? authorized operator (appended 7.1-hardening)
 
-This section is additive to §9. 7.2/7.3 remain unimplemented. It closes the gap where a
+This section is additive to section 9. At the time of 7.1 hardening 7.2/7.3 were unimplemented; 7.2 is appended in section 11 and 7.3 remains not started. It closes the gap where a
 compromised node key could act as workspace authority.
 
 ### 10.1 Two identities per node
@@ -302,3 +302,100 @@ ids only; no keys/tokens).
   `icacls` fails closed at create/load); a short create›harden window exists and a crash in it
   leaves a key that fails load-time verification; POSIX ACLs (`setfacl`) are not inspected — the
   mode-bit gate is authoritative there.
+
+## 11. Implementation notes - phase 7.2 (appended 2026-12-14)
+
+7.2 implements §3 (signed batch envelope), §4 (receive/ordering/replay) and §5 (E2E
+DIRECT/TEAM/BROADCAST). 7.3 (cross-node locks/tasks) is **not started**.
+
+### 11.1 Batch envelope and chain
+
+- Signed canonical payload (Ed25519): `{batch_id, workspace_id, origin_node_id, origin_seq,
+  prev_batch_hash, created_at, protocol_version, recipients[], events[], receipt_for}` - every
+  field except `signature`. `signature.key_id` must derive from the paired origin's node key.
+- `origin_seq` starts at 1, is strictly increasing per origin, and `prev_batch_hash` is
+  `sha256:<hex>` over the canonical *previous signed batch* (genesis is 64 zero hex digits).
+- Bounds: at most 256 events and 1 MiB canonical batch. Per-origin receiver rate limit,
+  24 h replay window, bounded gap window (64), bounded held batches (32) and bounded seen
+  event ids (4096). Outbound queue is bounded (128 batches).
+- The `recipients[]` field is signed routing metadata. The relay sees workspace/origin/seq/
+  recipients and the event envelopes, but DIRECT content is E2E ciphertext.
+- Canonical batch bytes are bound to `protocol_version`; an unknown version is
+  `federation_version_unsupported` before any signature/event work.
+
+### 11.2 Receive, ordering and crash atomicity
+
+- Per origin, the receiver keeps `{last_seq, last_batch_hash, seen_event_ids,
+  accepted_batches, held[], pending_events[]}` in an atomic 0600 file under
+  `<state>/federation/replication/origins/`.
+- Exact duplicate batch id with identical hash/seq is idempotent (no second apply). A
+  different batch at `seq <= last_seq` is `federation_replay`. A wrong previous hash is
+  `federation_chain_mismatch`. A missing sequence is held and surfaces
+  `federation_sequence_gap`; a gap beyond the bound requires explicit operator resync. Held
+  batches drain in origin order once the gap is filled. There is no automatic jump.
+- Event application is deduped by `event_id`. The cursor/chain and pending event set are
+  committed in one atomic rename, then events are materialized into the local append-only
+  store and pending is cleared. A crash between commit and apply (or apply and clear) is
+  recovered by re-applying pending events idempotently: no lost event, no duplicate apply.
+- There is no global order and no exactly-once claim.
+
+### 11.3 Receipts
+
+- `usb-mesh-relay-receipt/v1` (`kind:"relay"`) is signed by the relay and means only
+  accepted/stored/forwarded. It is never delivery or destination persistence.
+- `usb-mesh-federation-receipt/v1` (`kind:"destination"`) is signed by the destination node
+  and carries `receipt_for`, `batch_id`, `origin_node_id`, `origin_seq`, `applied_seq`
+  (destination origin cursor), `recipient_node_id` and `workspace_id`. It is created only
+  after durable application.
+- Signature, signer-key/node-id binding, batch id, sequence, workspace and recipient are
+  verified before recording; forged or mismatched receipts are `federation_receipt_invalid`.
+- Receipts can be lost if the origin is offline; the origin retries the same signed batch
+  and an idempotent destination re-emits the destination receipt.
+
+### 11.4 E2E content
+
+- Per-agent persistent X25519 keypairs live at `<state>/federation/e2e/<agent>.key` (same
+  owner-only gate as node keys). Public halves are published in Ed25519-signed
+  `usb-mesh-federation-e2e-key/v1` records (signed by the agent's existing identity).
+- DIRECT uses one recipient wrap; TEAM/BROADCAST wrap one random 256-bit content key per
+  recipient. Each wrap is X25519 ECDH(sender private, recipient public) + HKDF-SHA256 with a
+  random salt and context, then AES-256-GCM. The payload is AES-256-GCM with the content key.
+- AAD binds schema, mode, purpose, workspace, protocol version, message id, sender agent/key
+  id/public key and every recipient agent/key id/public key. Workspace or version mismatch is
+  refused (`federation_workspace_mismatch` / `federation_version_unsupported`); any
+  authentication/trust failure is a hard `federation_decrypt_failed` (or
+  `federation_e2e_key_untrusted`) with no partial plaintext.
+- Payload and wrap nonces are random 96-bit values tracked per sender key; reuse/replay is
+  `federation_nonce_reused`.
+- Sender keys resolve through a persistent trust store of pinned signed records
+  (`<state>/federation/e2e/trust.json`). Same key id with another public key, a forged
+  record, or a lower/equal generation for a new key is refused. Rotation creates a new
+  generation/key and retires the old key with `not_after` (default 30 days); ciphertext
+  decrypts while retained and fails after retention.
+- A batch carrying content either decrypts for this node or the whole batch is refused
+  (`federation_decrypt_failed`) before any event applies. The relay never receives an
+  unwrapped content key or DIRECT plaintext.
+
+### 11.5 Relay store-and-forward
+
+- A relay records a pairing only from a complete, matching, node-and-operator-signed pair
+  exchange; batches route only to recipients paired with the origin in the same workspace
+  and not revoked.
+- Bounded durable queue: default TTL 24 h, total 512 batches, 64 per origin, 32 MiB; an
+  overflow is `relay.queue_full`. Queued batches are dropped on TTL expiry (receiver sees a
+  gap) and immediately when either party is revoked. On reconnect the relay flushes the
+  recipient's queue. Relay receipts prove acceptance/storage/forwarding only.
+- The relay may delay/drop/observe metadata but cannot forge node-signed batches or read
+  DIRECT content. Local mode continues while the relay is unavailable.
+
+### 11.6 Tests and evidence
+
+- `scripts/check-federation-7.2.mjs` (offline, 3 OS, real relay + >=2 real node daemons):
+  batch/chain/tamper/replay/rollback/gap/limits, cursor crash/restart, receipt semantics,
+  E2E capture/keys/nonces/rotation, cross-workspace/unauthorized/revoked and local-first
+  partition, plus relay store-and-forward for an offline peer.
+- Adversarial vitest suites `federation-batch` and `federation-e2e` are required by
+  `scripts/run-mesh-adversarial.mjs` (12 suites, strict PASS/FAIL/INCOMPLETE, no skips).
+- Evidence: `evidence/federation/2026-12-14-7.2/` (same-host loopback label retained; no
+  keys/tokens/plaintext).
+- 7.3 is not started. No distributed lock, task, fencing or conflict merging code exists.

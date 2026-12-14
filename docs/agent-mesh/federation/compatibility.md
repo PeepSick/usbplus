@@ -69,3 +69,19 @@ of unknown fields that could change meaning; unknown critical fields → refuse.
 - Minimal deployment: one Node process + WSS certificate (or behind a reverse proxy).
 - Relay stores only queued signed batches and routing metadata; no agent keys, no plaintext.
 - Multiple relays per workspace are out of scope in v1; a relay is replaceable by re-pairing.
+
+## Phase 7.2 compatibility notes (appended 2026-12-14)
+
+- 7.2 is additive to 7.1: existing node/relay identities, pairing, revocation and health
+  frames are unchanged; batch/receipt/E2E schemas are new. An old daemon that does not send
+  batches keeps working locally.
+- Both packages must carry the same `usb-mesh-federation/v1` and batch/receipt schema strings;
+  the 7.2 gate asserts parity.
+- The relay's store-and-forward routing requires a pairing record learned from a complete
+  pair exchange. A relay upgraded from 7.1 has no historical pairing records; peers must
+  re-pair through the upgraded relay before batches are routed.
+- No new npm dependency: node:crypto (Ed25519, X25519, HKDF-SHA256, AES-256-GCM) and the
+  existing `ws` transport only. Local-only mode (federation not initialized) is unchanged.
+- Unknown batch protocol versions are refused (`federation_version_unsupported`). No mixed
+  version batch translation is claimed. Node-key rotation, lock/task federation and 7.4
+  hardening remain future work; 7.3 is not started.

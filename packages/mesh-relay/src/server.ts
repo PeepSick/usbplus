@@ -11,11 +11,15 @@
  *   - publishes a signed revocation-generation snapshot (freshness only),
  *   - answers `relay.health` / HTTP `GET /health`.
  *
+ * Phase 7.2 adds a bounded durable store-and-forward queue for signed batches
+ * between paired nodes, signed relay receipts (acceptance/storage only) and
+ * forwarding of destination-signed receipts. DIRECT payloads stay ciphertext.
+ *
  * What it never does:
  *   - authorize a node, mint membership, vouch for a peer or alter node-signed
  *     frames (there is no code path that creates `pair.approve`),
- *   - store and forward events (7.1 explicitly has no event replication),
- *   - log keys, pairing tokens or token hashes.
+ *   - sign a destination/delivery receipt or read E2E DIRECT content,
+ *   - log keys, pairing tokens, token hashes or event payloads.
  */
 import crypto from "node:crypto";
 import https from "node:https";
@@ -30,20 +34,24 @@ import {
   FEDERATION_PROTOCOL_VERSION,
   NODE_ID_RE,
   RELAY_PROTOCOL_VERSION,
+  RELAY_BATCH_SCHEMA,
+  RELAY_RECEIPT_SCHEMA,
   TOKEN_HASH_RE,
   WORKSPACE_RE,
   type RelayLimits,
   type RelayLogEntry,
+  type RelayReceipt,
   type RelayRevocationSnapshot,
   relayChallengePayload,
   relayReadyPayload,
+  relayReceiptPayload,
   relaySnapshotPayload,
   signPayload,
   verifyPayload,
 } from "./protocol.js";
 import { loadOrCreateRelayIdentity, nodeIdFromPublicKeyB64, relayPublicKeyFromB64, type RelayIdentity } from "./identity.js";
 import { verifyOperatorScopeSignature, verifyPairingOperatorSignature } from "./operator.js";
-import { RelayStateStore } from "./state.js";
+import { RelayStateStore, type RelayQueuedBatch } from "./state.js";
 import { revocationDigest } from "./protocol.js";
 
 export interface MeshRelayOptions {
@@ -60,6 +68,11 @@ export interface MeshRelayOptions {
   idleTimeoutMs?: number;
   queueLimit?: number;
   handshakeTimeoutMs?: number;
+  /** Phase 7.2 store-and-forward bounds. */
+  maxQueueBatches?: number;
+  maxQueueBatchesPerOrigin?: number;
+  maxQueueBytes?: number;
+  batchTtlMs?: number;
   log?: (entry: RelayLogEntry) => void;
   now?: () => number;
 }
@@ -161,6 +174,10 @@ export class MeshRelay {
       idleTimeoutMs: Math.max(100, options.idleTimeoutMs ?? DEFAULT_LIMITS.idleTimeoutMs),
       queueLimit: Math.max(1, options.queueLimit ?? DEFAULT_LIMITS.queueLimit),
       handshakeTimeoutMs: Math.max(1_000, options.handshakeTimeoutMs ?? DEFAULT_LIMITS.handshakeTimeoutMs),
+      maxQueueBatches: Math.max(1, options.maxQueueBatches ?? DEFAULT_LIMITS.maxQueueBatches),
+      maxQueueBatchesPerOrigin: Math.max(1, options.maxQueueBatchesPerOrigin ?? DEFAULT_LIMITS.maxQueueBatchesPerOrigin),
+      maxQueueBytes: Math.max(1024, options.maxQueueBytes ?? DEFAULT_LIMITS.maxQueueBytes),
+      batchTtlMs: Math.max(1_000, options.batchTtlMs ?? DEFAULT_LIMITS.batchTtlMs),
     };
     this.log = options.log ?? ((entry) => {
       process.stdout.write(`${JSON.stringify(entry)}\n`);
@@ -213,7 +230,7 @@ export class MeshRelay {
       relay_id: relay.relay_id,
       port: relay.port,
       tls: "TLSv1.3",
-      store_and_forward: "off",
+      store_and_forward: "on",
     });
     return relay;
   }
@@ -337,6 +354,17 @@ export class MeshRelay {
     }
     for (const [hash, pending] of this.pendingPairRequests) {
       if (pending.expires_at <= now) this.pendingPairRequests.delete(hash);
+    }
+    // Bounded store-and-forward: drop expired batches (the gap becomes visible
+    // on the receiver as federation_sequence_gap).
+    const queue = this.state.queue;
+    const live = queue.filter((entry) => Date.parse(entry.expires_at) > now
+      && !this.state.isRevoked(entry.recipient_node_id)
+      && !this.state.isRevoked(entry.origin_node_id));
+    if (live.length !== queue.length) {
+      const dropped = queue.length - live.length;
+      this.state.saveQueue(live);
+      this.log({ ts: isoNow(now), event: "relay.queue.expired", dropped, remaining: live.length });
     }
   }
 
@@ -531,6 +559,34 @@ export class MeshRelay {
       session: conn.sessionId,
       tls: conn.tlsVersion,
     });
+    this.flushQueue(conn);
+  }
+
+  /** Deliver durable offline batches to a reconnected authenticated node. */
+  private flushQueue(conn: Conn): void {
+    if (!conn.nodeId || !conn.workspaceId) return;
+    if (this.state.isRevoked(conn.nodeId)) return;
+    const queue = this.state.queue;
+    if (queue.length === 0) return;
+    const remaining: RelayQueuedBatch[] = [];
+    let delivered = 0;
+    for (const entry of queue) {
+      if (entry.recipient_node_id !== conn.nodeId || entry.workspace_id !== conn.workspaceId) {
+        remaining.push(entry);
+        continue;
+      }
+      const ok = this.send(conn, {
+        type: "batch",
+        protocol_version: FEDERATION_PROTOCOL_VERSION,
+        batch: entry.batch,
+      });
+      if (ok) delivered += 1;
+      else remaining.push(entry);
+    }
+    if (delivered > 0) {
+      this.state.saveQueue(remaining);
+      this.log({ ts: isoNow(this.clock()), event: "relay.queue.flushed", node_id: conn.nodeId, delivered, remaining: remaining.length });
+    }
   }
 
   private base32OfSha256(raw: Buffer): string {
@@ -581,6 +637,15 @@ export class MeshRelay {
         return;
       case "federation.unpair":
         this.handleUnpair(conn, message, now);
+        return;
+      case "batch":
+        this.handleBatch(conn, message, now);
+        return;
+      case "federation.receipt":
+        this.handleReceiptFrame(conn, message, now);
+        return;
+      case "federation.resync":
+        this.handleResync(conn, message, now);
         return;
       default:
         this.sendError(conn, "relay.invalid_message", `unexpected message type ${type}`);
@@ -807,6 +872,10 @@ export class MeshRelay {
       this.sendError(conn, "relay.not_addressed", "pair.approve does not match the pending request binding");
       return;
     }
+    // Phase 7.2: a complete, matching operator-signed pairing also establishes
+    // the routing pair the relay may store-and-forward batches between. The
+    // relay learns membership only from this verified node+operator exchange.
+    this.state.recordPairing(workspaceId, requester, target);
     // A complete, operator-signed pairing record pins both operator keys for the
     // workspace (first-use). Only these pinned keys may authorize a later
     // federation-wide revocation in this workspace.
@@ -990,6 +1059,10 @@ export class MeshRelay {
         if (oldest !== undefined) this.seenOperatorNonces.delete(oldest);
       }
     }
+    // A revoked node receives no new content: drop its queued batches at once.
+    const queueBefore = this.state.queue;
+    const queueAfter = queueBefore.filter((entry) => entry.recipient_node_id !== revoked && entry.origin_node_id !== revoked);
+    if (queueAfter.length !== queueBefore.length) this.state.saveQueue(queueAfter);
     const snapshot = this.snapshot();
     for (const conn2 of [...this.connections.values()]) {
       if (conn2.nodeId) this.send(conn2, message);
@@ -1052,6 +1125,240 @@ export class MeshRelay {
       return;
     }
     for (const target of [...targets]) this.send(target, message);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 7.2 — store-and-forward batches and receipts                 */
+  /* ---------------------------------------------------------------- */
+
+  private liveConnectionsFor(nodeId: string, workspaceId: string): Conn[] {
+    return [...(this.registry.get(nodeId) ?? [])].filter(
+      (entry) => !entry.closed && entry.workspaceId === workspaceId && entry.ws.readyState === WebSocket.OPEN,
+    );
+  }
+
+  private handleBatch(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "batch protocol version unsupported");
+      return;
+    }
+    const batch = message.batch;
+    if (!isRecord(batch)) {
+      this.sendError(conn, "relay.invalid_message", "batch is missing");
+      return;
+    }
+    const workspaceId = asString(batch, "workspace_id");
+    const origin = asString(batch, "origin_node_id");
+    const batchId = asString(batch, "batch_id");
+    const originSeq = batch.origin_seq;
+    const recipients = batch.recipients;
+    const events = batch.events;
+    if (batch.schema !== RELAY_BATCH_SCHEMA
+      || !workspaceId || !WORKSPACE_RE.test(workspaceId)
+      || !origin || !NODE_ID_RE.test(origin)
+      || !batchId || !/^fb_[0-9A-HJKMNP-TV-Z]{26}$/.test(batchId)
+      || !Number.isInteger(originSeq) || (originSeq as number) < 1
+      || !Array.isArray(recipients) || recipients.length === 0
+      || !Array.isArray(events) || events.length > 256) {
+      this.sendError(conn, "relay.invalid_message", "batch fields are invalid");
+      return;
+    }
+    if (origin !== conn.nodeId) {
+      this.sendError(conn, "relay.not_addressed", "batch origin must be the authenticated sender");
+      return;
+    }
+    if (conn.workspaceId && conn.workspaceId !== workspaceId) {
+      this.sendError(conn, "relay.workspace_mismatch", "batch workspace does not match the connection");
+      return;
+    }
+    if (this.state.isRevoked(origin)) {
+      this.sendError(conn, "relay.revoked", "batch origin is revoked");
+      return;
+    }
+    const seenRecipients = new Set<string>();
+    for (const recipient of recipients) {
+      if (typeof recipient !== "string" || !NODE_ID_RE.test(recipient) || recipient === origin || seenRecipients.has(recipient)) {
+        this.sendError(conn, "relay.invalid_message", "batch recipient is invalid");
+        return;
+      }
+      seenRecipients.add(recipient);
+      if (this.state.isRevoked(recipient)) {
+        this.sendError(conn, "relay.not_paired", "batch recipient is revoked; no content is forwarded");
+        return;
+      }
+      if (!this.state.isPaired(workspaceId, origin, recipient)) {
+        this.sendError(conn, "relay.not_paired", "batch recipient is not paired with the origin");
+        return;
+      }
+    }
+
+    const bytes = Buffer.byteLength(JSON.stringify(batch), "utf8");
+    // Expire stale queue entries before enforcing bounds.
+    this.sweepIdle();
+    const queue = this.state.queue;
+    const results: Array<{ node_id: string; state: "forwarded" | "queued" }> = [];
+    const newEntries: RelayQueuedBatch[] = [];
+    let queueChanged = false;
+    let queueBytes = queue.reduce((sum, entry) => sum + entry.bytes, 0);
+    const perOrigin = queue.filter((entry) => entry.origin_node_id === origin).length;
+
+    for (const recipient of recipients as string[]) {
+      const live = this.liveConnectionsFor(recipient, workspaceId);
+      if (live.length > 0) {
+        let sent = false;
+        for (const target of live) {
+          if (this.send(target, {
+            type: "batch",
+            protocol_version: FEDERATION_PROTOCOL_VERSION,
+            batch,
+          })) sent = true;
+        }
+        results.push({ node_id: recipient, state: sent ? "forwarded" : "queued" });
+        if (sent) {
+          // A live delivery supersedes an older queued copy for this recipient.
+          const existingIndex = queue.findIndex((entry) => entry.recipient_node_id === recipient && entry.batch_id === batchId);
+          if (existingIndex >= 0) {
+            queueBytes -= queue[existingIndex].bytes;
+            queue.splice(existingIndex, 1);
+            this.state.saveQueue([...queue]);
+          }
+          continue;
+        }
+      }
+      const existing = queue.find((entry) => entry.recipient_node_id === recipient && entry.batch_id === batchId);
+      if (existing) {
+        results.push({ node_id: recipient, state: "queued" });
+        continue;
+      }
+      if (queue.length + newEntries.length >= this.limits.maxQueueBatches
+        || perOrigin + newEntries.length >= this.limits.maxQueueBatchesPerOrigin
+        || queueBytes + bytes > this.limits.maxQueueBytes) {
+        this.sendError(conn, "relay.queue_full", "store-and-forward queue is full; retry later");
+        return;
+      }
+      newEntries.push({
+        recipient_node_id: recipient,
+        workspace_id: workspaceId,
+        origin_node_id: origin,
+        batch_id: batchId,
+        origin_seq: originSeq as number,
+        batch: batch as Record<string, unknown>,
+        bytes,
+        queued_at: isoNow(now),
+        expires_at: isoNow(now + this.limits.batchTtlMs),
+      });
+      queueBytes += bytes;
+      results.push({ node_id: recipient, state: "queued" });
+    }
+    if (newEntries.length > 0) {
+      this.state.saveQueue([...queue, ...newEntries]);
+      queueChanged = true;
+    }
+    void queueChanged;
+
+    const queuedCount = results.filter((entry) => entry.state === "queued").length;
+    const status: RelayReceipt["status"] = queuedCount > 0 ? "stored" : "forwarded";
+    const unsigned: Omit<RelayReceipt, "signature"> = {
+      schema: RELAY_RECEIPT_SCHEMA,
+      kind: "relay",
+      relay_id: this.relay_id,
+      batch_id: batchId,
+      workspace_id: workspaceId,
+      origin_node_id: origin,
+      origin_seq: originSeq as number,
+      status,
+      recipients: results,
+      protocol_version: FEDERATION_PROTOCOL_VERSION,
+      issued_at: isoNow(now),
+    };
+    const receipt: RelayReceipt = {
+      ...unsigned,
+      signature: {
+        alg: "Ed25519",
+        key_id: this.relay_id,
+        value: signPayload(relayReceiptPayload(unsigned), this.identity.privateKey),
+      },
+    };
+    this.send(conn, {
+      type: "relay.receipt",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      receipt,
+    });
+    this.log({
+      ts: isoNow(now),
+      event: "relay.batch.accepted",
+      batch_id: batchId,
+      origin_node_id: origin,
+      origin_seq: originSeq,
+      recipients: results,
+      stored: status === "stored",
+    });
+  }
+
+  private handleReceiptFrame(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "receipt protocol version unsupported");
+      return;
+    }
+    const receipt = message.receipt;
+    if (!isRecord(receipt) || receipt.schema !== "usb-mesh-federation-receipt/v1" || receipt.kind !== "destination") {
+      this.sendError(conn, "relay.invalid_message", "federation.receipt must carry a destination receipt");
+      return;
+    }
+    const recipient = asString(receipt, "recipient_node_id");
+    const origin = asString(receipt, "origin_node_id");
+    const workspaceId = asString(receipt, "workspace_id");
+    if (!recipient || recipient !== conn.nodeId || !origin || !NODE_ID_RE.test(origin) || origin === conn.nodeId
+      || !workspaceId || (conn.workspaceId && conn.workspaceId !== workspaceId)) {
+      this.sendError(conn, "relay.not_addressed", "receipt binding is invalid");
+      return;
+    }
+    if (this.state.isRevoked(origin)) {
+      this.sendError(conn, "relay.revoked", "receipt target is revoked");
+      return;
+    }
+    const targets = this.liveConnectionsFor(origin, workspaceId);
+    if (targets.length === 0) {
+      // The origin will retry the batch and the destination will re-emit the
+      // receipt; receipts are not a durable delivery ledger.
+      this.log({ ts: isoNow(now), event: "relay.receipt.target_offline", target_node_id: origin });
+      return;
+    }
+    for (const target of targets) {
+      this.send(target, {
+        type: "federation.receipt",
+        protocol_version: FEDERATION_PROTOCOL_VERSION,
+        target_node_id: origin,
+        receipt,
+      });
+    }
+    this.log({
+      ts: isoNow(now),
+      event: "relay.receipt.forwarded",
+      batch_id: asString(receipt, "batch_id"),
+      from_node_id: conn.nodeId,
+      target_node_id: origin,
+    });
+  }
+
+  private handleResync(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "resync protocol version unsupported");
+      return;
+    }
+    const target = asString(message, "target_node_id");
+    const workspaceId = asString(message, "workspace_id");
+    if (!target || !NODE_ID_RE.test(target) || target === conn.nodeId || !workspaceId
+      || (conn.workspaceId && conn.workspaceId !== workspaceId)) {
+      this.sendError(conn, "relay.not_addressed", "resync binding is invalid");
+      return;
+    }
+    if (this.state.isRevoked(target)) return;
+    const targets = this.liveConnectionsFor(target, workspaceId);
+    for (const entry of targets) {
+      this.send(entry, { ...message, type: "federation.resync" });
+    }
+    this.log({ ts: isoNow(now), event: "relay.resync.forwarded", from_node_id: conn.nodeId, target_node_id: target });
   }
 
   private snapshot(): RelayRevocationSnapshot {

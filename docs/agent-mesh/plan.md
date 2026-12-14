@@ -409,8 +409,7 @@ contract or trust chain (D11).
 ## Phase 7.1 status (appended 2026-12-14)
 
 Phase 7.1 — self-hosted relay, persistent node identity, operator pairing and revocation — is
-implemented. **7.2 (event replication/receipts/cursors) and 7.3 (cross-node locks/tasks) are not
-started.**
+implemented earlier. **7.3 (cross-node locks/tasks) is not started**; 7.2 (event replication/receipts/cursors + E2E DIRECT) is appended below.
 
 - Node side: `packages/mesh/src/federation/{identity,state,pairing,client,node,revocation,protocol,paths}.ts`.
 - Relay: new standalone ESM package `packages/mesh-relay/` (`usb-mesh-relay` bin, `ws` only),
@@ -431,3 +430,30 @@ started.**
   tokens or plaintext in the bundle.
 - Compatibility: additive only. Local daemon behavior is unchanged (D11); no event replication,
   no distributed locks/tasks and no new dependency beyond `ws`.
+
+## Phase 7.2 status (appended 2026-12-14)
+
+Phase 7.2 - replicated events, receipts, durable origin cursors and E2E DIRECT/TEAM/BROADCAST -
+is implemented. **Phase 7.3 (cross-node locks/tasks with fencing) is not started.**
+
+- Batch/receipts: `packages/mesh/src/federation/batch.ts` (canonical Ed25519 signed batch,
+  origin seq + prev-batch-hash chain, destination and relay receipts).
+- Replication: `packages/mesh/src/federation/replication.ts` (per-origin cursor/chain/gap/
+  replay/rate/storage engine, bounded outbound queue, local FileStore pull, atomic cursor+
+  pending commit with idempotent crash recovery) and `replication-runtime.ts` (daemon wiring,
+  replica FileStore sink, receipt verification, local-first ticking).
+- E2E: `packages/mesh/src/federation/e2e.ts` (X25519 + HKDF-SHA256 + AES-256-GCM, signed key
+  records, trust pins, nonce registry, rotation retention).
+- Relay: durable bounded store-and-forward queue, pairing-derived routing, relay receipts,
+  destination receipt forwarding (packages/mesh-relay).
+- CLI/daemon: `federation up` starts replication automatically when a local workspace store
+  exists for the paired workspace; no new command is required. Local-only mode still creates
+  no federation state.
+- Tests: `scripts/check-federation-7.2.mjs` (offline, 3 OS, real relay + >=2 real node
+  daemons); adversarial runner now requires 12 suites (adds `federation-batch` and
+  `federation-e2e`), strict PASS/FAIL/INCOMPLETE with no skips; wired into CI.
+- Evidence: `evidence/federation/2026-12-14-7.2/` (chain, receipts, cursor restart, E2E
+  relay-capture proof; same-host loopback retained; no keys/tokens/plaintext).
+- Guarantees: per-origin ordering only, at-least-once delivery with idempotent event apply.
+  No global order, no exactly-once claim.
+- 7.3 not started: no distributed locks, tasks, fencing or conflict merge code exists.

@@ -8,10 +8,12 @@
  * relay message that claims authorization (`relay.authorize`, `pair.grant`, …)
  * is refused and recorded, never applied.
  *
- * There are no batches, event queues, locks or tasks here: 7.2 and 7.3 are not
- * started, so the only federated messages are pairing, revocation and health.
+ * 7.2 replication batches/receipts are handed to an attached replication
+ * runtime (`setReplicationHandler`); this class still owns no lock/task
+ * federation - 7.3 is not started.
  */
 import fs from "node:fs";
+import path from "node:path";
 import crypto from "node:crypto";
 import {
   FederationError,
@@ -72,6 +74,7 @@ import {
   type FederationRelayClientOptions,
   type RelayTlsOptions,
 } from "./client.js";
+import { FederationReplicationRuntime } from "./replication-runtime.js";
 import {
   isNodeId,
   loadNodeIdentity,
@@ -204,6 +207,32 @@ export function relayErrorToFederationError(message: RelayErrorMessage): Federat
     relay_operator_nonce_replayed: "federation_operator_nonce_replayed",
     relay_revocation_stale: "federation_revocation_stale",
     relay_workspace_mismatch: "federation_workspace_mismatch",
+    relay_not_paired: "federation_not_paired",
+    relay_queue_full: "federation_queue_full",
+    "relay.revoked": "federation_revoked",
+    "relay.peer_unavailable": "federation_peer_unavailable",
+    "relay.not_addressed": "federation_pairing_binding_mismatch",
+    "relay.rate_limited": "federation_rate_limited",
+    "relay.connection_limit": "federation_rate_limited",
+    "relay.frame_too_large": "federation_invalid_message",
+    "relay.version_unsupported": "federation_version_unsupported",
+    "relay.unauthenticated": "federation_not_paired",
+    "relay.node_id_mismatch": "federation_not_paired",
+    "relay.challenge_mismatch": "federation_replay",
+    "relay.challenge_replayed": "federation_replay",
+    "relay.timestamp_skew": "federation_replay",
+    "relay.pairing_expired": "federation_pairing_token_expired",
+    "relay.signature_invalid": "federation_signature_invalid",
+    "relay.operator_signature_required": "federation_operator_signature_required",
+    "relay.operator_signature_invalid": "federation_operator_signature_invalid",
+    "relay.operator_scope_invalid": "federation_operator_scope_invalid",
+    "relay.operator_not_authorized": "federation_operator_not_authorized",
+    "relay.operator_nonce_replayed": "federation_operator_nonce_replayed",
+    "relay.revocation_stale": "federation_revocation_stale",
+    "relay.workspace_mismatch": "federation_workspace_mismatch",
+    "relay.not_paired": "federation_not_paired",
+    "relay.queue_full": "federation_queue_full",
+    "relay.invalid_message": "federation_invalid_message",
   };
   return new FederationError(
     map[message.code] ?? "federation_invalid_message",
@@ -219,6 +248,7 @@ export class FederationNode {
   private readonly options: FederationNodeOptions;
   private client: FederationRelayClient | null = null;
   private lastFreshness: ReturnType<typeof evaluateRevocationFreshness> | null = null;
+  private replicationHandler: ((message: RelayToNodeMessage) => void) | null = null;
 
   private constructor(options: FederationNodeOptions, identity: NodeIdentity, operator: OperatorIdentity | null) {
     this.options = options;
@@ -283,6 +313,47 @@ export class FederationNode {
 
   get connected(): boolean {
     return this.client?.isOpen === true;
+  }
+
+  /** Relay public key of the live session (used to verify relay receipts). */
+  get relayPublicKey(): string | null {
+    return this.client?.session?.relay_public_key ?? this.store.load()?.relay_public_key ?? null;
+  }
+
+  /** Phase 7.2: attach the replication runtime's inbound message handler. */
+  setReplicationHandler(handler: ((message: RelayToNodeMessage) => void) | null): void {
+    this.replicationHandler = handler;
+  }
+
+  /** Send one federation frame over the live relay session; false when offline. */
+  sendFrame(message: Record<string, unknown>): boolean {
+    if (!this.client?.isOpen) return false;
+    try {
+      this.client.send(message);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Active, non-revoked, non-distrusted paired peers with a public key. */
+  replicationRecipients(): Array<{ node_id: string; public_key: string; workspace_id: string }> {
+    const state = this.store.load();
+    if (!state) return [];
+    return state.peers
+      .filter((peer) => peer.state === "PAIRED"
+        && !isRevoked(state, peer.node_id)
+        && !isDistrusted(state, peer.node_id)
+        && (!state.workspace_id || peer.workspace_id === state.workspace_id))
+      .map((peer) => ({ node_id: peer.node_id, public_key: peer.public_key, workspace_id: peer.workspace_id }));
+  }
+
+  /** Look up a paired peer's pinned public key (replication signature checks). */
+  peerPublicKey(nodeId: string): string | null {
+    const state = this.store.load();
+    if (!state) return null;
+    const peer = findPeer(state, nodeId);
+    return peer && peer.state === "PAIRED" ? peer.public_key : null;
   }
 
   private log(entry: Record<string, unknown>): void {
@@ -580,6 +651,16 @@ export class FederationNode {
       case "federation.unpair_ack":
       case "pong":
       case "relay.error":
+        return;
+      case "batch":
+      case "relay.receipt":
+      case "federation.receipt":
+      case "federation.resync":
+        if (this.replicationHandler) {
+          this.replicationHandler(message);
+        } else {
+          this.recordRefusal("federation_invalid_message", "replication runtime is not attached to this node", message.type);
+        }
         return;
       default:
         this.recordRefusal("federation_invalid_message", "unknown federated message type", message.type);
@@ -1389,6 +1470,16 @@ export interface FederationDaemonOptions extends FederationNodeOptions {
   onRuntime?: (runtime: FederationRuntimeSnapshot) => void;
   /** Test/CLI hook, called after each successful handshake. */
   onConnected?: (node: FederationNode) => void;
+  /**
+   * Phase 7.2 replication runtime. When omitted it is enabled automatically iff
+   * a local workspace store exists at `<state>/<workspace_id>` (so local-only
+   * mode and 7.1 relay-link-only daemons create no replica store).
+   */
+  replication?: {
+    sourceStateDir?: string | null;
+    replicaStateDir?: string | null;
+    pollMs?: number;
+  } | false;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1413,6 +1504,39 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function runFederationDaemon(options: FederationDaemonOptions): Promise<FederationRuntimeSnapshot> {
   const node = FederationNode.open(options);
+  let replication: FederationReplicationRuntime | null = null;
+  if (options.replication !== false) {
+    const federationState = node.store.require();
+    const workspaceId = federationState.workspace_id;
+    const defaultSource = workspaceId ? path.join(node.stateRoot, workspaceId, "store.json") : null;
+    const wantsReplication = typeof options.replication === "object"
+      || (defaultSource !== null && fs.existsSync(defaultSource));
+    if (workspaceId && wantsReplication) {
+      try {
+        replication = new FederationReplicationRuntime({
+          node,
+          stateRoot: node.stateRoot,
+          workspaceId,
+          sourceStateDir: options.replication && typeof options.replication === "object"
+            ? options.replication.sourceStateDir
+            : null,
+          replicaStateDir: options.replication && typeof options.replication === "object"
+            ? options.replication.replicaStateDir
+            : null,
+          pollMs: options.replication && typeof options.replication === "object"
+            ? options.replication.pollMs
+            : undefined,
+          now: options.now,
+        });
+      } catch (error) {
+        options.log?.({
+          event: "federation.replication.disabled",
+          code: error instanceof FederationError ? error.code : "federation_unknown_error",
+        });
+        replication = null;
+      }
+    }
+  }
   const startedAt = isoNow((options.now ?? Date.now)());
   let runtime: FederationRuntimeSnapshot = {
     schema: "usb-mesh-federation-runtime/v1",
@@ -1445,6 +1569,7 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
 
   while (!stopped) {
     if (deadline !== null && Date.now() >= deadline) break;
+    replication?.tick();
     let client: FederationRelayClient | null = null;
     try {
       client = await node.connect();
@@ -1460,11 +1585,26 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
       options.onConnected?.(node);
       await new Promise<void>((resolve) => {
         const done = (): void => resolve();
-        client!.once("close", done);
-        options.signal?.addEventListener("abort", done, { once: true });
+        replication?.tick();
+        const poll = replication
+          ? setInterval(() => {
+            try {
+              replication?.tick();
+            } catch {
+              // A replication tick failure never blocks the relay link or local work.
+            }
+          }, replication.pollMs)
+          : null;
+        poll?.unref?.();
+        const finish = (): void => {
+          if (poll) clearInterval(poll);
+          resolve();
+        };
+        client!.once("close", finish);
+        options.signal?.addEventListener("abort", finish, { once: true });
         if (deadline !== null) {
           const remaining = Math.max(0, deadline - Date.now());
-          setTimeout(done, remaining).unref?.();
+          setTimeout(finish, remaining).unref?.();
         }
       });
       await client.close().catch(() => undefined);
@@ -1474,6 +1614,11 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
     } catch (error) {
       const code = error instanceof FederationError ? error.code : "federation_unknown_error";
       if (client) await client.close().catch(() => undefined);
+      try {
+        replication?.tick();
+      } catch {
+        // Local-first: a failed tick leaves events in the local store.
+      }
       attempt += 1;
       runtime = {
         ...runtime,
@@ -1489,6 +1634,7 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
     const backoff = Math.min(max, base * 2 ** Math.max(0, attempt - 1));
     await delay(backoff, options.signal);
   }
+  replication?.close();
   await node.disconnect().catch(() => undefined);
   runtime = { ...runtime, connected: false, session_id: null, updated_at: isoNow((options.now ?? Date.now)()) };
   publish();

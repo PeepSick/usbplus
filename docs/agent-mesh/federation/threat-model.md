@@ -151,3 +151,20 @@ Residual risks after hardening (do not overclaim):
 - **Windows ACL is best-effort at rest.** A local administrator/SYSTEM can always read the key;
   the ACL excludes non-privileged principals and detects a weakened file at load, nothing more.
 - **No secure erase / no HSM.** Keys are files; disk-level remanence and swap are out of scope.
+
+## Phase 7.2 threat-model notes (appended 2026-12-14)
+
+- A malicious relay can drop, delay, reorder or duplicate batches and can observe routing
+  metadata (workspace, origin/recipient node ids, sequence numbers, sizes, timing). It cannot
+  alter signed batches, forge node or destination receipts, or read DIRECT plaintext.
+- A relay receipt is explicitly not delivery; only a destination-signed receipt proves the
+  destination applied the batch. Forging either is `federation_receipt_invalid`.
+- A compromised paired node cannot read others' DIRECT ciphertext (it lacks recipient private
+  keys), cannot forge another node's destination receipts, and cannot make the relay route to
+  an unpaired/revoked recipient. It can withhold its own content/receipts and can attempt
+  replay/rollback, which the origin chain and idempotent receiver refuse.
+- Key substitution by a relay or peer fails because sender E2E public keys must match pinned
+  signed agent records. Nonce reuse/replay is refused. Compromise of an agent's X25519 private
+  key or of an operator key defeats the corresponding authority and is a documented residual risk.
+- 7.2 does not protect against traffic analysis or relay availability failures (bounded queue
+  expiry -> visible gap). 7.3 distributed locks/tasks are not started.

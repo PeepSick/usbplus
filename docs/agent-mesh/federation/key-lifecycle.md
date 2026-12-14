@@ -112,3 +112,21 @@ Rules:
   the node id or the existing revocation set.
 - **Evidence.** Key files are never logged, printed or committed. Evidence records only booleans
   (owner-only? distinct? verified?) and platform details.
+
+## 10. Phase 7.2 E2E key notes (appended 2026-12-14)
+
+- Agent E2E X25519 keypairs are stored under `<state>/federation/e2e/<agent>.key` with the
+  same owner-only protection gate as node keys (POSIX 0600; Windows owner-only ACL checked).
+- Public halves are published in `usb-mesh-federation-e2e-key/v1` records signed by the
+  agent's existing Ed25519 identity. Peers pin verified records in
+  `<state>/federation/e2e/trust.json`; same key id with another public key, forged records
+  and generation rollback are refused.
+- Operator rotation creates a new key with a new generation and retires the old key with a
+  `not_after` retention window (default 30 days). New messages use the active key; old
+  ciphertext stays decryptable only while the old key is retained, then decryption fails as
+  `federation_decrypt_failed`.
+- Per-message content keys are random 256-bit values and never leave the node unwrapped;
+  nonces are random and tracked in a bounded local nonce registry so reuse/replay is refused.
+- No escrow. Losing an agent E2E private key means losing that agent's old DIRECT history.
+  `key.update`/rotation announcement control frames beyond signed key records are not part
+  of 7.2. Node-key rotation (`key.rotate`) remains unimplemented; 7.3 is not started.

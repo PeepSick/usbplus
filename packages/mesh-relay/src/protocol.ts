@@ -18,6 +18,8 @@ export const RELAY_STATE_SCHEMA = "usb-mesh-relay-state/v1";
 export const RELAY_KEY_SCHEMA = "usb-mesh-relay-key/v1";
 export const RELAY_ID_PREFIX = "usb-mesh-relay:";
 export const OPERATOR_ID_PREFIX = "usb-mesh-operator:";
+export const RELAY_BATCH_SCHEMA = "usb-mesh-federation-batch/v1";
+export const RELAY_RECEIPT_SCHEMA = "usb-mesh-relay-receipt/v1";
 
 export const RELAY_ID_RE = /^usb-mesh-relay:[A-Z2-7]{52}$/;
 export const NODE_ID_RE = /^usb-mesh-node:[A-Z2-7]{52}$/;
@@ -87,13 +89,18 @@ export function pairingOperatorPayload(binding: PairingOperatorBinding): Record<
 }
 
 export const DEFAULT_PAIRING_TTL_MS = 10 * 60_000;
-export const DEFAULT_MAX_FRAME_BYTES = 256 * 1024;
+/** A batch envelope can be up to 1 MiB; the relay frame limit allows the wrapper. */
+export const DEFAULT_MAX_FRAME_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MAX_CONNECTIONS = 64;
 export const DEFAULT_MAX_MESSAGES_PER_MINUTE = 240;
 export const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
 export const DEFAULT_QUEUE_LIMIT = 64;
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 export const CLOCK_SKEW_MS = 120_000;
+export const DEFAULT_BATCH_TTL_MS = 24 * 60 * 60_000;
+export const DEFAULT_MAX_QUEUE_BATCHES = 512;
+export const DEFAULT_MAX_QUEUE_BATCHES_PER_ORIGIN = 64;
+export const DEFAULT_MAX_QUEUE_BYTES = 32 * 1024 * 1024;
 
 export interface RelayRevocationSnapshot {
   relay_id: string;
@@ -183,6 +190,11 @@ export interface RelayLimits {
   queueLimit: number;
   pairingTtlMs: number;
   handshakeTimeoutMs: number;
+  /** Store-and-forward bounds (phase 7.2): total/per-origin batches, bytes, TTL. */
+  maxQueueBatches: number;
+  maxQueueBatchesPerOrigin: number;
+  maxQueueBytes: number;
+  batchTtlMs: number;
 }
 
 export const DEFAULT_LIMITS: RelayLimits = {
@@ -193,4 +205,45 @@ export const DEFAULT_LIMITS: RelayLimits = {
   queueLimit: DEFAULT_QUEUE_LIMIT,
   pairingTtlMs: DEFAULT_PAIRING_TTL_MS,
   handshakeTimeoutMs: DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  maxQueueBatches: DEFAULT_MAX_QUEUE_BATCHES,
+  maxQueueBatchesPerOrigin: DEFAULT_MAX_QUEUE_BATCHES_PER_ORIGIN,
+  maxQueueBytes: DEFAULT_MAX_QUEUE_BYTES,
+  batchTtlMs: DEFAULT_BATCH_TTL_MS,
 };
+
+/**
+ * Relay receipt: proves only that the relay accepted/stored/forwarded a batch.
+ * It is never a destination/delivery receipt and the relay never signs that a
+ * peer applied anything.
+ */
+export interface RelayReceipt {
+  schema: typeof RELAY_RECEIPT_SCHEMA;
+  kind: "relay";
+  relay_id: string;
+  batch_id: string;
+  workspace_id: string;
+  origin_node_id: string;
+  origin_seq: number;
+  status: "accepted" | "stored" | "forwarded";
+  recipients: Array<{ node_id: string; state: "forwarded" | "queued" }>;
+  protocol_version: string;
+  issued_at: string;
+  signature: { alg: "Ed25519"; key_id: string; value: string };
+}
+
+/** The payload the relay signs for a relay receipt. */
+export function relayReceiptPayload(receipt: Omit<RelayReceipt, "signature"> | RelayReceipt): Record<string, unknown> {
+  return {
+    schema: receipt.schema,
+    kind: receipt.kind,
+    relay_id: receipt.relay_id,
+    batch_id: receipt.batch_id,
+    workspace_id: receipt.workspace_id,
+    origin_node_id: receipt.origin_node_id,
+    origin_seq: receipt.origin_seq,
+    status: receipt.status,
+    recipients: receipt.recipients,
+    protocol_version: receipt.protocol_version,
+    issued_at: receipt.issued_at,
+  };
+}

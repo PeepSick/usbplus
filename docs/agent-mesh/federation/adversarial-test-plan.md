@@ -118,3 +118,25 @@ checklist from `phase-6-audit.md` extended with federation invariants.
   and a weakly-ACL'd key refused; no key material in logs or evidence.
 
 Evidence: `evidence/federation/2026-12-14-hardening/` (same-host loopback label retained).
+
+## 8. Phase 7.2 implemented suites (appended 2026-12-14)
+
+7.2 adds the following concrete gates (all offline, 3-OS CI, no skips):
+
+- `scripts/check-federation-7.2.mjs` (real relay + >= 2 real node daemons; same-host
+  loopback label retained): signed batch/canonical payload, origin seq + prev-hash chain,
+  tampered/unknown-version/oversized refusal, replay/rollback refusal, gap hold + resync,
+  duplicate/reordered idempotence, bounded held/origin/outbound/rate state, durable cursor
+  across restart, crash after commit/before apply and after apply/before clear, relay vs
+  destination receipt semantics and forged receipts, E2E relay-capture plaintext absence,
+  wrong recipient/key, tampered ciphertext, nonce reuse/replay, sender-key substitution,
+  multi-recipient wrap, rotation/retention, cross-workspace/unauthorized/revoked refusal,
+  relay store-and-forward for an offline peer, local-first during relay partition.
+- Adversarial vitest suites `packages/mesh/tests/adversarial/federation-batch.test.ts` and
+  `federation-e2e.test.ts`, required by `scripts/run-mesh-adversarial.mjs` (now 12 suites).
+  A missing/empty/skipped suite is INCOMPLETE, never PASS.
+- Evidence: `evidence/federation/2026-12-14-7.2/` (chain, receipts, cursor restart, E2E
+  capture; same-host loopback, no keys/tokens/plaintext).
+
+S4 lock/fencing tests and S6 mixed-version/rotation-of-node-key matrix remain for 7.3/7.4;
+7.3 distributed locks/tasks is not started.

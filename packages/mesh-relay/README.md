@@ -49,9 +49,10 @@ usb mesh federation init --relay wss://relay.example:8787 \
 - **No authorization.** The relay cannot mint, rotate or vouch for a node, and it
   has no code path that creates membership. Membership exists only because two
   operators ran `federation pair` and `federation approve`.
-- **No store-and-forward event replication.** 7.1 has no batch envelope at all.
-  Pairing/revocation frames are only routed to live sessions; an offline target
-  gets `relay.peer_unavailable`. Event replication is 7.2 and is **not started**.
+- **Store-and-forward is 7.2, but still no authorization.** Signed batches are routed only
+  to recipients paired with the origin (learned from a verified pair exchange); offline
+  recipients get a bounded, expiring queue. The relay signs a relay receipt for
+  acceptance/storage/forwarding only - never delivery or destination persistence.
 - No cross-node locks/tasks (7.3, **not started**), no hosted SaaS, no database.
 - No node private keys: it never receives them.
 
@@ -69,7 +70,11 @@ usb mesh federation init --relay wss://relay.example:8787 \
 | `--max-connections N` | concurrent socket cap (default 64) |
 | `--max-messages-per-minute N` | per-connection rate limit (default 240) |
 | `--idle-timeout-ms N` | idle close (default 90000) |
-| `--queue-limit N` | bounded outbound queue (default 64) |
+| `--queue-limit N` | bounded outbound send queue (default 64) |
+| `--batch-ttl-ms N` | store-and-forward batch TTL (default 86400000 = 24 h) |
+| `--max-queue-batches N` | total durable queued batches (default 512) |
+| `--max-queue-batches-per-origin N` | queued batches per origin (default 64) |
+| `--max-queue-bytes N` | total queued batch bytes (default 33554432) |
 | `--json` | single JSON startup line, silence structured logs |
 
 `--json` is intended for supervisors/tests; normal operation prints one JSON log
@@ -80,7 +85,9 @@ line per event.
 `<state>/relay.key` (0600) is the relay's Ed25519 transport identity;
 `<state>/relay.json` (0600) holds the revoked node id set, its monotonic
 generation, the **per-workspace revocation high-water mark**, the pinned
-operator public keys per workspace and a bounded refusal audit. All survive
+operator public keys per workspace, a bounded refusal audit, the pairing records
+learned from complete pair exchanges and the bounded durable store-and-forward
+queue. All survive
 restarts, so the relay id (and therefore the node pin), the revoked set and the
 operator registry/high-water are stable. A lower/equal generation after a
 restart is refused (`relay.revocation_stale`). Losing `relay.key` changes the relay id and
@@ -118,3 +125,28 @@ Dependencies: `ws` only, plus `node:*` (`node:crypto`, `node:https`,
   content (7.2 E2E design untouched).
 - `GET /health` is unauthenticated on the bind address (default `127.0.0.1`);
   bind carefully if reverse-proxied.
+
+## Phase 7.2 store-and-forward notes (appended 2026-12-14)
+
+- **Batches:** `batch` frames carry a node-signed `usb-mesh-federation-batch/v1` envelope. The
+  relay validates shape/bounds, requires origin = authenticated sender, workspace = connection
+  workspace, and every recipient paired with the origin in that workspace and not revoked. It
+  stores/forwards the envelope opaquely and never rewrites it.
+- **Durable queue:** batches for offline recipients are stored in `relay.json.queue` with TTL
+  (default 24 h), total/per-origin/byte caps. On reconnect the relay flushes that node's queue
+  (after `relay.ready`). TTL expiry creates a receiver-visible sequence gap; revocation drops
+  queued batches for the revoked party immediately.
+- **Relay receipt:** `relay.receipt` carries a relay-signed `usb-mesh-relay-receipt/v1`
+  (`kind:"relay"`, status `accepted|stored|forwarded`, per-recipient forwarded/queued state).
+  It is acceptance/storage evidence only, never delivery or destination persistence.
+- **Destination receipts:** `federation.receipt` frames carrying a destination-signed receipt
+  are forwarded to the origin (live only; if the origin is offline it is dropped and the
+  destination re-emits it on idempotent re-delivery). The relay does not verify/sign those.
+- **No plaintext:** DIRECT payloads are E2E ciphertext in the batch `content`. The relay queue
+  and logs contain routing metadata and ciphertext only; the 7.2 evidence bundle captures a
+  queued E2E batch and asserts no plaintext.
+- **Pairing is required:** pairing records are learned only from a complete, matching,
+  node-and-operator-signed pair exchange after 7.2. A relay upgraded from 7.1 has no
+  historical pairing records and refuses store-and-forward until peers re-pair.
+- **Not started:** 7.3 cross-node locks/tasks/fencing and 7.4 hardening. No global order and
+  no exactly-once claim.
