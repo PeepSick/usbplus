@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/coordination-enforcement.json",
+  "title": "usb-mesh-coordination-enforcement/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "workspace_id", "authority_node_id", "entries", "issued_at",
+    "nonce", "operator_id", "operator_public_key", "signature"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-coordination-enforcement/v1" },
+    "workspace_id": { "type": "string", "pattern": "^ws_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "authority_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "entries": {
+      "type": "array", "maxItems": 4096,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["canonical_resource_id", "adapter_id", "contract_version", "canonical_identity"],
+        "properties": {
+          "canonical_resource_id": { "type": "string" },
+          "adapter_id": { "type": "string" },
+          "contract_version": { "type": "string" },
+          "canonical_identity": { "type": "string" }
+        }
+      }
+    },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "nonce": { "type": "string" },
+    "operator_id": { "type": "string", "pattern": "^usb-mesh-operator:[A-Z2-7]{52}$" },
+    "operator_public_key": { "type": "string" },
+    "signature": { "type": "string" }
+  }
+}

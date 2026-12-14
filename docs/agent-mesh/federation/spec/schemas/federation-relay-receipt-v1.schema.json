@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/relay-receipt.json",
+  "title": "usb-mesh-relay-receipt/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "kind", "relay_id", "batch_id", "workspace_id", "origin_node_id",
+    "origin_seq", "status", "recipients", "protocol_version", "issued_at", "signature"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-relay-receipt/v1" },
+    "kind": { "const": "relay" },
+    "relay_id": { "type": "string", "pattern": "^usb-mesh-relay:[A-Z2-7]{52}$" },
+    "batch_id": { "type": "string", "pattern": "^fb_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "workspace_id": { "type": "string", "pattern": "^ws_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "origin_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "origin_seq": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["accepted", "stored", "forwarded"] },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["node_id", "state"],
+        "properties": {
+          "node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+          "state": { "enum": ["forwarded", "queued"] }
+        }
+      }
+    },
+    "protocol_version": { "const": "usb-mesh-federation/v1" },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "signature": {
+      "type": "object", "additionalProperties": false,
+      "required": ["alg", "key_id", "value"],
+      "properties": {
+        "alg": { "const": "Ed25519" },
+        "key_id": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    }
+  }
+}

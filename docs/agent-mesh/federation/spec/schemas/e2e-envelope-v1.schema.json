@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/e2e-envelope.json",
+  "title": "usb-mesh-federation-e2e/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "mode", "workspace_id", "protocol_version", "message_id",
+    "sender_agent_id", "sender_key_id", "sender_public_key", "content_alg",
+    "payload_nonce", "ciphertext", "tag", "recipients"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-federation-e2e/v1" },
+    "mode": { "enum": ["DIRECT", "TEAM", "BROADCAST"] },
+    "workspace_id": { "type": "string", "pattern": "^ws_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "protocol_version": { "const": "usb-mesh-federation/v1" },
+    "message_id": { "type": "string" },
+    "sender_agent_id": { "type": "string", "pattern": "^usb-mesh:[A-Z2-7]{52}$" },
+    "sender_key_id": { "type": "string", "pattern": "^x25519:[A-Z2-7]{52}$" },
+    "sender_public_key": { "type": "string" },
+    "content_alg": { "const": "AES-256-GCM" },
+    "payload_nonce": { "type": "string" },
+    "ciphertext": { "type": "string" },
+    "tag": { "type": "string" },
+    "recipients": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["agent_id", "key_id", "public_key", "salt", "nonce", "wrapped_key", "tag"],
+        "properties": {
+          "agent_id": { "type": "string", "pattern": "^usb-mesh:[A-Z2-7]{52}$" },
+          "key_id": { "type": "string", "pattern": "^x25519:[A-Z2-7]{52}$" },
+          "public_key": { "type": "string" },
+          "salt": { "type": "string" },
+          "nonce": { "type": "string" },
+          "wrapped_key": { "type": "string" },
+          "tag": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,278 @@
+{
+  "schema": "usb-mesh-federation-test-vectors/v1",
+  "protocol_version": "usb-mesh-federation/v1",
+  "generated_at": "2026-12-14T00:00:00.000Z",
+  "note": "TEST-ONLY seeds and keys. Never use these in a real workspace.",
+  "workspace_id": "ws_01J0000000000000000000000A",
+  "keys": {
+    "nodeA": {
+      "seed_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "key_id": "ed25519:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+      "node_id": "usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+      "fingerprint": "10ba682c8ad13513971e8b56881aab8bd702bb807796eca81932c735a94d6e6d"
+    },
+    "nodeB": {
+      "seed_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "public_key": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+      "key_id": "ed25519:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA",
+      "node_id": "usb-mesh-node:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA",
+      "fingerprint": "1325b850c2871916eae203f0efc3c8987f64e5e3cdb27679e6d1fa97808357e6"
+    },
+    "operator": {
+      "seed_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "public_key": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+      "key_id": "ed25519:NSHYMB635BYHPJRKFGIM4B6ZJKXXJHPXN6D3TDVXQ2TNCDYDA5SQ",
+      "node_id": "usb-mesh-node:NSHYMB635BYHPJRKFGIM4B6ZJKXXJHPXN6D3TDVXQ2TNCDYDA5SQ",
+      "fingerprint": "6c8f8607dbe87077a62a2990ce07d94aaf749df76f87b98eb786a6d10f030765"
+    },
+    "senderAgent": {
+      "seed_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+      "agent_id": "usb-mesh:WFDQLCEPJJUDSGQJVJMWRXJF2FWDXOT3WO3NCW7TKTMNZKXILJDQ",
+      "public_key": "11l5O7wTooGagnx2rbb7qKSa7gB_SfLQmS2ZuCWtLEg"
+    },
+    "recipientAgent": {
+      "seed_hex": "5555555555555555555555555555555555555555555555555555555555555555",
+      "agent_id": "usb-mesh:WTA6Z2EY5TRE4JHGAERS7FOGUGEXC2E2BXLGTZWXQIMFG7BBYOEQ",
+      "public_key": "xoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz_vlOjX3MkI"
+    },
+    "senderX25519": {
+      "seed_hex": "6666666666666666666666666666666666666666666666666666666666666666",
+      "key_id": "x25519:IJ77FPIIYDDJJR7VII4Z7LQPXNBNXB4D7KITQYFPYLKZ4BDUWI2Q",
+      "public_key": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
+    },
+    "recipientX25519": {
+      "seed_hex": "7777777777777777777777777777777777777777777777777777777777777777",
+      "key_id": "x25519:UHWEVVOGUKD6CVVOIJQMCYBP73IZFXZ73COHWY3WUJUCRG5X44BQ",
+      "public_key": "HPV5q6RaELodHvBtkfyiqp7QoRUFFWUxVUBdCxjLmmc"
+    }
+  },
+  "canonical_json": [
+    {
+      "name": "key-sorting-and-undefined",
+      "input": {
+        "b": 1,
+        "a": [
+          2,
+          {
+            "d": true,
+            "c": null
+          }
+        ]
+      },
+      "expected": "{\"a\":[2,{\"c\":null,\"d\":true}],\"b\":1}"
+    },
+    {
+      "name": "array-undefined-becomes-null",
+      "input": [
+        null,
+        1,
+        {
+          "b": 2,
+          "a": 1
+        }
+      ],
+      "expected": "[null,1,{\"a\":1,\"b\":2}]"
+    },
+    {
+      "name": "unicode-and-escapes",
+      "input": {
+        "z": "line\nquote\"",
+        "a": "café"
+      },
+      "expected": "{\"a\":\"café\",\"z\":\"line\\nquote\\\"\"}"
+    }
+  ],
+  "ed25519_signatures": [
+    {
+      "name": "node-hello",
+      "key": "nodeA",
+      "payload": {
+        "type": "node.hello",
+        "protocol_version": "usb-mesh-federation/v1",
+        "workspace_id": "ws_01J0000000000000000000000A",
+        "node_id": "usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+        "nonce": "vector-nonce-1",
+        "issued_at": "2026-12-14T00:00:00.000Z"
+      },
+      "canonical": "{\"issued_at\":\"2026-12-14T00:00:00.000Z\",\"node_id\":\"usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ\",\"nonce\":\"vector-nonce-1\",\"protocol_version\":\"usb-mesh-federation/v1\",\"type\":\"node.hello\",\"workspace_id\":\"ws_01J0000000000000000000000A\"}",
+      "signature": "zbINFtdk2SCI_LdDYaVG6R9fyZpRTT0Wn2vpM08SEmyC7cEFnoF36cP5i2gvm4cRyHtos188XKGCNAoAVHl-Bw"
+    },
+    {
+      "name": "operator-scope-simple",
+      "key": "operator",
+      "payload": {
+        "type": "vector.operator",
+        "workspace_id": "ws_01J0000000000000000000000A",
+        "action": "vector"
+      },
+      "canonical": "{\"action\":\"vector\",\"type\":\"vector.operator\",\"workspace_id\":\"ws_01J0000000000000000000000A\"}",
+      "signature": "PiGHhD8141QqmFFF7d_9h8MWK6vz41v1nKDEEmvM_6ViEnkSQx4tmU2T1EGqvGEeWr05Kcj-KIh1l0QWmBrIAA"
+    }
+  ],
+  "batch_chain": {
+    "genesis_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "batch1": {
+      "schema": "usb-mesh-federation-batch/v1",
+      "batch_id": "fb_01J0000000000000000000000D",
+      "workspace_id": "ws_01J0000000000000000000000A",
+      "origin_node_id": "usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+      "origin_seq": 1,
+      "prev_batch_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "created_at": "2026-12-14T00:00:00.000Z",
+      "protocol_version": "usb-mesh-federation/v1",
+      "recipients": [
+        "usb-mesh-node:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA"
+      ],
+      "events": [
+        {
+          "event_id": "evt_vector_1",
+          "event": {
+            "v": 1,
+            "seq": 1,
+            "id": "evt_vector_1",
+            "ts": "2026-12-14T00:00:00.000Z",
+            "workspace_id": "ws_01J0000000000000000000000A",
+            "type": "message.stored",
+            "actor": "usb-mesh:vector",
+            "entity_id": "evt_vector_1",
+            "scope": {},
+            "payload": {
+              "message_id": "evt_vector_1",
+              "text": "vector"
+            },
+            "prev_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        }
+      ],
+      "receipt_for": null,
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+        "value": "Rfj3SoQJieqIJ991qsCBpQSdonlR8sBbWbsqF_C-aLPfA4ZG7NtznI7DmB4lD_1WtBIL-YS3jvzZOXLjH_muDg"
+      }
+    },
+    "batch2": {
+      "schema": "usb-mesh-federation-batch/v1",
+      "batch_id": "fb_01J0000000000000000000000E",
+      "workspace_id": "ws_01J0000000000000000000000A",
+      "origin_node_id": "usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+      "origin_seq": 2,
+      "prev_batch_hash": "sha256:6c7d1c2499e2600a9f9314d1dde8e29c951b5b778d252d0df76d7b402bbd08da",
+      "created_at": "2026-12-14T00:00:01.000Z",
+      "protocol_version": "usb-mesh-federation/v1",
+      "recipients": [
+        "usb-mesh-node:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA"
+      ],
+      "events": [
+        {
+          "event_id": "evt_vector_2",
+          "event": {
+            "v": 1,
+            "seq": 1,
+            "id": "evt_vector_2",
+            "ts": "2026-12-14T00:00:00.000Z",
+            "workspace_id": "ws_01J0000000000000000000000A",
+            "type": "message.stored",
+            "actor": "usb-mesh:vector",
+            "entity_id": "evt_vector_2",
+            "scope": {},
+            "payload": {
+              "message_id": "evt_vector_2",
+              "text": "vector"
+            },
+            "prev_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        }
+      ],
+      "receipt_for": null,
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+        "value": "BWX7JGw9_vZ09GGnxMzW8vNqM5HjjlacBejZynisx60GOG6ykrUUDKcYxLdy05kV1w_jGzShtwET5J3oi6XJAw"
+      }
+    },
+    "batch1_hash": "sha256:6c7d1c2499e2600a9f9314d1dde8e29c951b5b778d252d0df76d7b402bbd08da",
+    "batch2_hash": "sha256:c6bd40be2fc8a79728211213eca52b23a2cc9627a2d40b2126331cc5f497f855",
+    "batch1_signing_payload_canonical": "{\"batch_id\":\"fb_01J0000000000000000000000D\",\"created_at\":\"2026-12-14T00:00:00.000Z\",\"events\":[{\"event\":{\"actor\":\"usb-mesh:vector\",\"entity_id\":\"evt_vector_1\",\"hash\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"id\":\"evt_vector_1\",\"payload\":{\"message_id\":\"evt_vector_1\",\"text\":\"vector\"},\"prev_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"scope\":{},\"seq\":1,\"ts\":\"2026-12-14T00:00:00.000Z\",\"type\":\"message.stored\",\"v\":1,\"workspace_id\":\"ws_01J0000000000000000000000A\"},\"event_id\":\"evt_vector_1\"}],\"origin_node_id\":\"usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ\",\"origin_seq\":1,\"prev_batch_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"protocol_version\":\"usb-mesh-federation/v1\",\"receipt_for\":null,\"recipients\":[\"usb-mesh-node:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA\"],\"workspace_id\":\"ws_01J0000000000000000000000A\"}"
+  },
+  "coordination_request": {
+    "request": {
+      "schema": "usb-mesh-coordination-request/v1",
+      "request_id": "cr_01J0000000000000000000000B",
+      "request_seq": 1,
+      "workspace_id": "ws_01J0000000000000000000000A",
+      "authority_node_id": "usb-mesh-node:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA",
+      "requester_node_id": "usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+      "action": "lock.acquire",
+      "payload": {
+        "resource": "file:src/auth.ts",
+        "mode": "WRITE",
+        "agent_id": "agent-a",
+        "lease_ms": 1000
+      },
+      "issued_at": "2026-12-14T00:00:00.000Z",
+      "expires_at": "2026-12-14T00:01:00.000Z",
+      "protocol_version": "usb-mesh-federation/v1",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ",
+        "value": "RKX_1F3WGynhUWL8nNvuTSWVWIyQ5LAPSBDUxpucpl_Manv4u5wqe8Aw8QAB4zgdlyPfYKgtLr_2ge7m_hcuDA"
+      }
+    },
+    "canonical_signing_payload": "{\"action\":\"lock.acquire\",\"authority_node_id\":\"usb-mesh-node:CMS3QUGCQ4MRN2XCAPYO7Q6ITB7WJZPDZWZHM6PG2H5JPAEDK7TA\",\"expires_at\":\"2026-12-14T00:01:00.000Z\",\"issued_at\":\"2026-12-14T00:00:00.000Z\",\"payload\":{\"agent_id\":\"agent-a\",\"lease_ms\":1000,\"mode\":\"WRITE\",\"resource\":\"file:src/auth.ts\"},\"protocol_version\":\"usb-mesh-federation/v1\",\"request_id\":\"cr_01J0000000000000000000000B\",\"request_seq\":1,\"requester_node_id\":\"usb-mesh-node:CC5GQLEK2E2RHFY6RNLIQGVLRPLQFO4AO6LOZKAZGLDTLKKNNZWQ\",\"schema\":\"usb-mesh-coordination-request/v1\",\"workspace_id\":\"ws_01J0000000000000000000000A\"}"
+  },
+  "e2e_direct": {
+    "plaintext": "USB Agent Mesh federation interoperability vector v1\n",
+    "sender_key_record": {
+      "schema": "usb-mesh-federation-e2e-key/v1",
+      "agent_id": "usb-mesh:WFDQLCEPJJUDSGQJVJMWRXJF2FWDXOT3WO3NCW7TKTMNZKXILJDQ",
+      "key_id": "x25519:IJ77FPIIYDDJJR7VII4Z7LQPXNBNXB4D7KITQYFPYLKZ4BDUWI2Q",
+      "public_key": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
+      "generation": 1,
+      "created_at": "2026-12-14T00:00:00.000Z",
+      "not_before": "2026-12-14T00:00:00.000Z",
+      "not_after": null,
+      "signer_public_key": "11l5O7wTooGagnx2rbb7qKSa7gB_SfLQmS2ZuCWtLEg",
+      "signature": "XozhsIgBwaM_xs6e8ZlNoSURD3lWVkQ87s3S0aslP3GDDGsdKpd44PrQIknE_j-mMKXCwgPd0pHAZkHSwED2AQ"
+    },
+    "envelope": {
+      "schema": "usb-mesh-federation-e2e/v1",
+      "mode": "DIRECT",
+      "workspace_id": "ws_01J0000000000000000000000A",
+      "protocol_version": "usb-mesh-federation/v1",
+      "message_id": "msg_01J0000000000000000000000A",
+      "sender_agent_id": "usb-mesh:WFDQLCEPJJUDSGQJVJMWRXJF2FWDXOT3WO3NCW7TKTMNZKXILJDQ",
+      "sender_key_id": "x25519:IJ77FPIIYDDJJR7VII4Z7LQPXNBNXB4D7KITQYFPYLKZ4BDUWI2Q",
+      "sender_public_key": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
+      "content_alg": "AES-256-GCM",
+      "recipients": [
+        {
+          "agent_id": "usb-mesh:WTA6Z2EY5TRE4JHGAERS7FOGUGEXC2E2BXLGTZWXQIMFG7BBYOEQ",
+          "key_id": "x25519:UHWEVVOGUKD6CVVOIJQMCYBP73IZFXZ73COHWY3WUJUCRG5X44BQ",
+          "public_key": "HPV5q6RaELodHvBtkfyiqp7QoRUFFWUxVUBdCxjLmmc",
+          "salt": "mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk",
+          "nonce": "u7u7u7u7u7u7u7u7",
+          "wrapped_key": "NotTFQ7hNzqczhwO1F681dkG1-o_5mcJmsMTjnih0Dw",
+          "tag": "3svE1YjGvqNbcGPnKRShhw"
+        }
+      ],
+      "payload_nonce": "3d3d3d3d3d3d3d3d",
+      "ciphertext": "-JM2IsXHIYf9yltmZ1xq7nCL6kZ6m0aA28ulqhi9ndooxk0vvXraW2QHlN1cV6pNkXVLX-Q",
+      "tag": "sea4wFuM1ZdcJ_f3aYcckQ"
+    },
+    "deterministic_inputs": {
+      "message_id": "msg_01J0000000000000000000000A",
+      "payload_nonce_hex": "dddddddddddddddddddddddd",
+      "content_key_hex": "8888888888888888888888888888888888888888888888888888888888888888",
+      "wrap_salts_hex": [
+        "9999999999999999999999999999999999999999999999999999999999999999"
+      ],
+      "wrap_nonces_hex": [
+        "bbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    }
+  }
+}

@@ -459,6 +459,14 @@ export interface E2eEncryptOptions {
   nonceRegistry?: E2eNonceRegistry;
   /** Test-only deterministic nonce (reuse is rejected). */
   payloadNonce?: Buffer;
+  /**
+   * Test-only deterministic values for language-independent interop vectors.
+   * Production callers must omit them and let the CSPRNG generate fresh
+   * content keys, salts and wrap nonces.
+   */
+  contentKey?: Buffer;
+  wrapSalts?: Buffer[];
+  wrapNonces?: Buffer[];
 }
 
 function nonceBytes(value?: Buffer): Buffer {
@@ -556,8 +564,17 @@ export function encryptE2eMessage(options: E2eEncryptOptions): E2eEnvelope {
     throw new FederationError("federation_invalid_message", "sender key id does not derive from its public key");
   }
 
-  const contentKey = crypto.randomBytes(32);
+  const contentKey = options.contentKey ?? crypto.randomBytes(32);
+  if (contentKey.length !== 32) {
+    throw new FederationError("federation_invalid_message", "content key must be 32 bytes");
+  }
   const payloadNonce = nonceBytes(options.payloadNonce);
+  if (options.wrapSalts && options.wrapSalts.length !== options.recipients.length) {
+    throw new FederationError("federation_invalid_message", "wrapSalts must match the recipient count");
+  }
+  if (options.wrapNonces && options.wrapNonces.length !== options.recipients.length) {
+    throw new FederationError("federation_invalid_message", "wrapNonces must match the recipient count");
+  }
   const now = options.now ?? Date.now();
   if (options.nonceRegistry) {
     if (options.nonceRegistry.has(`send-payload|${options.sender.entry.key_id}`, payloadNonce.toString("base64url"))) {
@@ -576,11 +593,15 @@ export function encryptE2eMessage(options: E2eEncryptOptions): E2eEnvelope {
     sender_key_id: options.sender.entry.key_id,
     sender_public_key: options.sender.entry.public_key,
   };
-  for (const recipient of options.recipients) {
+  for (let index = 0; index < options.recipients.length; index += 1) {
+    const recipient = options.recipients[index];
     const recipientPublic = publicKeyFromRaw(Buffer.from(recipient.entry.public_key, "base64url"));
     const shared = crypto.diffieHellman({ privateKey: senderPrivate, publicKey: recipientPublic });
-    const salt = crypto.randomBytes(32);
-    const wrapNonce = crypto.randomBytes(12);
+    const salt = options.wrapSalts?.[index] ?? crypto.randomBytes(32);
+    const wrapNonce = options.wrapNonces?.[index] ?? crypto.randomBytes(12);
+    if (salt.length !== 32 || wrapNonce.length !== 12) {
+      throw new FederationError("federation_invalid_message", "wrap salt/nonce lengths are invalid");
+    }
     const aad = wrapAad({
       ...base,
       agent_id: recipient.agent_id,

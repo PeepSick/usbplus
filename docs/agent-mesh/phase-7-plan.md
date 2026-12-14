@@ -180,3 +180,10 @@ Multi-machine qualification preparation is implemented as a stacked independent
 PR: runbook, host/scenario evidence schema, validator and NOT_RUN marker. Real
 qualification is not run and cannot pass without independent Windows/macOS/Linux
 host access; no paid infrastructure. The multi-machine gate remains NOT_RUN.
+### Phase 7.4.5 status (appended 2026-12-14)
+
+Standardization readiness is implemented as a stacked independent PR:
+versioned public spec, wire schemas, deterministic vectors and a vector checker,
+conformance, version compatibility, change/RFC process and security disclosure.
+No new SDK or feature expansion. Final release approval and physical
+multi-machine evidence remain outstanding.

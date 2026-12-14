@@ -299,6 +299,11 @@ jobs:
         # Same-host loopback only; every lock is labelled advisory.
         run: node scripts/check-federation-7.3.mjs
 
+      - name: Agent Mesh federation standardization vectors and schemas
+        # Language-independent canonical/signature/batch/coordination/E2E
+        # vectors plus committed draft-2020-12 wire schemas.
+        run: node scripts/check-federation-vectors.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

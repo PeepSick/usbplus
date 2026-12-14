@@ -21,7 +21,8 @@
     "db:push": "drizzle-kit push",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test:mesh:adversarial": "node scripts/run-mesh-adversarial.mjs"
+    "test:mesh:adversarial": "node scripts/run-mesh-adversarial.mjs",
+    "test:federation:vectors": "node scripts/check-federation-vectors.mjs"
   },
   "dependencies": {
     "dotenv": "18.0.10",

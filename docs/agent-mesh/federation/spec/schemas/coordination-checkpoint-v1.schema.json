@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usbplus.peepsicklabs.com/schemas/agent-mesh/federation/v1/coordination-checkpoint.json",
+  "title": "usb-mesh-coordination-checkpoint/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "workspace_id", "authority_node_id", "authority_public_key",
+    "authority_epoch", "checkpoint_seq", "previous_checkpoint_hash",
+    "fence_high_water", "lease_generation_high_water", "task_claim_fence_high_water",
+    "clock_ms", "issued_at", "nonce", "operator_id", "operator_public_key", "signature"
+  ],
+  "properties": {
+    "schema": { "const": "usb-mesh-coordination-checkpoint/v1" },
+    "workspace_id": { "type": "string", "pattern": "^ws_[0-9A-HJKMNP-TV-Z]{26}$" },
+    "authority_node_id": { "type": "string", "pattern": "^usb-mesh-node:[A-Z2-7]{52}$" },
+    "authority_public_key": { "type": "string" },
+    "authority_epoch": { "type": "integer", "minimum": 0 },
+    "checkpoint_seq": { "type": "integer", "minimum": 1 },
+    "previous_checkpoint_hash": { "type": ["string", "null"], "pattern": "^sha256:[a-f0-9]{64}$" },
+    "fence_high_water": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "lease_generation_high_water": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "task_claim_fence_high_water": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "clock_ms": { "type": "number" },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "nonce": { "type": "string" },
+    "operator_id": { "type": "string", "pattern": "^usb-mesh-operator:[A-Z2-7]{52}$" },
+    "operator_public_key": { "type": "string" },
+    "signature": { "type": "string" }
+  }
+}
