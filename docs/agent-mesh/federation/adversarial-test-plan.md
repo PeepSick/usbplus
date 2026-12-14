@@ -139,12 +139,12 @@ Evidence: `evidence/federation/2026-12-14-hardening/` (same-host loopback label 
   capture; same-host loopback, no keys/tokens/plaintext).
 
 S4 lock/fencing tests and S6 mixed-version/rotation-of-node-key matrix remain for 7.3/7.4;
-7.3 distributed locks/tasks is implemented in its own suite (13th adversarial suite).
+7.3 distributed locks/tasks is implemented in its own suite; 7.4.1 adds the 14th (checkpoint) and 7.4.2 the 15th (enforcement) suite.
 ## Phase 7.3 adversarial coverage (appended 2026-12-14)
 
 Implemented by `packages/mesh/tests/adversarial/federation-coordination.test.ts`
-(13-suite adversarial runner requires it with 0 skips) and
-`scripts/check-federation-7.3.mjs` (61 checks, real relay + authority daemon + node
+(the runner at 7.3 time required 13 suites; it now requires 15 with 0 skips) and
+`scripts/check-federation-7.3.mjs` (61 checks at 7.3 time, now 76, real relay + authority daemon + node
 clients):
 
 - concurrent WRITE acquire and alias collision;
@@ -175,3 +175,14 @@ risks. 7.4 is not started.
   and deleting authority.json (with latch present) do not re-enable local WRITE;
   `authority clear --confirm` removes designation/checkpoint/latch and only then
   restores local-only WRITE.
+## Phase 7.4.2 adversarial coverage (appended 2026-12-14)
+
+- 15th suite `federation-enforcement`: advisory default vs operator-registered
+  enforced grant, refusal without registry/policy, forged/tampered token
+  rejection, stale token rejected at real KV mutation, concurrent fence 3/4
+  mutation serialization, stale/busy adapter lock fail-closed, filesystem
+  alias assessment (symlink/hardlink/traversal/case-or-short-name/mount-bind),
+  and tampered/wrong-scope enforcement registry rejection.
+- `check-federation-7.3.mjs` now loads an operator enforcement registry into the
+  real authority daemon and proves enforced grant + real mutation + higher fence
+  + stale-token refusal over the real relay path (76 checks total).

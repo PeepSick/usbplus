@@ -186,7 +186,7 @@ Residual risks after hardening (do not overclaim):
   revoked and task attempts invalidated. A revoked node cannot acquire, renew, claim or
   complete.
 - **Stale fencing / expired lease holder.** Stale fences are refused; expired leases are
-  non-renewable and release after expiry is refused. Real-resource fencing is advisory
+  non-renewable and release after expiry is refused. Real-resource fencing is advisory by default; 7.4.2 adds operator-registered enforced mode for adapter-backed resources, and filesystem/process resources remain advisory
   until an adapter enforces it.
 - **Task ambiguity.** Ambiguous irreversible outcomes stay `UNKNOWN` and cannot be
   automatically retried, cancelled or reassigned; only an operator-signed reconcile

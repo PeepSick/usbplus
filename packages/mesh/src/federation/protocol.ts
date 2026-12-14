@@ -37,6 +37,7 @@ export const FEDERATION_COORDINATION_CACHE_SCHEMA = "usb-mesh-coordination-cache
 export const FEDERATION_COORDINATION_GRANT_SCHEMA = "usb-mesh-coordination-lock-grant/v1";
 export const FEDERATION_COORDINATION_OPERATOR_SCOPE_SCHEMA = "usb-mesh-coordination-operator-scope/v1";
 export const FEDERATION_COORDINATION_CHECKPOINT_SCHEMA = "usb-mesh-coordination-checkpoint/v1";
+export const FEDERATION_COORDINATION_ENFORCEMENT_REGISTRY_SCHEMA = "usb-mesh-coordination-enforcement/v1";
 export const FEDERATION_COORDINATION_REQUEST_ID_RE = /^cr_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_COORDINATION_TASK_ID_RE = /^task_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_COORDINATION_ATTEMPT_ID_RE = /^att_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -142,6 +143,8 @@ export type FederationErrorCode =
   | "federation_authority_bootstrap_required"
   | "federation_authority_checkpoint_invalid"
   | "federation_authority_checkpoint_rollback"
+  | "federation_enforcement_registry_invalid"
+  | "federation_enforcement_unavailable"
   | "federation_lock_authority_required"
   | "federation_lock_conflict"
   | "federation_lock_denied"
@@ -571,6 +574,40 @@ export interface CoordinationOperatorScope {
 
 export interface CoordinationOperatorAuthorization {
   scope: CoordinationOperatorScope;
+  operator_id: string;
+  operator_public_key: string;
+  signature: string;
+}
+
+/** Caller's request for an enforced (resource-adapter-backed) lock. */
+export interface CoordinationEnforcementRequest {
+  mode: "enforced";
+  adapter_id: string;
+  contract_version: string;
+  canonical_identity: string;
+}
+
+/** One operator-registered resource/adapter binding. */
+export interface CoordinationEnforcementRegistryEntry {
+  canonical_resource_id: string;
+  adapter_id: string;
+  contract_version: string;
+  canonical_identity: string;
+}
+
+/**
+ * Operator-signed enforcement registry. The authority labels a grant
+ * `enforced` only when this registry names the canonical resource and the
+ * caller's adapter/contract/identity request matches it. The relay never
+ * supplies it; the adapter must still enforce the fence at mutation time.
+ */
+export interface CoordinationEnforcementRegistry {
+  schema: typeof FEDERATION_COORDINATION_ENFORCEMENT_REGISTRY_SCHEMA;
+  workspace_id: string;
+  authority_node_id: string;
+  entries: CoordinationEnforcementRegistryEntry[];
+  issued_at: string;
+  nonce: string;
   operator_id: string;
   operator_public_key: string;
   signature: string;

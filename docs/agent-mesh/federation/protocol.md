@@ -472,3 +472,20 @@ rejects checkpoint sequence regression, same-sequence forks and broken
 `previous_checkpoint_hash` links (`federation_authority_checkpoint_rollback`).
 See phase-7.4-authority-recovery.md for the full recovery procedure and the
 external-state limitation.
+### 12.5 Phase 7.4.2 enforcement extension
+
+`lock.acquire` may carry `enforcement: {mode:"enforced", adapter_id,
+contract_version, canonical_identity}`. The authority labels a grant
+`enforcement:"enforced"` only when an operator-signed enforcement registry
+(`usb-mesh-coordination-enforcement/v1`) binds the canonical resource to exactly
+that adapter/contract/identity. Otherwise the request is refused with
+`federation_fence_unenforceable`; it is never downgraded silently. The default
+grant remains `enforcement:"advisory"`.
+
+Every grant carries `token_signature`: the authority node-key signature over
+the stable grant/fence fields (`fencingTokenSigningPayload`). An enforced
+resource adapter verifies that signature with the authority public key, then
+checks the monotonic fence at the actual mutation. Enforcement is currently
+demonstrated by the reference fenced KV adapter for `custom:` resources; all
+filesystem/process resources remain advisory. See
+phase-7.4-resource-enforcement.md.

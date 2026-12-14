@@ -16,9 +16,12 @@ import {
 import {
   CoordinationAuthority,
   FederationCoordinator,
+  coordinationEnforcementVerifier,
   coordinationPaths,
   readCoordinationAuthorityConfig,
+  readCoordinationEnforcementRegistryConfig,
   verifyCoordinationAuthorityDesignation,
+  verifyCoordinationEnforcementRegistry,
   type CoordinatorLocalPermissionInput,
   type CoordinatorLocalPermissionDecision,
 } from "./coordination.js";
@@ -110,6 +113,36 @@ export class FederationCoordinationRuntime {
     const paths = coordinationPaths(options.stateRoot);
     let authority: CoordinationAuthority | null = null;
     if (isAuthority) {
+      let enforcementVerifier: ((input: {
+        canonicalResourceId: string;
+        adapterId: string;
+        contractVersion: string;
+        canonicalIdentity: string;
+      }) => { ok: boolean; detail?: string }) | undefined;
+      const rawRegistry = readCoordinationEnforcementRegistryConfig(options.stateRoot);
+      if (rawRegistry !== null) {
+        const state = options.node.store.load();
+        const operatorAuthorized = (publicKey: string): boolean =>
+          options.node.operator?.public_key === publicKey
+          || (state !== null && isOperatorPinned(state, publicKey, options.workspaceId));
+        const verifiedRegistry = verifyCoordinationEnforcementRegistry(rawRegistry, {
+          expectedWorkspaceId: options.workspaceId,
+          expectedAuthorityNodeId: options.designation.authority_node_id,
+          isOperatorAuthorized: operatorAuthorized,
+        });
+        if (verifiedRegistry.ok && verifiedRegistry.registry) {
+          enforcementVerifier = coordinationEnforcementVerifier(verifiedRegistry.registry);
+        } else {
+          this.log({
+            event: "federation.coordination.enforcement_registry_invalid",
+            code: verifiedRegistry.code,
+          });
+          enforcementVerifier = () => ({
+            ok: false,
+            detail: "the operator enforcement registry is invalid; enforced grants are refused",
+          });
+        }
+      }
       authority = new CoordinationAuthority({
         workspaceId: options.workspaceId,
         authorityNodeId: options.designation.authority_node_id,
@@ -141,6 +174,7 @@ export class FederationCoordinationRuntime {
           if (this.node.operator?.public_key === operatorPublicKey) return true;
           return isOperatorPinned(state, operatorPublicKey, options.workspaceId);
         },
+        verifyEnforcement: enforcementVerifier,
       });
     }
     this.authority = authority;

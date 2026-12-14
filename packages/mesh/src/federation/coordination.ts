@@ -7,12 +7,13 @@
  * it; a malicious relay can delay or drop frames but cannot mint a grant,
  * fence, lease or task transition.
  *
- * Fencing is persistent and monotonic per canonical resource. Locks are
- * explicitly `enforcement: "advisory"`: the mesh does not intercept writes to
- * arbitrary real resources (files, ports, processes), so it never presents a
- * distributed lock as a hardware/OS-enforced boundary. Within the mesh a
- * stale holder cannot renew, acquire or claim; actual resource adapters must
- * enforce the fence to make that a real safety boundary.
+ * Fencing is persistent and monotonic per canonical resource. Grants are
+ * `enforcement: "advisory"` by default: the mesh does not intercept writes to
+ * arbitrary real resources (files, ports, processes). A grant may be labelled
+ * `enforced` only when an operator-signed enforcement registry binds the
+ * canonical resource to a real adapter, and that adapter must verify the
+ * signed fence token at mutation time (7.4.2). Within the mesh a stale holder
+ * cannot renew, acquire or claim.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +24,7 @@ import {
   FEDERATION_COORDINATION_AUTHORITY_SCHEMA,
   FEDERATION_COORDINATION_CACHE_SCHEMA,
   FEDERATION_COORDINATION_CHECKPOINT_SCHEMA,
+  FEDERATION_COORDINATION_ENFORCEMENT_REGISTRY_SCHEMA,
   FEDERATION_COORDINATION_GRANT_SCHEMA,
   FEDERATION_COORDINATION_LEDGER_SCHEMA,
   FEDERATION_COORDINATION_LOCK_ID_RE,
@@ -41,6 +43,9 @@ import {
   FEDERATION_WORKSPACE_RE,
   type CoordinationAction,
   type CoordinationAuthorityDesignation,
+  type CoordinationEnforcementRegistry,
+  type CoordinationEnforcementRegistryEntry,
+  type CoordinationEnforcementRequest,
   type CoordinationOperatorAuthorization,
   type CoordinationOperatorScope,
   type CoordinationRequest,
@@ -109,8 +114,13 @@ export interface CoordinationLockRecord {
   expires_at: string;
   expires_at_ms: number;
   lease_duration_ms: number;
-  enforcement: "advisory";
+  enforcement: "advisory" | "enforced";
   fencing_note: string;
+  enforcement_adapter_id: string | null;
+  enforcement_contract_version: string | null;
+  enforcement_identity: string | null;
+  /** Authority signature over the stable grant/fence fields; required by enforced adapters. */
+  token_signature?: string;
   renewals: number;
   status_changed_at: string;
   release_reason: string | null;
@@ -246,6 +256,7 @@ export interface CoordinationPaths {
   clientState: string;
   checkpoint: string;
   latch: string;
+  enforcementRegistry: string;
 }
 
 export function coordinationPaths(stateRoot: string): CoordinationPaths {
@@ -257,6 +268,7 @@ export function coordinationPaths(stateRoot: string): CoordinationPaths {
     clientState: path.join(dir, "client-state.json"),
     checkpoint: path.join(dir, "checkpoint.json"),
     latch: path.join(dir, "authority.latch"),
+    enforcementRegistry: path.join(dir, "enforcement.json"),
   };
 }
 
@@ -358,6 +370,29 @@ export function coordinationResponseSigningPayload(response: Omit<CoordinationRe
     authority_epoch: response.authority_epoch,
     issued_at: response.issued_at,
     protocol_version: response.protocol_version,
+  };
+}
+
+/** Stable grant fields signed by the authority for resource-adapter fence checks. */
+export function fencingTokenSigningPayload(lock: CoordinationLockRecord): Record<string, unknown> {
+  return {
+    schema: lock.schema,
+    authority_node_id: lock.authority_node_id,
+    authority_epoch: lock.authority_epoch,
+    workspace_id: lock.workspace_id,
+    canonical_resource_id: lock.canonical_resource_id,
+    lock_id: lock.lock_id,
+    holder_node_id: lock.holder_node_id,
+    holder_agent_id: lock.holder_agent_id,
+    task_id: lock.task_id,
+    mode: lock.mode,
+    fence: lock.fence,
+    lease_generation: lock.lease_generation,
+    enforcement: lock.enforcement,
+    enforcement_adapter_id: lock.enforcement_adapter_id,
+    enforcement_contract_version: lock.enforcement_contract_version,
+    enforcement_identity: lock.enforcement_identity,
+    acquired_at: lock.acquired_at,
   };
 }
 
@@ -919,6 +954,183 @@ export function readCoordinationCheckpointConfig(stateRoot: string): unknown | n
   return readJsonFile<unknown>(coordinationPaths(stateRoot).checkpoint);
 }
 
+export function coordinationEnforcementRegistrySigningPayload(
+  registry: Omit<CoordinationEnforcementRegistry, "signature"> | CoordinationEnforcementRegistry,
+): Record<string, unknown> {
+  return {
+    schema: registry.schema,
+    workspace_id: registry.workspace_id,
+    authority_node_id: registry.authority_node_id,
+    entries: registry.entries,
+    issued_at: registry.issued_at,
+    nonce: registry.nonce,
+    operator_id: registry.operator_id,
+    operator_public_key: registry.operator_public_key,
+  };
+}
+
+export function createCoordinationEnforcementRegistry(options: {
+  operator: OperatorIdentity;
+  workspaceId: string;
+  authorityNodeId: string;
+  entries: CoordinationEnforcementRegistryEntry[];
+  now?: number;
+  nonce?: string;
+}): CoordinationEnforcementRegistry {
+  if (!FEDERATION_WORKSPACE_RE.test(options.workspaceId)) {
+    throw new FederationError("federation_enforcement_registry_invalid", "workspace id is invalid");
+  }
+  const entries: CoordinationEnforcementRegistryEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of options.entries) {
+    const resource = canonicalCoordinationResource(entry.canonical_resource_id);
+    if (seen.has(resource)) {
+      throw new FederationError("federation_enforcement_registry_invalid", "duplicate enforcement registry resource");
+    }
+    if (!isSafeToken(entry.adapter_id, 120) || !isSafeToken(entry.contract_version, 120)
+      || !isSafeToken(entry.canonical_identity, 300)) {
+      throw new FederationError("federation_enforcement_registry_invalid", "enforcement registry entry fields are invalid");
+    }
+    seen.add(resource);
+    entries.push({
+      canonical_resource_id: resource,
+      adapter_id: entry.adapter_id,
+      contract_version: entry.contract_version,
+      canonical_identity: entry.canonical_identity,
+    });
+  }
+  entries.sort((a, b) => a.canonical_resource_id.localeCompare(b.canonical_resource_id));
+  const now = options.now ?? Date.now();
+  const unsigned: Omit<CoordinationEnforcementRegistry, "signature"> = {
+    schema: FEDERATION_COORDINATION_ENFORCEMENT_REGISTRY_SCHEMA,
+    workspace_id: options.workspaceId,
+    authority_node_id: options.authorityNodeId,
+    entries,
+    issued_at: iso(now),
+    nonce: options.nonce ?? `enf_${ulid(now)}`,
+    operator_id: options.operator.operator_id,
+    operator_public_key: options.operator.public_key,
+  };
+  return {
+    ...unsigned,
+    signature: signOperatorPayload(coordinationEnforcementRegistrySigningPayload(unsigned), options.operator),
+  };
+}
+
+export function verifyCoordinationEnforcementRegistry(
+  registry: unknown,
+  options: {
+    expectedWorkspaceId?: string;
+    expectedAuthorityNodeId?: string;
+    isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
+  } = {},
+): { ok: boolean; code: FederationErrorCode | null; detail: string; registry?: CoordinationEnforcementRegistry } {
+  if (!isRecord(registry) || registry.schema !== FEDERATION_COORDINATION_ENFORCEMENT_REGISTRY_SCHEMA) {
+    return { ok: false, code: "federation_enforcement_registry_invalid", detail: "unknown enforcement registry schema" };
+  }
+  if (typeof registry.workspace_id !== "string" || !FEDERATION_WORKSPACE_RE.test(registry.workspace_id)
+    || typeof registry.authority_node_id !== "string"
+    || !Array.isArray(registry.entries)
+    || typeof registry.issued_at !== "string"
+    || typeof registry.nonce !== "string"
+    || typeof registry.operator_id !== "string"
+    || typeof registry.operator_public_key !== "string"
+    || typeof registry.signature !== "string") {
+    return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry fields are invalid" };
+  }
+  if (parseIso(registry.issued_at) === null) {
+    return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry issued_at is invalid" };
+  }
+  if (options.expectedWorkspaceId && registry.workspace_id !== options.expectedWorkspaceId) {
+    return { ok: false, code: "federation_workspace_mismatch", detail: "enforcement registry is for another workspace" };
+  }
+  if (options.expectedAuthorityNodeId && registry.authority_node_id !== options.expectedAuthorityNodeId) {
+    return { ok: false, code: "federation_workspace_mismatch", detail: "enforcement registry names another authority" };
+  }
+  if (registry.entries.length > 4096) {
+    return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry is too large" };
+  }
+  const seenResources = new Set<string>();
+  for (const entry of registry.entries) {
+    if (!isRecord(entry)
+      || typeof entry.canonical_resource_id !== "string"
+      || typeof entry.adapter_id !== "string" || typeof entry.contract_version !== "string"
+      || typeof entry.canonical_identity !== "string"
+      || !isSafeToken(entry.adapter_id, 120) || !isSafeToken(entry.contract_version, 120)
+      || !isSafeToken(entry.canonical_identity, 300)) {
+      return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry entry is invalid" };
+    }
+    try {
+      if (canonicalCoordinationResource(entry.canonical_resource_id) !== entry.canonical_resource_id) {
+        return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry resource id is not canonical" };
+      }
+    } catch {
+      return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry resource id is invalid" };
+    }
+    if (seenResources.has(entry.canonical_resource_id)) {
+      return { ok: false, code: "federation_enforcement_registry_invalid", detail: "duplicate enforcement registry resource" };
+    }
+    seenResources.add(entry.canonical_resource_id);
+  }
+  try {
+    const operator = operatorIdFromPublicKeyB64(registry.operator_public_key as string);
+    if (operator.operator_id !== registry.operator_id) {
+      return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement operator id does not derive from its key" };
+    }
+    if (!verifyOperatorPayload(
+      coordinationEnforcementRegistrySigningPayload(registry as unknown as CoordinationEnforcementRegistry),
+      registry.signature as string,
+      registry.operator_public_key as string,
+    )) {
+      return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry operator signature is invalid" };
+    }
+  } catch {
+    return { ok: false, code: "federation_enforcement_registry_invalid", detail: "enforcement registry keys are invalid" };
+  }
+  if (options.isOperatorAuthorized && !options.isOperatorAuthorized(registry.operator_public_key as string)) {
+    return { ok: false, code: "federation_operator_not_authorized", detail: "enforcement registry operator is not pinned for this workspace" };
+  }
+  return { ok: true, code: null, detail: "", registry: registry as unknown as CoordinationEnforcementRegistry };
+}
+
+/** Build the authority callback from a verified registry. */
+export function coordinationEnforcementVerifier(
+  registry: CoordinationEnforcementRegistry,
+): (input: {
+  canonicalResourceId: string;
+  adapterId: string;
+  contractVersion: string;
+  canonicalIdentity: string;
+}) => { ok: boolean; detail?: string } {
+  const entries = new Map(registry.entries.map((entry) => [entry.canonical_resource_id, entry]));
+  return (input) => {
+    const entry = entries.get(input.canonicalResourceId);
+    if (!entry) {
+      return { ok: false, detail: "resource is not registered for enforced fencing" };
+    }
+    if (entry.adapter_id !== input.adapterId
+      || entry.contract_version !== input.contractVersion
+      || entry.canonical_identity !== input.canonicalIdentity) {
+      return { ok: false, detail: "enforcement request does not match the operator registry" };
+    }
+    return { ok: true };
+  };
+}
+
+export function writeCoordinationEnforcementRegistryConfig(
+  stateRoot: string,
+  registry: CoordinationEnforcementRegistry,
+): string {
+  const paths = coordinationPaths(stateRoot);
+  ensureDir0700(paths.dir);
+  atomicWriteFile0600(paths.enforcementRegistry, `${JSON.stringify(registry, null, 2)}\n`);
+  return paths.enforcementRegistry;
+}
+
+export function readCoordinationEnforcementRegistryConfig(stateRoot: string): unknown | null {
+  return readJsonFile<unknown>(coordinationPaths(stateRoot).enforcementRegistry);
+}
+
 export function writeCoordinationAuthorityLatch(stateRoot: string, workspaceId: string, now = Date.now()): string {
   const paths = coordinationPaths(stateRoot);
   ensureDir0700(paths.dir);
@@ -943,7 +1155,7 @@ export function readCoordinationAuthorityLatch(stateRoot: string): CoordinationL
 export function clearCoordinationAuthorityConfig(stateRoot: string): { removed: string[] } {
   const paths = coordinationPaths(stateRoot);
   const removed: string[] = [];
-  for (const file of [paths.authority, paths.latch, paths.checkpoint]) {
+  for (const file of [paths.authority, paths.latch, paths.checkpoint, paths.enforcementRegistry]) {
     try {
       if (fs.existsSync(file)) {
         fs.unlinkSync(file);
@@ -1010,6 +1222,16 @@ export interface CoordinationAuthorityOptions {
   resolveRequester?: (nodeId: string) => CoordinationRequesterResolution;
   /** Operator keys pinned for this workspace (own + paired operators). */
   isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
+  /**
+   * Verify that a resource + adapter/contract/identity binding is registered
+   * for enforced fencing. Absent means no enforced grant can be issued.
+   */
+  verifyEnforcement?: (input: {
+    canonicalResourceId: string;
+    adapterId: string;
+    contractVersion: string;
+    canonicalIdentity: string;
+  }) => { ok: boolean; detail?: string };
 }
 
 interface CoordinationOutcome {
@@ -1025,6 +1247,12 @@ export class CoordinationAuthority {
   private readonly now: () => number;
   private readonly resolveRequester: (nodeId: string) => CoordinationRequesterResolution;
   private readonly isOperatorAuthorized: (operatorPublicKey: string) => boolean;
+  private readonly verifyEnforcement: ((input: {
+    canonicalResourceId: string;
+    adapterId: string;
+    contractVersion: string;
+    canonicalIdentity: string;
+  }) => { ok: boolean; detail?: string }) | null;
   private clockRollbackObserved = false;
 
   constructor(options: CoordinationAuthorityOptions) {
@@ -1046,6 +1274,7 @@ export class CoordinationAuthority {
       return { ok: false, code: "federation_not_paired", detail: "node is not a paired workspace member" };
     });
     this.isOperatorAuthorized = options.isOperatorAuthorized ?? (() => false);
+    this.verifyEnforcement = options.verifyEnforcement ?? null;
     this.ledgerPath = options.ledgerPath;
     ensureDir0700(path.dirname(this.ledgerPath));
     const existing = readJsonFile<CoordinationLedger>(this.ledgerPath);
@@ -1529,6 +1758,40 @@ export class CoordinationAuthority {
             throw new FederationError("federation_task_not_found", "task_id does not exist");
           }
         }
+        let enforcement: "advisory" | "enforced" = "advisory";
+        let enforcementAdapterId: string | null = null;
+        let enforcementContract: string | null = null;
+        let enforcementIdentity: string | null = null;
+        if (p.enforcement !== undefined && p.enforcement !== null) {
+          const requested = p.enforcement;
+          if (!isRecord(requested) || requested.mode !== "enforced") {
+            throw new FederationError("federation_request_invalid", "enforcement must be {mode:'enforced', adapter_id, contract_version, canonical_identity}");
+          }
+          if (!isSafeToken(requested.adapter_id, 120)
+            || !isSafeToken(requested.contract_version, 120)
+            || !isSafeToken(requested.canonical_identity, 300)) {
+            throw new FederationError("federation_request_invalid", "enforcement request fields are invalid");
+          }
+          if (!this.verifyEnforcement) {
+            throw new FederationError(
+              "federation_fence_unenforceable",
+              "no operator-registered enforcement adapter/policy is configured for this authority",
+            );
+          }
+          const verdict = this.verifyEnforcement({
+            canonicalResourceId: resourceId,
+            adapterId: requested.adapter_id,
+            contractVersion: requested.contract_version,
+            canonicalIdentity: requested.canonical_identity,
+          });
+          if (!verdict.ok) {
+            throw new FederationError("federation_fence_unenforceable", verdict.detail ?? "resource is not registered for enforced fencing");
+          }
+          enforcement = "enforced";
+          enforcementAdapterId = requested.adapter_id;
+          enforcementContract = requested.contract_version;
+          enforcementIdentity = requested.canonical_identity;
+        }
         const active = this.activeLocks(resourceId, now);
         const conflicts = active.filter((lock) => {
           const bothShared = LOCK_READ_MODES.has(lock.mode) && LOCK_READ_MODES.has(mode);
@@ -1565,12 +1828,19 @@ export class CoordinationAuthority {
           expires_at: iso(now + leaseMs),
           expires_at_ms: now + leaseMs,
           lease_duration_ms: leaseMs,
-          enforcement: "advisory",
-          fencing_note: "mesh control-plane fencing; real resource adapters must enforce the fence",
+          enforcement,
+          fencing_note: enforcement === "enforced"
+            ? `operator-registered adapter ${enforcementAdapterId} must reject stale fences at mutation time`
+            : "mesh control-plane fencing only; real resource adapters must enforce the fence",
+          enforcement_adapter_id: enforcementAdapterId,
+          enforcement_contract_version: enforcementContract,
+          enforcement_identity: enforcementIdentity,
+          token_signature: "",
           renewals: 0,
           status_changed_at: iso(now),
           release_reason: null,
         };
+        lock.token_signature = signNodePayload(fencingTokenSigningPayload(lock), this.identity);
         this.ledger.locks[lock.lock_id] = lock;
         if (Object.keys(this.ledger.locks).length > COORDINATION_MAX_LOCKS) {
           this.pruneOldLocks();
@@ -1581,6 +1851,8 @@ export class CoordinationAuthority {
           fence: lock.fence,
           lease_generation: lock.lease_generation,
           mode,
+          enforcement,
+          enforcement_adapter_id: enforcementAdapterId,
         });
         return { result: { lock: clone(lock) } };
       }
@@ -2678,6 +2950,7 @@ export class FederationCoordinator {
     agentId: string;
     leaseMs?: number;
     taskId?: string | null;
+    enforcement?: CoordinationEnforcementRequest;
   }): Promise<Record<string, unknown>> {
     return this.call("lock.acquire", {
       resource: input.resource,
@@ -2685,6 +2958,7 @@ export class FederationCoordinator {
       agent_id: input.agentId,
       lease_ms: input.leaseMs,
       task_id: input.taskId ?? null,
+      ...(input.enforcement ? { enforcement: input.enforcement } : {}),
     });
   }
 

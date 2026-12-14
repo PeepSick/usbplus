@@ -102,7 +102,7 @@ of unknown fields that could change meaning; unknown critical fields → refuse.
 - There is no automatic upgrade to an authority: an operator must set/copy the signed
   designation and restart the node coordinator. Existing 7.2 event replication remains
   available and is not used as the lock/task authority.
-- Every lock is advisory; a real resource-adapter enforcement integration is future work
+- At 7.3 time every lock was advisory; 7.4.2 adds operator-registered enforced mode for adapter-backed resources, while filesystem/process resources remain advisory
   (7.4 or later), not claimed here.
 ## Phase 7.4.1 compatibility notes (appended 2026-12-14)
 
@@ -117,3 +117,16 @@ of unknown fields that could change meaning; unknown critical fields → refuse.
   supplies or validates them.
 - A checkpoint does not expire; freshness is the operator's responsibility. This
   is an external-state limitation, not a hidden guarantee.
+## Phase 7.4.2 compatibility notes (appended 2026-12-14)
+
+- Existing grants without enforcement fields remain valid and are interpreted as
+  `advisory`; the new enforcement fields are additive on new grants. 7.3 ledger
+  records without `token_signature` remain readable and are not used by enforced
+  adapters.
+- `lock.acquire` callers that do not send `enforcement` keep the 7.3 behavior.
+  An explicit enforced request is refused unless the authority has a verified
+  operator registry; there is no implicit upgrade.
+- The enforcement registry is local operator state on the authority node; it is
+  not relayed or replicated. It is not part of checkpoints.
+- The reference adapter only supports `custom:` logical resources. File,
+  directory, worktree, process and port resources remain advisory.

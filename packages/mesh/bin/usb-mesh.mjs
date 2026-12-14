@@ -172,6 +172,10 @@ const USAGE = `usage: usb mesh <command> [options]
                           explicit operator downgrade to local-only: removes the
                           designation, checkpoint and latch (deleting only
                           authority.json does NOT re-enable local WRITE locks)
+  federation enforcement set --resource custom:... --adapter ID --contract ID
+                          --identity ID [--out FILE] [--root DIR] [--json]
+                          operator-sign an enforced resource/adapter binding; the
+                          authority labels only registered resources enforced
   federation up [--root DIR] [--reconnect-base-ms N] [--reconnect-max-ms N]
           [--exit-after-ms N] [--json]
                           run the federation node daemon (relay link + 7.2 event
@@ -295,6 +299,10 @@ function parseArgs(argv) {
     "--epoch",
     "--out",
     "--seq",
+    "--resource",
+    "--adapter",
+    "--contract",
+    "--identity",
     "--tls-ca",
     "--tls-cert",
     "--tls-key",
@@ -2010,6 +2018,86 @@ async function commandFederation(flags) {
     fail(`unknown authority command ${sub}; expected set|status|checkpoint|clear`);
   }
 
+  if (action === "enforcement") {
+    const sub = (flags.rest[1] ?? "set").toLowerCase();
+    if (sub !== "set") fail(`unknown enforcement command ${sub}; expected set`);
+    const node = openFederationNode(runtime, flags);
+    const state = node.store.require();
+    if (!state.workspace_id) fail("federation has no workspace yet; run federation init --workspace ws_...");
+    if (!node.operator) fail("enforcement registry needs an operator key; run federation operator-init");
+    for (const required of ["resource", "adapter", "contract", "identity"]) {
+      if (!flags[required]) fail(`federation enforcement set needs --${required}`);
+    }
+    let loaded;
+    try {
+      loaded = runtime.loadCoordinationDesignation(node, state.workspace_id, Date.now());
+    } catch (cause) {
+      fail(cause instanceof Error ? cause.message : "authority designation does not verify");
+    }
+    if (!loaded) fail("federation enforcement set needs a verified authority designation");
+    let resource;
+    try {
+      resource = runtime.canonicalCoordinationResource(flags.resource);
+    } catch (cause) {
+      fail(cause instanceof Error ? cause.message : "resource is invalid");
+    }
+    const authorityNodeId = loaded.designation.authority_node_id;
+    const operatorAuthorized = (publicKey) => node.operator.public_key === publicKey
+      || state.operator_keys.some((entry) => entry.public_key === publicKey && entry.workspace_id === state.workspace_id);
+    const raw = runtime.readCoordinationEnforcementRegistryConfig(stateRoot);
+    let entries = [];
+    if (raw !== null) {
+      const verified = runtime.verifyCoordinationEnforcementRegistry(raw, {
+        expectedWorkspaceId: state.workspace_id,
+        expectedAuthorityNodeId: authorityNodeId,
+        isOperatorAuthorized: operatorAuthorized,
+      });
+      if (!verified.ok || !verified.registry) fail(`existing enforcement registry does not verify: ${verified.detail}`);
+      entries = verified.registry.entries.filter((entry) => entry.canonical_resource_id !== resource);
+    }
+    entries.push({
+      canonical_resource_id: resource,
+      adapter_id: flags.adapter,
+      contract_version: flags.contract,
+      canonical_identity: flags.identity,
+    });
+    const registry = runtime.createCoordinationEnforcementRegistry({
+      operator: node.operator,
+      workspaceId: state.workspace_id,
+      authorityNodeId,
+      entries,
+      now: Date.now(),
+    });
+    const defaultFile = runtime.writeCoordinationEnforcementRegistryConfig(stateRoot, registry);
+    let file = defaultFile;
+    if (flags.out !== undefined) {
+      const outFile = path.resolve(flags.out);
+      if (outFile !== path.resolve(defaultFile)) {
+        fs.mkdirSync(path.dirname(outFile), { recursive: true });
+        runtime.atomicWriteFile0600(outFile, `${JSON.stringify(registry, null, 2)}\n`);
+      }
+      file = outFile;
+    }
+    const body = {
+      registered: true,
+      file,
+      workspace_id: state.workspace_id,
+      authority_node_id: authorityNodeId,
+      entries: registry.entries.map((entry) => entry.canonical_resource_id),
+      operator_id: node.operator.operator_id,
+      next: "write enforcement.json on the designated authority node and restart its federation daemon; resources stay advisory unless registered",
+    };
+    if (flags.json) {
+      print(body, true);
+      return;
+    }
+    process.stdout.write(`enforcement registry signed by operator ${node.operator.operator_id}\n`);
+    process.stdout.write(`  file ${file}\n`);
+    process.stdout.write(`  entries ${body.entries.join(", ")}\n`);
+    process.stdout.write("  copy to the authority node; restart its federation daemon; unregistered resources stay advisory\n");
+    return;
+  }
+
   if (action === "up") {
     const controller = new AbortController();
     const stop = () => controller.abort();
@@ -2041,7 +2129,7 @@ async function commandFederation(flags) {
     return;
   }
 
-  fail(`unknown federation command ${action || "(missing)"}; expected init|operator-init|status|pair|approve|distrust|revoke|unpair|health|authority|up`);
+  fail(`unknown federation command ${action || "(missing)"}; expected init|operator-init|status|pair|approve|distrust|revoke|unpair|health|authority|enforcement|up`);
 }
 
 async function main() {
