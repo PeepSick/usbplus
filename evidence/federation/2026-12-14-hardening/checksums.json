@@ -1,0 +1,8 @@
+{
+  "schema": "usb-mesh-evidence-checksums/v1",
+  "algorithm": "sha256",
+  "files": {
+    "README.md": "28a40df4bef6badcfacb10e376e71caf5762d5281dfa4cfcc592561967fbacc2",
+    "evidence.json": "5a99a568a1b092b7666306a8cb26c03b8c9cf6864b865a8d21ee123d8e9b970e"
+  }
+}

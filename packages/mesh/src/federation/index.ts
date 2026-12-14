@@ -9,6 +9,7 @@
  */
 export * from "./protocol.js";
 export * from "./paths.js";
+export * from "./keyfile.js";
 export {
   NODE_KEY_SCHEMA,
   fingerprintOfRaw,
@@ -20,6 +21,7 @@ export {
   nodeIdFromPublicKeyB64,
   nodeIdentityFromFile,
   nodeIdentityToFile,
+  nodeKeyPermissionReport,
   publicKeyFromB64,
   relayIdFromPublicKeyB64,
   signNodePayload,
@@ -27,6 +29,7 @@ export {
   verifyNodeProof,
 } from "./identity.js";
 export type { LoadOrCreateNodeIdentityResult, NodeIdentity, NodeKeyFile } from "./identity.js";
+export * from "./operator.js";
 export * from "./state.js";
 export * from "./pairing.js";
 export * from "./revocation.js";

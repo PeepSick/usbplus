@@ -19,6 +19,8 @@ import {
   FEDERATION_FRESHNESS_MAX_AGE_MS,
   FEDERATION_STATE_SCHEMA,
   type FederationErrorCode,
+  type OperatorScope,
+  type OperatorSignature,
 } from "./protocol.js";
 import { atomicWriteFile0600, readJsonFile } from "../store/fsutil.js";
 import { ensureFederationDir, federationDir, federationStatePath } from "./paths.js";
@@ -45,7 +47,30 @@ export interface FederationRevocationRecord {
   reason: string;
   revoked_at: string;
   generation: number;
+  /** Operator authorization carried in the frame (7.1 hardening). */
+  operator_scope: OperatorScope;
+  operator_signature: OperatorSignature;
   signature: { alg: "Ed25519"; key_id: string; value: string };
+}
+
+/** Local-only distrust: never broadcast, never changes the peer's membership. */
+export interface FederationDistrustRecord {
+  node_id: string;
+  workspace_id: string;
+  reason: string;
+  created_at: string;
+  by_operator_id: string;
+  operator_public_key: string;
+  signature: string;
+}
+
+/** A peer operator key pinned from a signed pairing record. */
+export interface FederationOperatorKeyRecord {
+  operator_id: string;
+  public_key: string;
+  workspace_id: string;
+  source_node_id: string;
+  pinned_at: string;
 }
 
 export interface FederationPairingTokenRecord {
@@ -62,6 +87,9 @@ export interface FederationPairingTokenRecord {
   relay_url: string | null;
   /** Present for INBOUND requests so approval can bind the requester key. */
   requester_public_key: string | null;
+  /** Present for INBOUND requests: the requester operator that authorized it. */
+  operator_id: string | null;
+  operator_public_key: string | null;
 }
 
 export interface StoredRelayRevocation {
@@ -84,6 +112,12 @@ export interface FederationStateFile {
   pairing_tokens: FederationPairingTokenRecord[];
   revocations: FederationRevocationRecord[];
   revocation_generation: number;
+  /** Highest revocation generation accepted/created locally; persists across restart. */
+  revocation_high_water: number;
+  /** Local-only distrust set (authorization/receive refusal, no broadcast). */
+  distrusts: FederationDistrustRecord[];
+  /** Operator public keys pinned per workspace from signed pairing records. */
+  operator_keys: FederationOperatorKeyRecord[];
   relay_revocation: StoredRelayRevocation | null;
   last_refusal: { code: string; detail: string; at: string; message_type: string } | null;
   created_at: string;
@@ -116,6 +150,9 @@ export function createInitialFederationState(options: InitialStateOptions): Fede
     pairing_tokens: [],
     revocations: [],
     revocation_generation: 0,
+    revocation_high_water: 0,
+    distrusts: [],
+    operator_keys: [],
     relay_revocation: null,
     last_refusal: null,
     created_at: now,
@@ -134,6 +171,13 @@ export function validateFederationState(state: FederationStateFile, expectedNode
   if (expectedNodeId && state.node_id !== expectedNodeId) {
     throw new FederationError("federation_node_key_invalid", "state node_id does not match the node key");
   }
+  // Additive 7.1-hardening fields: an older state file stays readable instead of
+  // being refused. Refusing would brick an existing local node on upgrade.
+  if (!Array.isArray(state.distrusts)) state.distrusts = [];
+  if (!Array.isArray(state.operator_keys)) state.operator_keys = [];
+  if (!Number.isInteger(state.revocation_high_water) || state.revocation_high_water < 0) {
+    state.revocation_high_water = 0;
+  }
   const states = new Set(["UNPAIRED", "PAIRING", "PAIRED", "DEGRADED", "REVOKED"]);
   if (!states.has(state.state)) throw new FederationError("federation_node_key_invalid", "state lifecycle value is invalid");
   if (!Array.isArray(state.peers) || !Array.isArray(state.pairing_tokens) || !Array.isArray(state.revocations)) {
@@ -149,6 +193,12 @@ export function validateFederationState(state: FederationStateFile, expectedNode
   }
 }
 
+/**
+ * State files hold public keys, token hashes and revocation metadata — never a
+ * private key. POSIX mode 0600 is enforced; on Windows the owner-only ACL
+ * applies to `node.key` / `operator.key` (see keyfile.ts), and the state file
+ * keeps the directory-level 0700 intent documented in paths.ts.
+ */
 function assertOwnerOnly(file: string): void {
   if (process.platform === "win32") return;
   const stat = fs.statSync(file);
@@ -274,6 +324,38 @@ export function isRevoked(state: FederationStateFile, nodeId: string): boolean {
   return state.revocations.some((entry) => entry.node_id === nodeId);
 }
 
+export function isDistrusted(state: FederationStateFile, nodeId: string): boolean {
+  return state.distrusts.some((entry) => entry.node_id === nodeId);
+}
+
+/** Pin a peer operator public key for a workspace. Idempotent; never overwrites. */
+export function pinOperatorKey(state: FederationStateFile, record: FederationOperatorKeyRecord): boolean {
+  const existing = state.operator_keys.find(
+    (entry) => entry.public_key === record.public_key && entry.workspace_id === record.workspace_id,
+  );
+  if (existing) return false;
+  state.operator_keys.push(record);
+  return true;
+}
+
+export function isOperatorPinned(
+  state: FederationStateFile,
+  publicKey: string,
+  workspaceId: string,
+): boolean {
+  return state.operator_keys.some(
+    (entry) => entry.public_key === publicKey && entry.workspace_id === workspaceId,
+  );
+}
+
+/** Highest generation accepted locally; used to reject rollback across restarts. */
+export function localHighWater(state: FederationStateFile): number {
+  let highWater = state.revocation_high_water;
+  for (const entry of state.revocations) highWater = Math.max(highWater, entry.generation);
+  if (state.relay_revocation) highWater = Math.max(highWater, state.relay_revocation.generation);
+  return highWater;
+}
+
 export function findPeer(state: FederationStateFile, nodeId: string): FederationPeerRecord | undefined {
   return state.peers.find((peer) => peer.node_id === nodeId);
 }
@@ -395,6 +477,8 @@ export function evaluateRevocationFreshness(
     now?: number;
     maxAgeMs?: number;
     lastGeneration?: number;
+    /** Reject a snapshot below this persisted high-water mark (rollback/stale). */
+    minGeneration?: number;
   },
 ): FreshnessEvaluation {
   const now = options.now ?? Date.now();
@@ -417,8 +501,9 @@ export function evaluateRevocationFreshness(
   if (!Number.isFinite(issuedAt)) return fail("federation_revocation_unverified");
   if (issuedAt - now > 120_000) return fail("federation_revocation_unverified");
   if (now - issuedAt > maxAgeMs) return fail("federation_revocation_unverified");
-  if (options.lastGeneration !== undefined && snapshot.generation < options.lastGeneration) {
-    return fail("federation_revocation_unverified");
+  const floor = Math.max(options.lastGeneration ?? 0, options.minGeneration ?? 0);
+  if (snapshot.generation < floor) {
+    return fail("federation_revocation_stale");
   }
   if (!options.verifySignature) return fail("federation_revocation_unverified");
   let verified = false;

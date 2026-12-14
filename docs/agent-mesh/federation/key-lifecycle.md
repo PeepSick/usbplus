@@ -82,3 +82,33 @@ the relay receives only what routing requires (node id, workspace, recipients) a
 - Rotation never creates a window where *only* the relay's claim is trusted; both old and
   new proofs are node-signed.
 - No key is ever written to logs, evidence bundles, or the Command Center UI.
+
+## 9. Operator key lifecycle (7.1-hardening, appended)
+
+7.1 introduced a persistent node key per machine. Hardening adds a **second**, independent key:
+
+| Key | File | Created by | Purpose |
+|---|---|---|---|
+| Operator | `<state>/federation/operator.key` | `usb mesh federation init` (or `federation operator-init`) | signs membership-affecting actions: pairing, federation-wide `revoke`, local `distrust` |
+
+Rules:
+
+- **Never reuse the node key as the operator key.** Different files, different public keys,
+  different ids (`usb-mesh-node:` vs `usb-mesh-operator:`). The code refuses an operator identity
+  whose id equals the node id and refuses an operator scope signed by a node key.
+- **Creation is operator-local.** The relay never generates, receives or rotates an operator
+  private key; it only pins the public half learned from signed pairing records.
+- **Protection at rest.** Same gate as the node key: POSIX 0600 (group/world-readable refused),
+  Windows owner-only ACL applied with `icacls /inheritance:r /grant:r <user>:F` and verified at
+  load (see protocol.md §10.6 for the best-effort limits). Existing pre-hardening keys that fail
+  the Windows ACL check are refused; re-run `federation operator-init` on a fresh state root or
+  fix the ACL explicitly.
+- **Backup/rotation.** The operator key is long-lived and has no online rotation in 7.1-hardening.
+  Rotating it means creating a new operator key and re-pairing the workspace (which pins the new
+  operator key); old revocations remain valid and the generation high-water keeps rising. Do not
+  copy one operator key onto many hosts — that re-creates the shared-authority problem.
+- **Loss.** Losing the operator key blocks new federation-wide revocations from that node (local
+  `distrust` also needs it). Recovery is a fresh operator identity + re-pair; it does not change
+  the node id or the existing revocation set.
+- **Evidence.** Key files are never logged, printed or committed. Evidence records only booleans
+  (owner-only? distinct? verified?) and platform details.

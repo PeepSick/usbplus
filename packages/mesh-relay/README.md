@@ -23,13 +23,23 @@ usb mesh federation init --relay wss://relay.example:8787 \
 - Issues a fresh signed `relay.challenge`; verifies `node.hello` node-key proof,
   timestamp window, node-id/key match and nonce single use (replay cache).
 - Routes node-signed `pair.request` / `pair.approve` / `pair.deny` and
-  `federation.revoke` / `federation.unpair` frames between live sessions.
-- Revocation: records the revoked node id durably, fans out the node-signed
+  `federation.unpair` frames between live sessions.
+- **Operator authority (hardening).** `pair.request`/`pair.approve` must carry an
+  operator signature over the pairing binding; the relay pins both operator
+  public keys per workspace from the fully verified pairing record. A
+  `federation.revoke` is applied only when it carries an operator signature over
+  the exact scope (workspace + target + action + generation + freshness + nonce),
+  the operator key is pinned for that workspace, the nonce is fresh and the
+  generation is above the durable per-workspace high-water mark. A node-key-only
+  revocation is refused (`relay.operator_signature_required`).
+- Revocation: records the revoked node id durably, fans out the operator-signed
   frame, sends a signed revocation snapshot (generation + digest), and
   **terminates the revoked node's live connections immediately**. Reconnects are
-  refused.
+  refused. Refused membership actions are durably listed in `relay.json.refusals`.
 - Health: authenticated `relay.health` over WSS and `GET /health` on the
-  loopback HTTP listener (status, counters, TLS version, limits). No keys/tokens.
+  loopback HTTP listener return **liveness/readiness only**
+  (`{ok, status, protocol_version}`) � no ids, counts, keys or dependency
+  versions.
 - Limits: max frame size, per-connection message rate, connection cap, idle
   timeout, bounded outbound queue.
 - Structured JSON logs with ids/counters only — never keys, tokens or payloads.
@@ -68,9 +78,12 @@ line per event.
 ## State and trust
 
 `<state>/relay.key` (0600) is the relay's Ed25519 transport identity;
-`<state>/relay.json` (0600) holds the revoked node id set and its monotonic
-generation. Both survive restarts, so the relay id (and therefore the node pin)
-and the revoked set are stable. Losing `relay.key` changes the relay id and
+`<state>/relay.json` (0600) holds the revoked node id set, its monotonic
+generation, the **per-workspace revocation high-water mark**, the pinned
+operator public keys per workspace and a bounded refusal audit. All survive
+restarts, so the relay id (and therefore the node pin), the revoked set and the
+operator registry/high-water are stable. A lower/equal generation after a
+restart is refused (`relay.revocation_stale`). Losing `relay.key` changes the relay id and
 forces operators to re-pin — that is intentional.
 
 The relay-signed revocation snapshot is a **freshness/liveness** statement. Nodes
@@ -90,14 +103,16 @@ Dependencies: `ws` only, plus `node:*` (`node:crypto`, `node:https`,
 
 ## Residual risks (documented, not hidden)
 
-- The revoked-node set is a routing/availability policy, not authorization. Any
-  authenticated node can ask the relay to terminate another node's transport
-  connection (availability denial). Node-side membership and authorization are
-  unaffected: a peer revocation only applies if it is signed by a paired node.
-  The relay verifies a revocation frame's node signature and signer id before
-  recording the target, so a third party cannot forge one.
-- A compromised paired node can revoke its peers (it can already send signed
-  frames as itself); operators rotate/re-pair.
+- The revoked-node set is a routing/availability policy, not authorization, but a
+  global revocation now needs the operator key: a compromised node key can no
+  longer revoke another node (cross-node DoS). Node-side membership and
+  authorization still make the final decision and fail closed.
+- A compromised **operator** key is authority for that workspace (it can revoke).
+  Protect it like a CA key; the relay only ever sees the public half.
+- Operator pinning is trust-on-first-use from a fully verified pairing: pair
+  deliberately on a fresh workspace/relay and confirm fingerprints out of band.
+- Deleting `relay.json` resets the relay high-water; nodes that already saw a
+  higher generation fail closed until the operator restores the state file.
 - The relay sees routing metadata (node ids, workspace ids, connection times).
   It never sees node private keys or pairing tokens, and 7.1 carries no message
   content (7.2 E2E design untouched).

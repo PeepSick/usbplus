@@ -97,3 +97,24 @@ Status: specification (7.0). These suites are the release gates for Phase 7. The
 All mandatory S1â€“S6 suites green on three OSes, local-only suites unchanged, evidence
 bundles for every claimed capability, no unbacked `supported` claims, and the release-gate
 checklist from `phase-6-audit.md` extended with federation invariants.
+
+## 7. Hardening adversarial suite (7.1-hardening, implemented)
+
+`scripts/check-federation-7.1-hardening.mjs` (3-OS CI, no skips) adds:
+
+- paired node tries a global revoke of another node with no operator signature › refused;
+  node-key-only signature › refused; tampered operator signature › refused; unpinned operator
+  key › refused; wrong workspace/target/action/expired scope › refused; replayed nonce › refused;
+- the target of the cross-node DoS attempt is still connected, the relay durably records every
+  refusal and only the expected node is revoked;
+- `federation distrust` is local-only: authorization/receiving refused, no broadcast, the peer's
+  membership and connectivity untouched, and the distrust persists across processes;
+- generation rollback: relay state rolled back after a restart makes node freshness fail closed
+  (`federation_revocation_stale`); the relay and node high-water marks persist and a restored
+  snapshot at/above the high-water verifies again; a late stale frame is still refused;
+- minimal health: HTTP `GET /health` and authenticated `relay.health` expose only
+  `{ok,status,protocol_version}` with no ids/counts/keys/versions;
+- key permissions: POSIX 0600 + world-readable refusal, Windows `icacls`-verified owner-only ACL
+  and a weakly-ACL'd key refused; no key material in logs or evidence.
+
+Evidence: `evidence/federation/2026-12-14-hardening/` (same-host loopback label retained).

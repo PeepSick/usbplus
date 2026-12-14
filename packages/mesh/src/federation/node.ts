@@ -31,6 +31,7 @@ import {
   type PairRequestMessage,
   type RelayErrorMessage,
   type RelayHealthResponse,
+  type RelayRevokeAckMessage,
   type RelayToNodeMessage,
 } from "./protocol.js";
 import {
@@ -51,12 +52,17 @@ import {
   evaluateRevocationFreshness,
   expireStaleTokens,
   findPeer,
+  isDistrusted,
+  isOperatorPinned,
   isRevoked,
   isoNow,
+  localHighWater,
+  pinOperatorKey,
   prunePairingTokens,
   removePeer,
   upsertPeer,
   type FederationPairingTokenRecord,
+  type FederationRevocationRecord,
   type FederationStateFile,
   type StoredRelayRevocation,
   FederationStateStore,
@@ -73,16 +79,22 @@ import {
   type NodeIdentity,
 } from "./identity.js";
 import {
+  loadOperatorIdentity,
+  type OperatorIdentity,
+} from "./operator.js";
+import {
   applyRevocation,
+  createDistrustRecord,
   createRevocation,
   createUnpairMessage,
   localRevocationGeneration,
+  revocationRecordToSigned,
   verifyRevocationRecord,
   verifyUnpairMessage,
   verifyStoredRelaySnapshot,
 } from "./revocation.js";
 import { atomicWriteFile0600, isProcessAlive, readJsonFile } from "../store/fsutil.js";
-import { ensureFederationDir, federationRuntimePath, federationStatePath, nodeKeyPath } from "./paths.js";
+import { ensureFederationDir, federationRuntimePath, federationStatePath, nodeKeyPath, operatorKeyPath } from "./paths.js";
 
 export interface FederationNodeOptions {
   stateRoot: string;
@@ -124,9 +136,22 @@ export interface ApproveResult {
 export interface RevokeResult {
   revoked_node_id: string;
   generation: number;
+  operator_id: string;
+  operator_scope_generation: number;
   record: { node_id: string; generation: number; revoked_at: string };
-  broadcast: "sent" | "deferred" | "unavailable";
+  broadcast: "sent" | "deferred" | "unavailable" | "refused";
+  /** Relay refusal code when `broadcast` is `refused` (scope/operator/stale). */
+  refusal_code?: string;
   already_revoked: boolean;
+}
+
+export interface DistrustResult {
+  distrusted_node_id: string;
+  workspace_id: string;
+  operator_id: string;
+  local_only: true;
+  broadcast: "none";
+  already_distrusted: boolean;
 }
 
 export interface UnpairResult {
@@ -172,6 +197,13 @@ export function relayErrorToFederationError(message: RelayErrorMessage): Federat
     relay_unauthenticated: "federation_not_paired",
     relay_pairing_expired: "federation_pairing_token_expired",
     relay_signature_invalid: "federation_signature_invalid",
+    relay_operator_signature_required: "federation_operator_signature_required",
+    relay_operator_signature_invalid: "federation_operator_signature_invalid",
+    relay_operator_scope_invalid: "federation_operator_scope_invalid",
+    relay_operator_not_authorized: "federation_operator_not_authorized",
+    relay_operator_nonce_replayed: "federation_operator_nonce_replayed",
+    relay_revocation_stale: "federation_revocation_stale",
+    relay_workspace_mismatch: "federation_workspace_mismatch",
   };
   return new FederationError(
     map[message.code] ?? "federation_invalid_message",
@@ -182,15 +214,17 @@ export function relayErrorToFederationError(message: RelayErrorMessage): Federat
 export class FederationNode {
   readonly stateRoot: string;
   readonly identity: NodeIdentity;
+  readonly operator: OperatorIdentity | null;
   readonly store: FederationStateStore;
   private readonly options: FederationNodeOptions;
   private client: FederationRelayClient | null = null;
   private lastFreshness: ReturnType<typeof evaluateRevocationFreshness> | null = null;
 
-  private constructor(options: FederationNodeOptions, identity: NodeIdentity) {
+  private constructor(options: FederationNodeOptions, identity: NodeIdentity, operator: OperatorIdentity | null) {
     this.options = options;
     this.stateRoot = options.stateRoot;
     this.identity = identity;
+    this.operator = operator;
     this.store = new FederationStateStore(options.stateRoot, identity.node_id);
   }
 
@@ -205,7 +239,36 @@ export class FederationNode {
     if (!state) {
       throw new FederationError("federation_not_initialized", "federation state is missing; run: usb mesh federation init");
     }
-    return new FederationNode(options, identity);
+    const operator = loadOperatorIdentity(stateRoot);
+    return new FederationNode(options, identity, operator);
+  }
+
+  private requireOperator(): OperatorIdentity {
+    if (!this.operator) {
+      throw new FederationError(
+        "federation_operator_required",
+        "no operator key: run usb mesh federation operator-init (a node key cannot authorize revocation)",
+      );
+    }
+    return this.operator;
+  }
+
+  /** Pin our own operator public key for the workspace (public half only). */
+  private ensureOwnOperatorPinned(): void {
+    if (!this.operator) return;
+    const state = this.store.require();
+    const workspaceId = state.workspace_id;
+    if (!workspaceId) return;
+    if (isOperatorPinned(state, this.operator.public_key, workspaceId)) return;
+    this.store.update((current) => {
+      pinOperatorKey(current, {
+        operator_id: this.operator!.operator_id,
+        public_key: this.operator!.public_key,
+        workspace_id: workspaceId,
+        source_node_id: this.identity.node_id,
+        pinned_at: isoNow((this.options.now ?? Date.now)()),
+      });
+    });
   }
 
   get relayUrl(): string | null {
@@ -245,7 +308,12 @@ export class FederationNode {
         peers: [],
         pending_pairings: 0,
         revocation_generation: 0,
+        revocation_high_water: 0,
         revocations: [],
+        distrusts: [],
+        operator_id: null,
+        operator_key_file: null,
+        operator_keys: [],
         revocation_freshness: {
           verified: false,
           code: "federation_revocation_unverified",
@@ -281,12 +349,25 @@ export class FederationNode {
       })),
       pending_pairings: state.pairing_tokens.filter((token) => token.status === "PENDING").length,
       revocation_generation: localRevocationGeneration(state),
+      revocation_high_water: localHighWater(state),
       revocations: state.revocations.map((entry) => ({
         node_id: entry.node_id,
         by_node_id: entry.by_node_id,
         reason: entry.reason,
         revoked_at: entry.revoked_at,
         generation: entry.generation,
+      })),
+      distrusts: state.distrusts.map((entry) => ({
+        node_id: entry.node_id,
+        reason: entry.reason,
+        created_at: entry.created_at,
+      })),
+      operator_id: this.operator?.operator_id ?? null,
+      operator_key_file: this.operator ? operatorKeyPath(this.stateRoot) : null,
+      operator_keys: state.operator_keys.map((entry) => ({
+        operator_id: entry.operator_id,
+        workspace_id: entry.workspace_id,
+        source_node_id: entry.source_node_id,
       })),
       revocation_freshness: freshness,
       last_refusal: state.last_refusal,
@@ -315,6 +396,7 @@ export class FederationNode {
         : null,
       now: (this.options.now ?? Date.now)(),
       maxAgeMs: this.options.freshnessMaxAgeMs ?? FEDERATION_FRESHNESS_MAX_AGE_MS,
+      minGeneration: localHighWater(state),
     });
     this.lastFreshness = freshness;
     return freshness;
@@ -336,6 +418,9 @@ export class FederationNode {
     }
     if (!isNodeId(nodeId)) {
       return { ok: false, code: "federation_not_paired", detail: "not a usb-mesh-node id" };
+    }
+    if (isDistrusted(state, nodeId)) {
+      return { ok: false, code: "federation_distrusted", detail: `${nodeId} is locally distrusted (local-only decision)` };
     }
     if (isRevoked(state, nodeId)) {
       return { ok: false, code: "federation_revoked", detail: `${nodeId} is in the local revocation set` };
@@ -377,19 +462,23 @@ export class FederationNode {
       expectedRelayId,
       tls: this.options.tls,
       freshnessMaxAgeMs: this.options.freshnessMaxAgeMs,
+      minGeneration: localHighWater(state),
       now: this.options.now,
       log: this.options.log,
     };
     const client = await FederationRelayClient.connect(options);
     this.client = client;
     client.on("message", (message: RelayToNodeMessage) => this.handleMessage(message));
-    client.on("revocation", (snapshot: StoredRelayRevocation) => this.recordRelaySnapshot(snapshot));
+    client.on("revocation", (snapshot: StoredRelayRevocation, freshness?: ReturnType<typeof evaluateRevocationFreshness>) => {
+      this.recordRelaySnapshot(snapshot, freshness);
+    });
     this.log({ event: "federation.connected", relay_id: expectedRelayId, session_id: client.session?.session_id });
+    if (client.revocation) this.recordRelaySnapshot(client.revocation, client.freshness);
     this.store.update((current) => {
       current.relay_url = relayUrl;
       current.relay_fingerprint = expectedRelayId;
       current.relay_public_key = client.session?.relay_public_key ?? current.relay_public_key;
-      if (client.revocation) current.relay_revocation = client.revocation;
+      if (client.revocation && !current.relay_revocation) current.relay_revocation = client.revocation;
       if (current.state !== "REVOKED") current.state = deriveNodeState(current, true);
     });
     return client;
@@ -407,11 +496,29 @@ export class FederationNode {
     }
   }
 
-  private recordRelaySnapshot(snapshot: StoredRelayRevocation): void {
+  private recordRelaySnapshot(
+    snapshot: StoredRelayRevocation,
+    freshness?: ReturnType<typeof evaluateRevocationFreshness>,
+  ): void {
     if (!snapshot) return;
     this.store.update((state) => {
+      const floor = localHighWater(state);
+      const rolledBack = snapshot.generation < floor;
+      // Store the snapshot even when it is rolled back: offline authorization
+      // must then fail closed (the persisted high-water mark rejects it), rather
+      // than silently keep trusting the previous snapshot.
       state.relay_revocation = snapshot;
       state.relay_public_key = state.relay_public_key ?? this.client?.session?.relay_public_key ?? null;
+      if (freshness?.verified && !rolledBack) {
+        state.revocation_high_water = Math.max(state.revocation_high_water, snapshot.generation);
+      } else if (rolledBack) {
+        state.last_refusal = {
+          code: "federation_revocation_stale",
+          detail: `relay snapshot generation ${snapshot.generation} is below the persisted high-water mark ${floor}`,
+          at: isoNow((this.options.now ?? Date.now)()),
+          message_type: "relay.revocation",
+        };
+      }
     });
   }
 
@@ -464,9 +571,12 @@ export class FederationNode {
         this.handleUnpair(message as FederationUnpairMessage, now);
         return;
       case "relay.revocation":
+        return;
+      case "federation.revoke_ack":
+        this.handleRevokeAck(message as RelayRevokeAckMessage);
+        return;
       case "pair.forwarded":
       case "relay.health":
-      case "federation.revoke_ack":
       case "federation.unpair_ack":
       case "pong":
       case "relay.error":
@@ -475,6 +585,32 @@ export class FederationNode {
         this.recordRefusal("federation_invalid_message", "unknown federated message type", message.type);
         return;
     }
+  }
+
+  private handleRevokeAck(message: RelayRevokeAckMessage): void {
+    const snapshot = message.revocation;
+    if (!snapshot) return;
+    const state = this.store.load();
+    if (!state) return;
+    const now = (this.options.now ?? Date.now)();
+    const stored: StoredRelayRevocation = {
+      relay_id: snapshot.relay_id,
+      generation: snapshot.generation,
+      digest: snapshot.digest,
+      issued_at: snapshot.issued_at,
+      signature: snapshot.signature,
+    };
+    const relayPublicKey = state.relay_public_key;
+    const freshness = evaluateRevocationFreshness(stored, {
+      expectedRelayId: state.relay_fingerprint,
+      verifySignature: relayPublicKey
+        ? (value) => verifyStoredRelaySnapshot(value, relayPublicKey)
+        : null,
+      now,
+      maxAgeMs: this.options.freshnessMaxAgeMs ?? FEDERATION_FRESHNESS_MAX_AGE_MS,
+      minGeneration: localHighWater(state),
+    });
+    this.recordRelaySnapshot(stored, freshness);
   }
 
   private handlePairRequest(message: PairRequestMessage, now: number): void {
@@ -490,6 +626,10 @@ export class FederationNode {
     }
     const state = this.store.load();
     if (!state) return;
+    if (isDistrusted(state, request.requester_node_id)) {
+      this.recordRefusal("federation_distrusted", "pairing request from a locally distrusted peer", "pair.request");
+      return;
+    }
     if (state.workspace_id && request.workspace_id !== state.workspace_id) {
       this.recordRefusal("federation_workspace_mismatch", "pairing request is for another workspace", "pair.request");
       return;
@@ -514,9 +654,20 @@ export class FederationNode {
           request_nonce: request.nonce,
           relay_url: current.relay_url,
           requester_public_key: request.requester_public_key,
+          operator_id: request.operator_id,
+          operator_public_key: request.operator_public_key,
         });
         current.state = current.state === "REVOKED" ? "REVOKED" : deriveNodeState(current, true);
       }
+      // Pin the requester's operator key from this operator-signed record. The
+      // public half only; private keys never leave their node.
+      pinOperatorKey(current, {
+        operator_id: request.operator_id,
+        public_key: request.operator_public_key,
+        workspace_id: request.workspace_id,
+        source_node_id: request.requester_node_id,
+        pinned_at: isoNow(now),
+      });
     });
     this.log({ event: "federation.pair.request", requester: request.requester_node_id });
   }
@@ -524,6 +675,10 @@ export class FederationNode {
   private handlePairApproval(message: PairApproveMessage, now: number): void {
     const state = this.store.load();
     if (!state) return;
+    if (isDistrusted(state, message.target_node_id ?? "")) {
+      this.recordRefusal("federation_distrusted", "pairing approval from a locally distrusted peer", "pair.approve");
+      return;
+    }
     const token = state.pairing_tokens.find(
       (entry) => entry.direction === "OUTBOUND" && entry.token_hash === message.token_hash
         && entry.status === "PENDING",
@@ -583,6 +738,13 @@ export class FederationNode {
         pairing_token_hash: current.token_hash,
         last_seen_at: pairedAt,
       });
+      pinOperatorKey(state, {
+        operator_id: approval.operator_id,
+        public_key: approval.operator_public_key,
+        workspace_id: approval.workspace_id,
+        source_node_id: approval.target_node_id,
+        pinned_at: pairedAt,
+      });
       state.state = deriveNodeState(state, true);
       return findPeer(state, approval.target_node_id)!;
     });
@@ -594,6 +756,10 @@ export class FederationNode {
   private handlePairDeny(message: PairDenyMessage): void {
     const state = this.store.load();
     if (!state) return;
+    if (isDistrusted(state, message.requester_node_id ?? "")) {
+      this.recordRefusal("federation_distrusted", "pairing denial from a locally distrusted peer", "pair.deny");
+      return;
+    }
     const token = state.pairing_tokens.find(
       (entry) => entry.token_hash === message.token_hash && entry.direction === "OUTBOUND",
     );
@@ -619,6 +785,10 @@ export class FederationNode {
     }
     const state = this.store.load();
     if (!state) return;
+    if (isDistrusted(state, record.by_node_id)) {
+      this.recordRefusal("federation_distrusted", "revocation from a locally distrusted peer", "federation.revoke");
+      return;
+    }
     const trusted = record.by_node_id === this.identity.node_id
       || (findPeer(state, record.by_node_id)?.state === "PAIRED"
         && findPeer(state, record.by_node_id)?.public_key === record.by_public_key);
@@ -626,7 +796,7 @@ export class FederationNode {
       this.recordRefusal("federation_not_paired", "revocation signer is not a paired peer", "federation.revoke");
       return;
     }
-    const candidate = {
+    const candidate: FederationRevocationRecord = {
       node_id: record.revoked_node_id,
       workspace_id: record.workspace_id,
       by_node_id: record.by_node_id,
@@ -634,9 +804,18 @@ export class FederationNode {
       reason: record.reason,
       revoked_at: record.revoked_at,
       generation: record.generation,
+      operator_scope: record.operator_scope,
+      operator_signature: record.operator_signature,
       signature: { alg: "Ed25519" as const, key_id: "", value: message.signature },
     };
-    const verified = verifyRevocationRecord({ revocation: candidate, now });
+    const verified = verifyRevocationRecord({
+      revocation: candidate,
+      now,
+      minGeneration: localHighWater(state),
+      isOperatorAuthorized: (operatorPublicKey, workspaceId) =>
+        isOperatorPinned(state, operatorPublicKey, workspaceId)
+        || this.operator?.public_key === operatorPublicKey,
+    });
     if (!verified.ok) {
       this.recordRefusal(verified.code, verified.detail, "federation.revoke");
       return;
@@ -671,6 +850,10 @@ export class FederationNode {
       this.recordRefusal("federation_not_paired", "unpair sender is not a paired peer", "federation.unpair");
       return;
     }
+    if (isDistrusted(state, verified.value.by_node_id)) {
+      this.recordRefusal("federation_distrusted", "unpair from a locally distrusted peer", "federation.unpair");
+      return;
+    }
     this.store.update((current) => {
       removePeer(current, verified.value.by_node_id);
       current.state = deriveNodeState(current, this.client?.isOpen === true);
@@ -692,6 +875,10 @@ export class FederationNode {
     const now = (this.options.now ?? Date.now)();
     const state = this.store.require();
     if (state.state === "REVOKED") throw new FederationError("federation_revoked", "this node is revoked");
+    const operator = this.requireOperator();
+    if (isDistrusted(state, options.peerNodeId)) {
+      throw new FederationError("federation_distrusted", "the target node is locally distrusted");
+    }
     if (isRevoked(state, options.peerNodeId)) {
       throw new FederationError("federation_revoked", "the target node is in the local revocation set");
     }
@@ -728,17 +915,21 @@ export class FederationNode {
         request_nonce: null,
         relay_url: current.relay_url,
         requester_public_key: this.identity.public_key,
+        operator_id: operator.operator_id,
+        operator_public_key: operator.public_key,
       });
       prunePairingTokens(current);
       current.state = deriveNodeState(current, this.client?.isOpen === true);
     });
     options.onCode?.(token.code, token.token_hash);
+    this.ensureOwnOperatorPinned();
     const wasConnected = this.connected;
     let client: FederationRelayClient | null = null;
     try {
       client = await this.connect();
       const request = createPairingRequest({
         identity: this.identity,
+        operator,
         workspaceId: token.workspace_id,
         targetNodeId: token.target_node_id,
         tokenHash: token.token_hash,
@@ -804,6 +995,7 @@ export class FederationNode {
     const now = options.now ?? (this.options.now ?? Date.now)();
     const state = this.store.require();
     if (state.state === "REVOKED") throw new FederationError("federation_revoked", "this node is revoked");
+    const operator = this.requireOperator();
     expireStaleTokens(state, now);
     const code = normalizePairingCode(options.code);
     if (code.length < 16) throw new FederationError("federation_pairing_token_invalid", "pairing code is malformed");
@@ -866,8 +1058,11 @@ export class FederationNode {
       issued_at: matched.created_at,
       expires_at: matched.expires_at,
       requester_public_key: matched.requester_public_key,
-    };
-    const approval = createPairingApproval({ identity: this.identity, request, now });
+      operator_id: matched.operator_id ?? "",
+      operator_public_key: matched.operator_public_key ?? "",
+      operator_signature: "",
+    };    const approval = createPairingApproval({ identity: this.identity, operator, request, now });
+    this.ensureOwnOperatorPinned();
 
     const wasConnected = this.connected;
     let client: FederationRelayClient | null = null;
@@ -924,26 +1119,46 @@ export class FederationNode {
     };
   }
 
+  /**
+   * `federation revoke <node>` — **federation-wide**. A node key alone can never
+   * do this: the frame carries an operator signature over
+   * `{workspace_id, target_node_id, action:"revoke", generation, issued_at,
+   * expires_at, nonce}`, and the relay only applies it after verifying that
+   * signature, the scope binding, freshness, the replay nonce, the workspace
+   * operator registry and the generation high-water mark.
+   */
   async revoke(options: { nodeId: string; reason?: string }): Promise<RevokeResult> {
     const now = (this.options.now ?? Date.now)();
     const state = this.store.require();
+    const operator = this.requireOperator();
     if (!isNodeId(options.nodeId)) throw new FederationError("federation_not_paired", "revoke needs a usb-mesh-node id");
     if (options.nodeId === this.identity.node_id) {
       throw new FederationError("federation_operator_required", "a node cannot revoke itself; use federation unpair on the peer");
     }
+    if (isDistrusted(state, options.nodeId)) {
+      throw new FederationError("federation_distrusted", "the target node is locally distrusted; distrust is local-only");
+    }
+    this.ensureOwnOperatorPinned();
     const existing = state.revocations.find((entry) => entry.node_id === options.nodeId);
     if (existing) {
       return {
         revoked_node_id: existing.node_id,
         generation: existing.generation,
+        operator_id: operator.operator_id,
+        operator_scope_generation: existing.generation,
         record: { node_id: existing.node_id, generation: existing.generation, revoked_at: existing.revoked_at },
         broadcast: "deferred",
         already_revoked: true,
       };
     }
-    const generation = Math.max(localRevocationGeneration(state), state.revocation_generation) + 1;
+    const generation = Math.max(
+      localRevocationGeneration(state),
+      state.revocation_generation,
+      state.relay_revocation?.generation ?? 0,
+    ) + 1;
     const record = createRevocation({
       identity: this.identity,
+      operator,
       targetNodeId: options.nodeId,
       workspaceId: this.workspaceId ?? state.workspace_id ?? state.peers.find((p) => p.node_id === options.nodeId)?.workspace_id ?? "",
       reason: options.reason ?? "operator revocation",
@@ -956,14 +1171,67 @@ export class FederationNode {
     this.store.update((current) => {
       applyRevocation(current, record, { now });
     });
-    const broadcast = await this.broadcastRevocation(record, now);
+    const outcome = await this.broadcastRevocation(record, now);
     this.log({ event: "federation.revoke.local", revoked_node_id: record.node_id, generation });
     return {
       revoked_node_id: record.node_id,
       generation,
+      operator_id: operator.operator_id,
+      operator_scope_generation: record.operator_scope.generation,
       record: { node_id: record.node_id, generation, revoked_at: record.revoked_at },
-      broadcast,
+      broadcast: outcome.broadcast,
+      refusal_code: outcome.refusal_code,
       already_revoked: false,
+    };
+  }
+
+  /**
+   * `federation distrust <node>` — **local only**. Records a local operator
+   * decision that stops authorizing/receiving from that peer here. Nothing is
+   * broadcast, the relay registry is untouched and the peer's own membership
+   * stays exactly as it was.
+   */
+  distrust(options: { nodeId: string; reason?: string; now?: number }): DistrustResult {
+    const now = options.now ?? (this.options.now ?? Date.now)();
+    const state = this.store.require();
+    const operator = this.requireOperator();
+    if (!isNodeId(options.nodeId)) throw new FederationError("federation_not_paired", "distrust needs a usb-mesh-node id");
+    if (options.nodeId === this.identity.node_id) {
+      throw new FederationError("federation_operator_required", "a node cannot distrust itself");
+    }
+    const existing = state.distrusts.find((entry) => entry.node_id === options.nodeId);
+    if (existing) {
+      return {
+        distrusted_node_id: existing.node_id,
+        workspace_id: existing.workspace_id,
+        operator_id: operator.operator_id,
+        local_only: true,
+        broadcast: "none",
+        already_distrusted: true,
+      };
+    }
+    const workspaceId = state.workspace_id
+      ?? findPeer(state, options.nodeId)?.workspace_id
+      ?? "";
+    if (!workspaceId) throw new FederationError("federation_workspace_mismatch", "no workspace is bound to this node yet");
+    const record = createDistrustRecord({
+      operator,
+      targetNodeId: options.nodeId,
+      workspaceId,
+      reason: options.reason ?? "local operator distrust",
+      now,
+    });
+    this.store.update((current) => {
+      current.distrusts.push(record);
+    });
+    this.log({ event: "federation.distrust.local", distrusted_node_id: options.nodeId });
+    return {
+      distrusted_node_id: record.node_id,
+      workspace_id: record.workspace_id,
+      operator_id: operator.operator_id,
+      local_only: true,
+      broadcast: "none",
+      already_distrusted: false,
     };
   }
 
@@ -971,9 +1239,12 @@ export class FederationNode {
     return this.options.workspaceId ?? this.store.require().workspace_id;
   }
 
-  private async broadcastRevocation(record: ReturnType<typeof createRevocation>, now: number): Promise<"sent" | "deferred" | "unavailable"> {
+  private async broadcastRevocation(
+    record: ReturnType<typeof createRevocation>,
+    now: number,
+  ): Promise<{ broadcast: "sent" | "deferred" | "unavailable" | "refused"; refusal_code?: string }> {
     const state = this.store.require();
-    if (!state.relay_url || !state.relay_fingerprint) return "unavailable";
+    if (!state.relay_url || !state.relay_fingerprint) return { broadcast: "unavailable" };
     const wasConnected = this.connected;
     let client: FederationRelayClient | null = null;
     try {
@@ -981,16 +1252,7 @@ export class FederationNode {
       const message: FederationRevokeMessage = {
         type: "federation.revoke",
         protocol_version: FEDERATION_PROTOCOL_VERSION,
-        revocation: {
-          schema: "usb-mesh-federation-revocation/v1",
-          workspace_id: record.workspace_id,
-          revoked_node_id: record.node_id,
-          by_node_id: record.by_node_id,
-          by_public_key: record.by_public_key,
-          reason: record.reason,
-          revoked_at: record.revoked_at,
-          generation: record.generation,
-        },
+        revocation: revocationRecordToSigned(record),
         signature: record.signature.value,
       };
       client.send(message as unknown as Record<string, unknown>);
@@ -1001,18 +1263,27 @@ export class FederationNode {
       );
       if (ack.type === "relay.error") {
         const error = relayErrorToFederationError(ack as RelayErrorMessage);
-        if (error.code === "federation_revoked") return "sent";
-        this.log({ event: "federation.revoke.broadcast.deferred", code: error.code });
-        return "deferred";
+        if (error.code === "federation_revoked") return { broadcast: "sent" };
+        const refused = error.code === "federation_operator_signature_required"
+          || error.code === "federation_operator_signature_invalid"
+          || error.code === "federation_operator_scope_invalid"
+          || error.code === "federation_operator_not_authorized"
+          || error.code === "federation_operator_nonce_replayed"
+          || error.code === "federation_revocation_stale"
+          || error.code === "federation_workspace_mismatch";
+        this.log({ event: "federation.revoke.broadcast.refused", code: error.code });
+        return refused
+          ? { broadcast: "refused", refusal_code: error.code }
+          : { broadcast: "deferred", refusal_code: error.code };
       }
-      return "sent";
+      return { broadcast: "sent" };
     } catch (error) {
       this.log({
         event: "federation.revoke.broadcast.deferred",
         code: error instanceof FederationError ? error.code : "federation_unknown_error",
         at: isoNow(now),
       });
-      return "deferred";
+      return { broadcast: "deferred" };
     } finally {
       if (client && !wasConnected) {
         await client.close().catch(() => undefined);

@@ -81,20 +81,40 @@ implements them.
 
 ### 7.1 residual risks (recorded, not hidden)
 
-- The relay's revoked-node set is an availability/routing policy, not authorization. Any
-  **authenticated** node can ask the relay to terminate another node's transport connection
-  (a compromised key can cause availability denial at the relay). Node-side membership and
-  authorization are unaffected: a revocation only takes effect on a peer if it carries a valid
-  signature from a paired node. The relay verifies the frame signature before adding a node to
-  its revoked set, so an unauthenticated third party cannot forge one.
-- Revocation of a peer by another paired peer is accepted (that is the operator action); a
-  compromised paired node can revoke its peers, exactly as it could send other signed frames.
-  Operators re-pair/rotate out the compromised identity.
+- Superseded by the 7.1 hardening section below: a node key can no longer ask the relay to
+  revoke another node. A federation-wide revocation requires an **operator** signature over a
+  scoped statement, and the relay verifies it plus its pinned operator registry and generation
+  high-water mark before applying anything.
 - Traffic analysis (who/when/size) remains visible to the relay operator; 7.1 has no payload
   content to hide yet, and 7.2's E2E design is unchanged.
 - Same-host loopback evidence is not physical multi-machine validation; two-host runs remain a
   separate manual gate.
-- The relay's health endpoint is unauthenticated on its bind address (default loopback). Bind it
-  carefully if exposed via a reverse proxy.
+- The relay's health endpoint is unauthenticated on its bind address (default loopback). It now
+  exposes only `{ok,status,protocol_version}` (no ids/counts/versions). Bind it carefully if
+  exposed via a reverse proxy.
+
+## 7.1 security hardening (appended 2026-12-14)
+
+**Additive hardening on top of the merged 7.1. 7.2/7.3 are still not started.**
+
+- **Operator identity is separate from the node key.** `federation init` (or
+  `federation operator-init`) creates `<state>/federation/operator.key`
+  (`usb-mesh-operator:<base32>`), which signs membership-affecting actions. It is owner-only:
+  POSIX 0600 / Windows `icacls`-verified ACL (see `protocol.md` §10.6).
+- **`distrust` ? `revoke`.** `federation distrust <node>` is local-only (no frame, peer
+  membership untouched). `federation revoke <node>` is federation-wide and requires an operator
+  signature over `{workspace_id, target_node_id, action:"revoke", generation, issued_at,
+  expires_at, nonce}`; the relay refuses node-key-only revocation, bad/forged/unpinned operator
+  signatures, wrong workspace/target/action, expired scopes and replayed nonces.
+- **Rollback protection.** The relay keeps a durable per-workspace high-water mark and the node
+  keeps its own; a lower/equal generation or a rolled-back snapshot fails closed
+  (`federation_revocation_stale`) and is never accepted silently.
+- **Minimal health.** `GET /health` and `relay.health`: `{ok,status,protocol_version}` only.
+- **Tests/evidence:** `scripts/check-federation-7.1-hardening.mjs` (3-OS CI, no skips) and
+  `evidence/federation/2026-12-14-hardening/` (same-host loopback, `physical_multimachine:false`).
+- **Residual risk:** a compromised *operator* key is workspace authority (protect/backup it);
+  operator pinning is trust-on-first-use from a fully verified pairing; local distrust is local;
+  deleting the relay state file resets the relay high-water (nodes fail closed until restored);
+  Windows ACL protection is best-effort against local administrators.
 
 

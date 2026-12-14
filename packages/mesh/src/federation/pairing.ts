@@ -19,6 +19,7 @@ import {
   FederationError,
   FEDERATION_CLOCK_SKEW_MS,
   FEDERATION_NODE_ID_RE,
+  FEDERATION_OPERATOR_ID_RE,
   FEDERATION_PAIRING_MIN_TTL_MS,
   FEDERATION_PAIRING_TTL_MS,
   FEDERATION_PROTOCOL_VERSION,
@@ -32,6 +33,12 @@ import {
 import { encodeBase32 } from "../protocol/ids.js";
 import { signNodePayload, verifyNodeProof, nodeIdFromPublicKeyB64 } from "./identity.js";
 import type { NodeIdentity } from "./identity.js";
+import {
+  operatorIdFromPublicKeyB64,
+  signOperatorPayload,
+  verifyOperatorPayload,
+  type OperatorIdentity,
+} from "./operator.js";
 
 const NONCE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -105,6 +112,73 @@ export function assertBinding(binding: PairingBinding): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* Operator authorization inside the pairing exchange                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Pairing is membership-affecting, so both node keys *and* both operator keys
+ * sign it. The operator signature proves a human/operator approved the pairing;
+ * the relay learns the operator public key from this signed record (pinned per
+ * workspace) instead of trusting an arbitrary self-declared key later.
+ */
+export interface PairingOperatorBinding {
+  role: "request" | "approve";
+  workspace_id: string;
+  requester_node_id: string;
+  target_node_id: string;
+  token_hash: string;
+  nonce: string;
+  expires_at: string;
+  operator_id: string;
+  operator_public_key: string;
+  request_nonce?: string;
+}
+
+export function pairingOperatorPayload(binding: PairingOperatorBinding): Record<string, unknown> {
+  const base = {
+    type: "federation.pair_operator",
+    protocol_version: FEDERATION_PROTOCOL_VERSION,
+    role: binding.role,
+    workspace_id: binding.workspace_id,
+    requester_node_id: binding.requester_node_id,
+    target_node_id: binding.target_node_id,
+    token_hash: binding.token_hash,
+    nonce: binding.nonce,
+    expires_at: binding.expires_at,
+    operator_id: binding.operator_id,
+    operator_public_key: binding.operator_public_key,
+  };
+  return binding.request_nonce ? { ...base, request_nonce: binding.request_nonce } : base;
+}
+
+export function signPairingOperator(binding: PairingOperatorBinding, operator: OperatorIdentity): string {
+  return signOperatorPayload(pairingOperatorPayload(binding), operator);
+}
+
+export function verifyPairingOperator(options: {
+  binding: PairingOperatorBinding;
+  signature: string;
+}): { ok: true; operator_id: string; operator_public_key: string } | { ok: false; code: FederationErrorCode; detail: string } {
+  const binding = options.binding;
+  if (!FEDERATION_OPERATOR_ID_RE.test(binding.operator_id ?? "")) {
+    return { ok: false, code: "federation_operator_signature_invalid", detail: "pairing operator id is invalid" };
+  }
+  let derived: { operator_id: string };
+  try {
+    derived = operatorIdFromPublicKeyB64(binding.operator_public_key);
+  } catch {
+    return { ok: false, code: "federation_operator_signature_invalid", detail: "pairing operator key is invalid" };
+  }
+  if (derived.operator_id !== binding.operator_id) {
+    return { ok: false, code: "federation_operator_signature_invalid", detail: "pairing operator id does not derive from its key" };
+  }
+  if (!verifyOperatorPayload(pairingOperatorPayload(binding), options.signature, binding.operator_public_key)) {
+    return { ok: false, code: "federation_operator_signature_invalid", detail: "pairing operator signature is invalid" };
+  }
+  return { ok: true, operator_id: binding.operator_id, operator_public_key: binding.operator_public_key };
+}
+
+/* ------------------------------------------------------------------ */
 /* Signed pairing request / approval                                   */
 /* ------------------------------------------------------------------ */
 
@@ -118,6 +192,7 @@ export function pairingRequestPayload(body: PairRequestBody): Record<string, unk
 
 export function createPairingRequest(options: {
   identity: NodeIdentity;
+  operator: OperatorIdentity;
   workspaceId: string;
   targetNodeId: string;
   tokenHash: string;
@@ -126,15 +201,31 @@ export function createPairingRequest(options: {
   nonce?: string;
 }): PairRequestMessage {
   const now = options.now ?? Date.now();
+  const nonce = options.nonce ?? crypto.randomBytes(24).toString("base64url");
+  const operatorFields = {
+    operator_id: options.operator.operator_id,
+    operator_public_key: options.operator.public_key,
+  };
   const body: PairRequestBody = {
     workspace_id: options.workspaceId,
     requester_node_id: options.identity.node_id,
     target_node_id: options.targetNodeId,
     token_hash: options.tokenHash,
-    nonce: options.nonce ?? crypto.randomBytes(24).toString("base64url"),
+    nonce,
     issued_at: new Date(now).toISOString(),
     expires_at: options.expiresAt,
     requester_public_key: options.identity.public_key,
+    ...operatorFields,
+    operator_signature: signPairingOperator({
+      role: "request",
+      workspace_id: options.workspaceId,
+      requester_node_id: options.identity.node_id,
+      target_node_id: options.targetNodeId,
+      token_hash: options.tokenHash,
+      nonce,
+      expires_at: options.expiresAt,
+      ...operatorFields,
+    }, options.operator),
   };
   return {
     type: "pair.request",
@@ -153,6 +244,9 @@ export interface VerifiedPairingRequest {
   issued_at: string;
   expires_at: string;
   requester_public_key: string;
+  operator_id: string;
+  operator_public_key: string;
+  operator_signature: string;
 }
 
 export function verifyPairingRequest(
@@ -173,6 +267,7 @@ export function verifyPairingRequest(
   for (const field of [
     "workspace_id", "requester_node_id", "target_node_id", "token_hash", "nonce",
     "issued_at", "expires_at", "requester_public_key", "signature",
+    "operator_id", "operator_public_key", "operator_signature",
   ] as const) {
     if (typeof record[field] !== "string" || (record[field] as string).length === 0) {
       return fail("federation_invalid_message", `pair.request.${field} is required`);
@@ -187,6 +282,9 @@ export function verifyPairingRequest(
     issued_at: record.issued_at as string,
     expires_at: record.expires_at as string,
     requester_public_key: record.requester_public_key as string,
+    operator_id: record.operator_id as string,
+    operator_public_key: record.operator_public_key as string,
+    operator_signature: record.operator_signature as string,
   };
   if (!FEDERATION_WORKSPACE_RE.test(body.workspace_id)) return fail("federation_workspace_mismatch", "pair.request workspace is invalid");
   if (!FEDERATION_NODE_ID_RE.test(body.requester_node_id) || !FEDERATION_NODE_ID_RE.test(body.target_node_id)) {
@@ -215,6 +313,21 @@ export function verifyPairingRequest(
     nodeId: body.requester_node_id,
   });
   if (!proof.ok) return fail(proof.code, "pair.request signature is invalid");
+  const operator = verifyPairingOperator({
+    binding: {
+      role: "request",
+      workspace_id: body.workspace_id,
+      requester_node_id: body.requester_node_id,
+      target_node_id: body.target_node_id,
+      token_hash: body.token_hash,
+      nonce: body.nonce,
+      expires_at: body.expires_at,
+      operator_id: body.operator_id,
+      operator_public_key: body.operator_public_key,
+    },
+    signature: body.operator_signature,
+  });
+  if (!operator.ok) return fail(operator.code, operator.detail);
   return { ok: true, value: body };
 }
 
@@ -228,6 +341,7 @@ export function pairingApprovePayload(body: VerifiedPairingApproval): Record<str
 
 export function createPairingApproval(options: {
   identity: NodeIdentity;
+  operator: OperatorIdentity;
   request: VerifiedPairingRequest;
   now?: number;
   nonce?: string;
@@ -236,16 +350,33 @@ export function createPairingApproval(options: {
   if (options.identity.node_id !== options.request.target_node_id) {
     throw new FederationError("federation_pairing_binding_mismatch", "only the target node can approve this request");
   }
+  const nonce = options.nonce ?? crypto.randomBytes(24).toString("base64url");
+  const operatorFields = {
+    operator_id: options.operator.operator_id,
+    operator_public_key: options.operator.public_key,
+  };
   const body: VerifiedPairingApproval = {
     workspace_id: options.request.workspace_id,
     requester_node_id: options.request.requester_node_id,
     target_node_id: options.request.target_node_id,
     token_hash: options.request.token_hash,
     request_nonce: options.request.nonce,
-    nonce: options.nonce ?? crypto.randomBytes(24).toString("base64url"),
+    nonce,
     issued_at: new Date(now).toISOString(),
     expires_at: options.request.expires_at,
     approver_public_key: options.identity.public_key,
+    ...operatorFields,
+    operator_signature: signPairingOperator({
+      role: "approve",
+      workspace_id: options.request.workspace_id,
+      requester_node_id: options.request.requester_node_id,
+      target_node_id: options.request.target_node_id,
+      token_hash: options.request.token_hash,
+      nonce,
+      expires_at: options.request.expires_at,
+      request_nonce: options.request.nonce,
+      ...operatorFields,
+    }, options.operator),
   };
   return {
     type: "pair.approve",
@@ -265,6 +396,9 @@ export interface VerifiedPairingApproval {
   issued_at: string;
   expires_at: string;
   approver_public_key: string;
+  operator_id: string;
+  operator_public_key: string;
+  operator_signature: string;
 }
 
 export function verifyPairingApproval(
@@ -292,6 +426,7 @@ export function verifyPairingApproval(
   for (const field of [
     "workspace_id", "requester_node_id", "target_node_id", "token_hash", "request_nonce",
     "nonce", "issued_at", "expires_at", "approver_public_key", "signature",
+    "operator_id", "operator_public_key", "operator_signature",
   ] as const) {
     if (typeof record[field] !== "string" || (record[field] as string).length === 0) {
       return fail("federation_invalid_message", `pair.approve.${field} is required`);
@@ -307,6 +442,9 @@ export function verifyPairingApproval(
     expires_at: record.expires_at as string,
     request_nonce: record.request_nonce as string,
     approver_public_key: record.approver_public_key as string,
+    operator_id: record.operator_id as string,
+    operator_public_key: record.operator_public_key as string,
+    operator_signature: record.operator_signature as string,
   };
   if (!FEDERATION_WORKSPACE_RE.test(body.workspace_id)) return fail("federation_workspace_mismatch", "pair.approve workspace is invalid");
   if (!FEDERATION_NODE_ID_RE.test(body.requester_node_id) || !FEDERATION_NODE_ID_RE.test(body.target_node_id)) {
@@ -359,5 +497,21 @@ export function verifyPairingApproval(
     nodeId: body.target_node_id,
   });
   if (!proof.ok) return fail(proof.code, "pair.approve signature is invalid");
+  const operator = verifyPairingOperator({
+    binding: {
+      role: "approve",
+      workspace_id: body.workspace_id,
+      requester_node_id: body.requester_node_id,
+      target_node_id: body.target_node_id,
+      token_hash: body.token_hash,
+      nonce: body.nonce,
+      expires_at: body.expires_at,
+      request_nonce: body.request_nonce,
+      operator_id: body.operator_id,
+      operator_public_key: body.operator_public_key,
+    },
+    signature: body.operator_signature,
+  });
+  if (!operator.ok) return fail(operator.code, operator.detail);
   return { ok: true, value: body };
 }

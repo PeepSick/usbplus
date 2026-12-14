@@ -69,6 +69,8 @@ export interface FederationRelayClientOptions {
   handshakeTimeoutMs?: number;
   nonceSkewMs?: number;
   freshnessMaxAgeMs?: number;
+  /** Persisted high-water mark: a lower relay snapshot fails closed. */
+  minGeneration?: number;
   now?: () => number;
   log?: (entry: Record<string, unknown>) => void;
 }
@@ -120,6 +122,13 @@ const RELAY_ERROR_MAP: Record<string, FederationErrorCode> = {
   relay_store_and_forward_off: "federation_peer_unavailable",
   relay_pairing_expired: "federation_pairing_token_expired",
   relay_invalid_message: "federation_invalid_message",
+  relay_operator_signature_required: "federation_operator_signature_required",
+  relay_operator_signature_invalid: "federation_operator_signature_invalid",
+  relay_operator_scope_invalid: "federation_operator_scope_invalid",
+  relay_operator_not_authorized: "federation_operator_not_authorized",
+  relay_operator_nonce_replayed: "federation_operator_nonce_replayed",
+  relay_revocation_stale: "federation_revocation_stale",
+  relay_workspace_mismatch: "federation_workspace_mismatch",
 };
 
 function relayErrorToFederation(error: RelayErrorMessage): FederationError {
@@ -159,6 +168,7 @@ export class FederationRelayClient extends EventEmitter {
   private readonly handshakeTimeoutMs: number;
   private readonly nonceSkewMs: number;
   private readonly freshnessMaxAgeMs: number;
+  private readonly minGeneration: number;
   private readonly clock: () => number;
   private readonly log: (entry: Record<string, unknown>) => void;
   private readonly waiters = new Set<Waiter>();
@@ -187,6 +197,7 @@ export class FederationRelayClient extends EventEmitter {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
     this.nonceSkewMs = options.nonceSkewMs ?? FEDERATION_CLOCK_SKEW_MS;
     this.freshnessMaxAgeMs = options.freshnessMaxAgeMs ?? FEDERATION_FRESHNESS_MAX_AGE_MS;
+    this.minGeneration = options.minGeneration ?? 0;
     this.clock = options.now ?? Date.now;
     this.log = options.log ?? (() => {});
     this.workspaceId = options.workspaceId ?? null;
@@ -451,6 +462,7 @@ export class FederationRelayClient extends EventEmitter {
       now,
       maxAgeMs: this.freshnessMaxAgeMs,
       lastGeneration,
+      minGeneration: this.minGeneration,
     });
   }
 
@@ -480,6 +492,7 @@ export class FederationRelayClient extends EventEmitter {
             now: this.clock(),
             maxAgeMs: this.freshnessMaxAgeMs,
             lastGeneration,
+            minGeneration: this.minGeneration,
           });
           this.emit("revocation", stored, this.freshness);
         } else {

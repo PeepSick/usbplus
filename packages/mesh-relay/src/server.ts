@@ -42,6 +42,7 @@ import {
   verifyPayload,
 } from "./protocol.js";
 import { loadOrCreateRelayIdentity, nodeIdFromPublicKeyB64, relayPublicKeyFromB64, type RelayIdentity } from "./identity.js";
+import { verifyOperatorScopeSignature, verifyPairingOperatorSignature } from "./operator.js";
 import { RelayStateStore } from "./state.js";
 import { revocationDigest } from "./protocol.js";
 
@@ -64,17 +65,10 @@ export interface MeshRelayOptions {
 }
 
 export interface RelayHealth {
+  /** Liveness/readiness only: no ids, counts, keys or dependency versions. */
+  ok: boolean;
   status: "ok" | "degraded";
-  relay_id: string;
-  uptime_s: number;
-  nodes: number;
-  connections: number;
-  revoked_nodes: number;
-  revocation_generation: number;
-  pairing_ttl_ms: number;
-  store_and_forward: "off";
-  tls_version: string | null;
-  limits: RelayLimits;
+  protocol_version: string;
 }
 
 interface Conn {
@@ -104,6 +98,8 @@ interface PendingPairRequest {
   token_hash: string;
   expires_at: number;
   created_at: number;
+  requester_operator_id: string;
+  requester_operator_public_key: string;
 }
 
 const MAX_PENDING_PAIR_REQUESTS = 512;
@@ -142,7 +138,7 @@ export class MeshRelay {
   private readonly registry = new Map<string, Set<Conn>>();
   private readonly pendingPairRequests = new Map<string, PendingPairRequest>();
   private readonly seenHelloNonces = new Map<string, number>();
-  private readonly startedAt = Date.now();
+  private readonly seenOperatorNonces = new Map<string, number>();
   private readonly log: (entry: RelayLogEntry) => void;
   private readonly clock: () => number;
   private readonly idleTimer: NodeJS.Timeout;
@@ -226,25 +222,12 @@ export class MeshRelay {
     return `wss://${this.host}:${this.port}`;
   }
 
-  health(tlsVersion: string | null = null): RelayHealth {
+  health(): RelayHealth {
     return {
+      ok: !this.closing,
       status: this.closing ? "degraded" : "ok",
-      relay_id: this.relay_id,
-      uptime_s: Math.max(0, Math.floor((this.clock() - this.startedAt) / 1000)),
-      nodes: this.registry.size,
-      connections: this.connections.size,
-      revoked_nodes: this.state.snapshot.revoked_nodes.length,
-      revocation_generation: this.state.generation,
-      pairing_ttl_ms: this.limits.pairingTtlMs,
-      store_and_forward: "off",
-      tls_version: tlsVersion ?? this.anyTlsVersion(),
-      limits: this.limits,
+      protocol_version: RELAY_PROTOCOL_VERSION,
     };
-  }
-
-  private anyTlsVersion(): string | null {
-    for (const conn of this.connections.values()) return conn.tlsVersion;
-    return null;
   }
 
   /* ---------------------------------------------------------------- */
@@ -349,6 +332,9 @@ export class MeshRelay {
     for (const [key, seenAt] of this.seenHelloNonces) {
       if (now - seenAt > HELLO_REPLAY_TTL_MS) this.seenHelloNonces.delete(key);
     }
+    for (const [key, seenAt] of this.seenOperatorNonces) {
+      if (now - seenAt > HELLO_REPLAY_TTL_MS) this.seenOperatorNonces.delete(key);
+    }
     for (const [hash, pending] of this.pendingPairRequests) {
       if (pending.expires_at <= now) this.pendingPairRequests.delete(hash);
     }
@@ -403,21 +389,12 @@ export class MeshRelay {
       return;
     }
     if (type === "relay.health") {
-      const health = this.health(conn.tlsVersion);
+      const health = this.health();
       this.send(conn, {
         type: "relay.health",
         protocol_version: RELAY_PROTOCOL_VERSION,
+        ok: health.ok,
         status: health.status,
-        relay_id: health.relay_id,
-        uptime_s: health.uptime_s,
-        nodes: health.nodes,
-        connections: health.connections,
-        revoked_nodes: health.revoked_nodes,
-        revocation_generation: health.revocation_generation,
-        pairing_ttl_ms: health.pairing_ttl_ms,
-        store_and_forward: "off",
-        tls_version: health.tls_version,
-        limits: health.limits,
       });
       return;
     }
@@ -581,11 +558,12 @@ export class MeshRelay {
         this.send(conn, { type: "pong", protocol_version: RELAY_PROTOCOL_VERSION, issued_at: isoNow(now) });
         return;
       case "relay.health": {
-        const health = this.health(conn.tlsVersion);
+        const health = this.health();
         this.send(conn, {
           type: "relay.health",
           protocol_version: RELAY_PROTOCOL_VERSION,
-          ...health,
+          ok: health.ok,
+          status: health.status,
         });
         return;
       }
@@ -606,6 +584,21 @@ export class MeshRelay {
         return;
       default:
         this.sendError(conn, "relay.invalid_message", `unexpected message type ${type}`);
+    }
+  }
+
+  private verifyNodeFrame(
+    payload: Record<string, unknown>,
+    signature: unknown,
+    publicKeyB64: unknown,
+    nodeId: unknown,
+  ): boolean {
+    if (typeof signature !== "string" || typeof publicKeyB64 !== "string" || typeof nodeId !== "string") return false;
+    try {
+      if (nodeIdFromPublicKeyB64(publicKeyB64) !== nodeId) return false;
+      return verifyPayload(payload, signature, relayPublicKeyFromB64(publicKeyB64));
+    } catch {
+      return false;
     }
   }
 
@@ -630,6 +623,57 @@ export class MeshRelay {
     }
     if (requester !== conn.nodeId) {
       this.sendError(conn, "relay.not_addressed", "pair.request requester must be the authenticated node");
+      return;
+    }
+    // Membership-affecting frame: the node signature must cover the operator
+    // fields too, so the relay can pin the operator key from a signed record.
+    const requesterPublicKey = asString(message, "requester_public_key")!;
+    const signature = asString(message, "signature")!;
+    const operatorId = asString(message, "operator_id");
+    const operatorPublicKey = asString(message, "operator_public_key");
+    const operatorSignature = asString(message, "operator_signature");
+    if (!operatorId || !operatorPublicKey || !operatorSignature) {
+      this.sendError(conn, "relay.operator_signature_required", "pair.request must carry an operator authorization");
+      return;
+    }
+    const signedBody = {
+      workspace_id: workspaceId,
+      requester_node_id: requester,
+      target_node_id: target,
+      token_hash: tokenHash,
+      nonce: requestNonce,
+      issued_at: issuedAt,
+      expires_at: expiresAt,
+      requester_public_key: requesterPublicKey,
+      operator_id: operatorId,
+      operator_public_key: operatorPublicKey,
+      operator_signature: operatorSignature,
+    };
+    if (!this.verifyNodeFrame(
+      { type: "pair.request", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
+      signature,
+      requesterPublicKey,
+      requester,
+    )) {
+      this.sendError(conn, "relay.signature_invalid", "pair.request node signature is invalid");
+      return;
+    }
+    const operator = verifyPairingOperatorSignature({
+      binding: {
+        role: "request",
+        workspace_id: workspaceId,
+        requester_node_id: requester,
+        target_node_id: target,
+        token_hash: tokenHash,
+        nonce: requestNonce as string,
+        expires_at: expiresAt,
+        operator_id: operatorId,
+        operator_public_key: operatorPublicKey,
+      },
+      signature: operatorSignature,
+    });
+    if (!operator.ok) {
+      this.sendError(conn, operator.code, operator.detail);
       return;
     }
     const expires = Date.parse(expiresAt);
@@ -662,6 +706,8 @@ export class MeshRelay {
       token_hash: tokenHash,
       expires_at: expires,
       created_at: now,
+      requester_operator_id: operatorId,
+      requester_operator_public_key: operatorPublicKey,
     };
     this.pendingPairRequests.set(tokenHash, pending);
     const targets = this.registry.get(target);
@@ -700,6 +746,57 @@ export class MeshRelay {
       this.sendError(conn, "relay.not_addressed", "pair.approve must be sent by the target node");
       return;
     }
+    const approverPublicKey = asString(message, "approver_public_key")!;
+    const approvalSignature = asString(message, "signature")!;
+    const operatorId = asString(message, "operator_id");
+    const operatorPublicKey = asString(message, "operator_public_key");
+    const operatorSignature = asString(message, "operator_signature");
+    if (!operatorId || !operatorPublicKey || !operatorSignature) {
+      this.sendError(conn, "relay.operator_signature_required", "pair.approve must carry an operator authorization");
+      return;
+    }
+    const signedBody = {
+      workspace_id: workspaceId,
+      requester_node_id: requester,
+      target_node_id: target,
+      token_hash: tokenHash,
+      request_nonce: requestNonce,
+      nonce: message.nonce,
+      issued_at: message.issued_at,
+      expires_at: message.expires_at,
+      approver_public_key: approverPublicKey,
+      operator_id: operatorId,
+      operator_public_key: operatorPublicKey,
+      operator_signature: operatorSignature,
+    };
+    if (!this.verifyNodeFrame(
+      { type: "pair.approve", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
+      approvalSignature,
+      approverPublicKey,
+      target,
+    )) {
+      this.sendError(conn, "relay.signature_invalid", "pair.approve node signature is invalid");
+      return;
+    }
+    const operator = verifyPairingOperatorSignature({
+      binding: {
+        role: "approve",
+        workspace_id: workspaceId,
+        requester_node_id: requester,
+        target_node_id: target,
+        token_hash: tokenHash,
+        nonce: message.nonce as string,
+        expires_at: message.expires_at as string,
+        request_nonce: requestNonce,
+        operator_id: operatorId,
+        operator_public_key: operatorPublicKey,
+      },
+      signature: operatorSignature,
+    });
+    if (!operator.ok) {
+      this.sendError(conn, operator.code, operator.detail);
+      return;
+    }
     const pending = this.pendingPairRequests.get(tokenHash);
     if (!pending) {
       this.sendError(conn, "relay.pairing_expired", "no pending pairing request for this token");
@@ -710,6 +807,26 @@ export class MeshRelay {
       this.sendError(conn, "relay.not_addressed", "pair.approve does not match the pending request binding");
       return;
     }
+    // A complete, operator-signed pairing record pins both operator keys for the
+    // workspace (first-use). Only these pinned keys may authorize a later
+    // federation-wide revocation in this workspace.
+    const requesterKey = this.state.recordOperatorKey(
+      workspaceId,
+      pending.requester_operator_id,
+      pending.requester_operator_public_key,
+    );
+    const targetKey = this.state.recordOperatorKey(workspaceId, operatorId, operatorPublicKey);
+    if (requesterKey.conflict || targetKey.conflict) {
+      this.sendError(conn, "relay.operator_not_authorized", "workspace operator registry is full");
+      return;
+    }
+    this.log({
+      ts: isoNow(now),
+      event: "relay.operator.registry",
+      workspace_id: workspaceId,
+      requester_operator_recorded: requesterKey.recorded,
+      target_operator_recorded: targetKey.recorded,
+    });
     const requesters = this.registry.get(requester);
     if (!requesters || requesters.size === 0) {
       this.sendError(conn, "relay.peer_unavailable", "requesting node is not connected; approval was not consumed");
@@ -725,6 +842,30 @@ export class MeshRelay {
       request_nonce: requestNonce,
     });
     this.log({ ts: isoNow(now), event: "relay.pair.approve.forwarded", requester, target });
+  }
+
+  private refuseMembershipAction(
+    conn: Conn,
+    code: string,
+    detail: string,
+    context: { workspaceId?: string | null; targetNodeId?: string | null },
+  ): void {
+    this.state.recordRefusal({
+      at: isoNow(this.clock()),
+      code,
+      workspace_id: context.workspaceId ?? null,
+      target_node_id: context.targetNodeId ?? null,
+      by_node_id: conn.nodeId,
+    });
+    this.log({
+      ts: isoNow(this.clock()),
+      event: "relay.membership.refused",
+      code,
+      workspace_id: context.workspaceId ?? null,
+      target_node_id: context.targetNodeId ?? null,
+      by_node_id: conn.nodeId,
+    });
+    this.sendError(conn, code, detail);
   }
 
   private handleRevoke(conn: Conn, message: Record<string, unknown>, now: number): void {
@@ -753,6 +894,8 @@ export class MeshRelay {
       this.sendError(conn, "relay.invalid_message", "federation.revoke has no signer key");
       return;
     }
+    // Step 1: the authenticated node's own signature over the whole revocation
+    // (including the operator fields). This proves *who sent it*, never authority.
     try {
       if (nodeIdFromPublicKeyB64(byPublicKey) !== by) {
         this.sendError(conn, "relay.not_addressed", "federation.revoke signer key does not match by_node_id");
@@ -771,7 +914,82 @@ export class MeshRelay {
       this.sendError(conn, "relay.invalid_message", "federation.revoke signer key is invalid");
       return;
     }
-    const changed = this.state.revoke(revoked);
+    // Step 2: operator authorization. A node key alone is never enough.
+    const scope = revocation.operator_scope;
+    const operatorSignature = revocation.operator_signature;
+    if (!isRecord(scope) || !isRecord(operatorSignature)) {
+      this.refuseMembershipAction(
+        conn,
+        "relay.operator_signature_required",
+        "federation.revoke needs an operator-signed scope; a node key cannot revoke a peer",
+        { workspaceId, targetNodeId: revoked },
+      );
+      return;
+    }
+    if (conn.workspaceId && conn.workspaceId !== workspaceId) {
+      this.refuseMembershipAction(conn, "relay.workspace_mismatch", "revocation workspace does not match the connection", {
+        workspaceId,
+        targetNodeId: revoked,
+      });
+      return;
+    }
+    if ((scope as Record<string, unknown>).generation !== generation) {
+      this.refuseMembershipAction(conn, "relay.operator_scope_invalid", "scope generation differs from the revocation generation", {
+        workspaceId,
+        targetNodeId: revoked,
+      });
+      return;
+    }
+    const nonce = (scope as Record<string, unknown>).nonce;
+    if (typeof nonce === "string") {
+      const nonceKey = `${workspaceId}|${nonce}`;
+      if (this.seenOperatorNonces.has(nonceKey)) {
+        this.refuseMembershipAction(conn, "relay.operator_nonce_replayed", "operator scope nonce was already used", {
+          workspaceId,
+          targetNodeId: revoked,
+        });
+        return;
+      }
+    }
+    const operator = verifyOperatorScopeSignature({
+      scope,
+      signature: operatorSignature,
+      expected: { workspaceId, targetNodeId: revoked, action: "revoke" },
+      now,
+      minGeneration: this.state.highWaterFor(workspaceId),
+    });
+    if (!operator.ok) {
+      const detail = operator.code === "relay.revocation_stale"
+        ? `generation ${generation} is not above the workspace high-water mark ${this.state.highWaterFor(workspaceId)}`
+        : operator.detail;
+      this.refuseMembershipAction(conn, operator.code, detail, { workspaceId, targetNodeId: revoked });
+      return;
+    }
+    if (!this.state.isOperatorAuthorized(workspaceId, operator.operator_public_key)) {
+      this.refuseMembershipAction(
+        conn,
+        "relay.operator_not_authorized",
+        "operator key is not pinned for this workspace (learned from signed pairing records)",
+        { workspaceId, targetNodeId: revoked },
+      );
+      return;
+    }
+    const applied = this.state.applyRevocation({ workspaceId, nodeId: revoked, generation: generation as number });
+    if (!applied.ok) {
+      const code = applied.code === "relay.revocation_stale" ? applied.code : "relay.operator_scope_invalid";
+      this.refuseMembershipAction(conn, code, "revocation generation was rejected", {
+        workspaceId,
+        targetNodeId: revoked,
+      });
+      return;
+    }
+    if (typeof nonce === "string") {
+      this.seenOperatorNonces.set(`${workspaceId}|${nonce}`, now);
+      if (this.seenOperatorNonces.size > 4096) {
+        const oldest = this.seenOperatorNonces.keys().next().value;
+        if (oldest !== undefined) this.seenOperatorNonces.delete(oldest);
+      }
+    }
     const snapshot = this.snapshot();
     for (const conn2 of [...this.connections.values()]) {
       if (conn2.nodeId) this.send(conn2, message);
@@ -789,7 +1007,8 @@ export class MeshRelay {
       event: "relay.revoked",
       revoked_node_id: revoked,
       by_node_id: by,
-      changed,
+      changed: applied.changed,
+      operator_id: operator.operator_id,
       generation: this.state.generation,
       digest: snapshot.digest,
     });

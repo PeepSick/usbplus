@@ -14,11 +14,13 @@
  * wrong relay), peer authorization fails closed.
  */
 import {
+  FEDERATION_OPERATOR_SCOPE_MAX_AGE_MS,
   FEDERATION_PROTOCOL_VERSION,
   FEDERATION_WORKSPACE_RE,
   type FederationErrorCode,
   type FederationRevokeMessage,
   type FederationUnpairMessage,
+  type OperatorScope,
   type RelayRevocationSnapshot,
   type SignedRevocation,
 } from "./protocol.js";
@@ -31,14 +33,26 @@ import {
   type NodeIdentity,
 } from "./identity.js";
 import {
+  createOperatorScope,
+  operatorIdFromPublicKeyB64,
+  signOperatorPayload,
+  signOperatorScope,
+  verifyOperatorPayload,
+  verifyOperatorScope,
+  type OperatorIdentity,
+} from "./operator.js";
+import {
   isRevoked,
+  localHighWater,
   markPeerRevoked,
+  type FederationDistrustRecord,
   type FederationRevocationRecord,
   type FederationStateFile,
   type StoredRelayRevocation,
 } from "./state.js";
 
 export const REVOCATION_SCHEMA = "usb-mesh-federation-revocation/v1";
+export const DISTRUST_SCHEMA = "usb-mesh-federation-distrust/v1";
 
 export function revocationPayload(revocation: SignedRevocation): Record<string, unknown> {
   return {
@@ -50,13 +64,28 @@ export function revocationPayload(revocation: SignedRevocation): Record<string, 
 
 export function createRevocation(options: {
   identity: NodeIdentity;
+  operator: OperatorIdentity;
   targetNodeId: string;
   workspaceId: string;
   reason: string;
   generation: number;
   now?: number;
+  scopeTtlMs?: number;
+  scopeNonce?: string;
 }): FederationRevocationRecord {
   const now = options.now ?? Date.now();
+  if (options.operator.operator_id === options.identity.node_id) {
+    throw new Error("operator identity must be distinct from the node identity");
+  }
+  const scope = createOperatorScope({
+    workspaceId: options.workspaceId,
+    targetNodeId: options.targetNodeId,
+    action: "revoke",
+    generation: options.generation,
+    now,
+    ttlMs: options.scopeTtlMs,
+    nonce: options.scopeNonce,
+  });
   const unsigned: SignedRevocation = {
     schema: REVOCATION_SCHEMA,
     workspace_id: options.workspaceId,
@@ -66,6 +95,8 @@ export function createRevocation(options: {
     reason: options.reason.slice(0, 500),
     revoked_at: new Date(now).toISOString(),
     generation: options.generation,
+    operator_scope: scope,
+    operator_signature: signOperatorScope(options.operator, scope),
   };
   return {
     node_id: options.targetNodeId,
@@ -75,6 +106,8 @@ export function createRevocation(options: {
     reason: unsigned.reason,
     revoked_at: unsigned.revoked_at,
     generation: unsigned.generation,
+    operator_scope: unsigned.operator_scope,
+    operator_signature: unsigned.operator_signature,
     signature: {
       alg: "Ed25519",
       key_id: options.identity.key_id,
@@ -93,6 +126,8 @@ export function revocationRecordToSigned(record: FederationRevocationRecord): Si
     reason: record.reason,
     revoked_at: record.revoked_at,
     generation: record.generation,
+    operator_scope: record.operator_scope,
+    operator_signature: record.operator_signature,
   };
 }
 
@@ -100,7 +135,11 @@ export function verifyRevocationRecord(options: {
   revocation: FederationRevocationRecord;
   now?: number;
   maxAgeMs?: number;
-}): { ok: true } | { ok: false; code: FederationErrorCode; detail: string } {
+  /** Reject an operator-signed revocation at/below the local high-water mark. */
+  minGeneration?: number;
+  /** Pinned-operator decision; when omitted the caller must check the result. */
+  isOperatorAuthorized?: (operatorPublicKey: string, workspaceId: string) => boolean;
+}): { ok: true; operator_id: string; operator_public_key: string } | { ok: false; code: FederationErrorCode; detail: string } {
   const record = options.revocation;
   const now = options.now ?? Date.now();
   const maxAgeMs = options.maxAgeMs ?? 24 * 60 * 60_000;
@@ -132,7 +171,28 @@ export function verifyRevocationRecord(options: {
   if (!verifyNodePayload(revocationPayload(revocationRecordToSigned(record)), record.signature.value, record.by_public_key)) {
     return { ok: false, code: "federation_signature_invalid", detail: "revocation signature is invalid" };
   }
-  return { ok: true };
+  // A node key is necessary but never sufficient: the *operator* key must
+  // authorize the workspace/target/action/generation within a freshness window.
+  const operator = verifyOperatorScope({
+    scope: record.operator_scope,
+    signature: record.operator_signature,
+    expected: { workspaceId: record.workspace_id, targetNodeId: record.node_id, action: "revoke" },
+    now,
+    maxAgeMs: FEDERATION_OPERATOR_SCOPE_MAX_AGE_MS,
+    minGeneration: options.minGeneration,
+  });
+  if (!operator.ok) return { ok: false, code: operator.code, detail: operator.detail };
+  if (operator.operator_id === record.by_node_id) {
+    return { ok: false, code: "federation_operator_not_authorized", detail: "operator id cannot be a node id" };
+  }
+  if (options.isOperatorAuthorized && !options.isOperatorAuthorized(operator.operator_public_key, record.workspace_id)) {
+    return {
+      ok: false,
+      code: "federation_operator_not_authorized",
+      detail: "operator key is not pinned for this workspace",
+    };
+  }
+  return { ok: true, operator_id: operator.operator_id, operator_public_key: operator.operator_public_key };
 }
 
 /**
@@ -149,6 +209,7 @@ export function applyRevocation(
     state.revocations.push(record);
     state.revocation_generation = Math.max(state.revocation_generation, record.generation);
   }
+  state.revocation_high_water = Math.max(state.revocation_high_water, record.generation);
   const self = record.node_id === state.node_id;
   if (self) {
     state.state = "REVOKED";
@@ -162,7 +223,7 @@ export function applyRevocation(
 export function localRevocationGeneration(state: FederationStateFile): number {
   let generation = state.revocation_generation;
   for (const entry of state.revocations) generation = Math.max(generation, entry.generation);
-  return generation;
+  return Math.max(generation, localHighWater(state));
 }
 
 /** The payload the relay signs for a freshness snapshot. */
@@ -212,6 +273,71 @@ export function relaySnapshotFromStored(snapshot: StoredRelayRevocation): RelayR
     signature: snapshot.signature,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Local distrust (never broadcast)                                    */
+/* ------------------------------------------------------------------ */
+
+export function distrustPayload(record: Omit<FederationDistrustRecord, "signature">): Record<string, unknown> {
+  return {
+    type: "federation.distrust",
+    protocol_version: FEDERATION_PROTOCOL_VERSION,
+    schema: DISTRUST_SCHEMA,
+    workspace_id: record.workspace_id,
+    target_node_id: record.node_id,
+    reason: record.reason,
+    created_at: record.created_at,
+    operator_id: record.by_operator_id,
+    operator_public_key: record.operator_public_key,
+  };
+}
+
+/**
+ * `federation distrust <node>`: local operator decision. The record is signed by
+ * the local operator key and persisted, but **never sent anywhere**. It stops
+ * local authorization/receiving from that peer and does not touch the peer's
+ * federation membership or the relay registry.
+ */
+export function createDistrustRecord(options: {
+  operator: OperatorIdentity;
+  targetNodeId: string;
+  workspaceId: string;
+  reason: string;
+  now?: number;
+}): FederationDistrustRecord {
+  const now = options.now ?? Date.now();
+  const unsigned: Omit<FederationDistrustRecord, "signature"> = {
+    node_id: options.targetNodeId,
+    workspace_id: options.workspaceId,
+    reason: options.reason.slice(0, 500),
+    created_at: new Date(now).toISOString(),
+    by_operator_id: options.operator.operator_id,
+    operator_public_key: options.operator.public_key,
+  };
+  return {
+    ...unsigned,
+    signature: signOperatorPayload(distrustPayload(unsigned), options.operator),
+  };
+}
+
+export function verifyDistrustRecord(record: FederationDistrustRecord): boolean {
+  if (record.by_operator_id !== operatorIdFromPublicKeyB64(record.operator_public_key).operator_id) {
+    return false;
+  }
+  return verifyOperatorPayload(
+    distrustPayload({
+      node_id: record.node_id,
+      workspace_id: record.workspace_id,
+      reason: record.reason,
+      created_at: record.created_at,
+      by_operator_id: record.by_operator_id,
+      operator_public_key: record.operator_public_key,
+    }),
+    record.signature,
+    record.operator_public_key,
+  );
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Unpair (membership removal, not revocation)                         */
