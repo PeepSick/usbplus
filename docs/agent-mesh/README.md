@@ -26,6 +26,7 @@ gate from the product requirements.
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
 | [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
+| [federation/](federation/README.md) | **Phase 7.0 specification** (approved direction, design only): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·

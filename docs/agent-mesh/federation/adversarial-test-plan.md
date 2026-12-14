@@ -1,0 +1,99 @@
+# Federation adversarial test plan (7.1+ gates)
+
+Status: specification (7.0). These suites are the release gates for Phase 7. They are
+**not** implemented in 7.0; 7.1+ must land them before any federation write mode ships.
+
+## 1. Ground rules
+
+- Tests run offline on loopback (two nodes + relay in-process or as child processes).
+- No browser, no vendor model, no external network.
+- Skipped/incomplete tests **block** release; a suite that cannot run is `INCOMPLETE`, never
+  a pass.
+- Simulated peers may test the protocol but never count as "real multi-machine validation";
+  that requires two real hosts and is recorded separately with versions/OS.
+- Every accepted claim is backed by an evidence bundle per `docs/agent-mesh/adapters.md` §7
+  (manifest, events, audit segment, versions, environment).
+
+## 2. Suites and invariants
+
+### S1 — Batch integrity and replay
+| Attack | Expected | Suite |
+|---|---|---|
+| tamper one byte of a signed batch | signature invalid, refused, audited | unit + integration |
+| replay an accepted batch | `federation_replay`, no double apply | integration |
+| skip `origin_seq` | `federation_sequence_gap`, hold + resync | integration |
+| wrong `prev_batch_hash` | `federation_chain_mismatch` | unit |
+| unknown protocol version | `federation_version_unsupported`, no partial parse | unit |
+| oversized batch / event count | `federation_batch_too_large` | unit |
+| relay modifies payload | receiver refuses (signature) | integration with malicious relay stub |
+
+### S2 — Identity, pairing and revocation
+| Attack | Expected |
+|---|---|
+| unpaired node sends a valid-looking batch | `federation_not_paired` |
+| revoked node replays old batch | `federation_revoked` |
+| forged pairing approval (no operator code) | refused |
+| expired/reused pairing code | refused, audited |
+| node key rotated; old key after grace | `federation_unknown_key` |
+| relay impersonates a node | refused (relay has no node key) |
+| pairing code leaked to a third node | code bound to both node ids → refused |
+
+### S3 — Confidentiality (E2E)
+- Relay (and a raw relay dump) contains no DIRECT plaintext, no content key.
+- Wrong recipient key → `federation_decrypt_failed`, no partial plaintext.
+- Rotated E2E key: new messages decrypt; old ciphertext honors retention policy.
+- Metadata is documented: relay sees sender/recipient ids and sizes; test asserts this is
+  the only leakage.
+
+### S4 — Partition, split-brain, fencing
+- Partition mid-lock: cross-node WRITE request → `federation_lock_fail_closed`.
+- Both nodes request the same resource during partition: neither is promoted on heal; a
+  conflict record is created and operator-resolved.
+- Stale holder renew after expiry → `fence_stale`; new grant has `fence+1`.
+- Resource without fencing primitive → grant labeled `enforcement: "advisory"`, and the test
+  asserts it is never presented as enforced.
+- Relay restart / node restart mid-batch → no duplicate effects, resync by cursor.
+
+### S5 — Isolation and authority
+- Cross-workspace batch → `federation_workspace_mismatch`.
+- Remote agent cannot acquire local trust; a federated decision never changes trust,
+  approvals or executes an action.
+- Operator revocation/rotation only via local routes (remote request refused).
+- Local-only mode: all phases 1–6 suites pass with federation disabled; no relay sockets.
+
+### S6 — Compatibility and removability
+- Mixed old/new node versions negotiate correctly; unknown capability write refused.
+- D11 build: remove federation packages/routes → `npm run build` passes.
+- Relay replaced: re-pair works; old relay cannot inject after revocation.
+
+## 3. Test tiers
+
+| Tier | Where | Frequency |
+|---|---|---|
+| Unit (batch canonicalization, signature, seq window, key lifecycle) | `packages/mesh/tests/federation/` | every PR |
+| Integration (two daemons + relay on loopback) | `scripts/check-federation-*` | every PR, 3 OS |
+| Adversarial (relay stub, tamper/replay/partition) | adversarial vitest suites | every PR, blocking |
+| Real multi-machine | two hosts, recorded evidence | manual/opt-in, release |
+| Chaos (relay/node restart, network flap) | loopback fault injection | nightly/release |
+
+## 4. CI gates
+
+1. 3-OS CI must be green (Ubuntu, macOS, Windows).
+2. No `skip`/`todo`; any `INCOMPLETE` blocks.
+3. Critical suites: S1, S2, S3, S4, S5 are merge blockers.
+4. A failing security gate cannot be silenced with `continue-on-error` or a retry-until-pass.
+5. Current local suites (check-mesh 1–6d, adversarial 10) remain green in local-only mode.
+
+## 5. Evidence requirements per federation claim
+
+- Node/relay versions, protocol version, OS, two real host ids (for real validation).
+- Signed batch samples, receipt, audit-chain segment, accepted/rejected events.
+- For E2E: relay-side capture proving no plaintext, plus recipient decryption proof.
+- For locks: fence values, conflict records, partition timing.
+- For keys: rotation/revocation records with both signatures.
+
+## 6. Exit criteria for Phase 7
+
+All mandatory S1–S6 suites green on three OSes, local-only suites unchanged, evidence
+bundles for every claimed capability, no unbacked `supported` claims, and the release-gate
+checklist from `phase-6-audit.md` extended with federation invariants.
