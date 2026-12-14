@@ -286,6 +286,25 @@ function iso(nowMs: number): string {
   return new Date(nowMs).toISOString();
 }
 
+/**
+ * Missing state is a fresh start; an existing but corrupt/truncated state file
+ * is NEVER treated as missing. Resetting a cursor, fence or trust high-water to
+ * zero would re-open replay/rollback paths, so it fails closed.
+ */
+function readJsonStateFile<T>(file: string, label: string): T | null {
+  if (!fs.existsSync(file)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new FederationError("federation_state_corrupt", `${label} exists but is not valid JSON`);
+  }
+  if (!isRecord(parsed)) {
+    throw new FederationError("federation_state_corrupt", `${label} is not a JSON object`);
+  }
+  return parsed as T;
+}
+
 function parseIso(value: unknown): number | null {
   if (typeof value !== "string") return null;
   const parsed = Date.parse(value);
@@ -951,7 +970,7 @@ export function writeCoordinationCheckpointConfig(stateRoot: string, checkpoint:
 }
 
 export function readCoordinationCheckpointConfig(stateRoot: string): unknown | null {
-  return readJsonFile<unknown>(coordinationPaths(stateRoot).checkpoint);
+  return readJsonStateFile<unknown>(coordinationPaths(stateRoot).checkpoint, "authority checkpoint");
 }
 
 export function coordinationEnforcementRegistrySigningPayload(
@@ -1128,7 +1147,7 @@ export function writeCoordinationEnforcementRegistryConfig(
 }
 
 export function readCoordinationEnforcementRegistryConfig(stateRoot: string): unknown | null {
-  return readJsonFile<unknown>(coordinationPaths(stateRoot).enforcementRegistry);
+  return readJsonStateFile<unknown>(coordinationPaths(stateRoot).enforcementRegistry, "enforcement registry");
 }
 
 export function writeCoordinationAuthorityLatch(stateRoot: string, workspaceId: string, now = Date.now()): string {
@@ -1193,8 +1212,11 @@ export function writeCoordinationClientState(stateRoot: string, state: Coordinat
 }
 
 export function readCoordinationClientState(stateRoot: string): CoordinationClientState | null {
-  const state = readJsonFile<CoordinationClientState>(coordinationPaths(stateRoot).clientState);
-  if (!state || state.schema !== FEDERATION_COORDINATION_CACHE_SCHEMA) return null;
+  const state = readJsonStateFile<CoordinationClientState>(coordinationPaths(stateRoot).clientState, "coordination client state");
+  if (state === null) return null;
+  if (state.schema !== FEDERATION_COORDINATION_CACHE_SCHEMA) {
+    throw new FederationError("federation_state_corrupt", "coordination client state schema is invalid");
+  }
   if (!Number.isSafeInteger(state.checkpoint_seq_high_water)) state.checkpoint_seq_high_water = 0;
   if (typeof state.checkpoint_hash !== "string") state.checkpoint_hash = null;
   return state;
@@ -1277,7 +1299,7 @@ export class CoordinationAuthority {
     this.verifyEnforcement = options.verifyEnforcement ?? null;
     this.ledgerPath = options.ledgerPath;
     ensureDir0700(path.dirname(this.ledgerPath));
-    const existing = readJsonFile<CoordinationLedger>(this.ledgerPath);
+    const existing = readJsonStateFile<CoordinationLedger>(this.ledgerPath, "authority ledger");
     if (existing) {
       if (existing.schema !== FEDERATION_COORDINATION_LEDGER_SCHEMA
         || existing.workspace_id !== options.workspaceId

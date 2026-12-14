@@ -41,6 +41,21 @@ const E2E_NONCE_SCHEMA = "usb-mesh-federation-e2e-nonces/v1";
 const DEFAULT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const NONCE_CACHE_MAX = 8192;
 
+/** Existing but corrupt E2E state must fail closed, never reset trust/nonce pins. */
+function readE2eStateFile<T>(file: string, label: string): T | null {
+  if (!fs.existsSync(file)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new FederationError("federation_state_corrupt", `${label} exists but is not valid JSON`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new FederationError("federation_state_corrupt", `${label} is not a JSON object`);
+  }
+  return parsed as T;
+}
+
 function e2eDir(stateRoot: string): string {
   return path.join(stateRoot, "federation", "e2e");
 }
@@ -300,8 +315,11 @@ export class E2eTrustStore {
   }
 
   private load(): E2eTrustFile {
-    const parsed = readJsonFile<E2eTrustFile>(this.file);
-    if (!parsed || parsed.schema !== E2E_TRUST_SCHEMA) return { schema: E2E_TRUST_SCHEMA, keys: {} };
+    const parsed = readE2eStateFile<E2eTrustFile>(this.file, "E2E trust store");
+    if (parsed === null) return { schema: E2E_TRUST_SCHEMA, keys: {} };
+    if (parsed.schema !== E2E_TRUST_SCHEMA) {
+      throw new FederationError("federation_state_corrupt", "E2E trust store schema is invalid");
+    }
     return parsed;
   }
 
@@ -362,8 +380,15 @@ export class E2eNonceRegistry {
 
   private load(): Record<string, string> {
     if (this.seen) return this.seen;
-    const parsed = readJsonFile<{ schema: string; seen: Record<string, string> }>(this.file);
-    this.seen = parsed?.schema === E2E_NONCE_SCHEMA && parsed.seen ? parsed.seen : {};
+    const parsed = readE2eStateFile<{ schema: string; seen: Record<string, string> }>(this.file, "E2E nonce registry");
+    if (parsed === null) {
+      this.seen = {};
+      return this.seen;
+    }
+    if (parsed.schema !== E2E_NONCE_SCHEMA || typeof parsed.seen !== "object" || parsed.seen === null || Array.isArray(parsed.seen)) {
+      throw new FederationError("federation_state_corrupt", "E2E nonce registry schema is invalid");
+    }
+    this.seen = parsed.seen;
     return this.seen;
   }
 

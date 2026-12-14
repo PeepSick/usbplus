@@ -145,6 +145,7 @@ export type FederationErrorCode =
   | "federation_authority_checkpoint_rollback"
   | "federation_enforcement_registry_invalid"
   | "federation_enforcement_unavailable"
+  | "federation_state_corrupt"
   | "federation_lock_authority_required"
   | "federation_lock_conflict"
   | "federation_lock_denied"
