@@ -130,11 +130,15 @@ const USAGE = `usage: usb mesh <command> [options]
 
   federation init [--relay wss://HOST:PORT] [--relay-key usb-mesh-relay:...]
           [--workspace ws_...] [--root DIR] [--json]
-                          create the persistent node key and federation state
-                          (off by default: nothing exists until this runs)
+                          create the persistent node key, the separate operator
+                          key and federation state (off by default: nothing
+                          exists until this runs)
+  federation operator-init [--workspace ws_...] [--root DIR] [--json]
+                          create only the operator identity (distinct from the
+                          node key; signs membership-affecting actions)
   federation status [--root DIR] [--json]
-                          node id, lifecycle state, peers, relay pin, revocation
-                          generation and signed revocation freshness
+                          node id, operator id, lifecycle state, peers, relay pin,
+                          revocation generation/high-water and freshness
   federation pair --workspace ws_... --peer usb-mesh-node:... [--ttl-ms N]
           [--wait-ms N] [--relay URL] [--relay-key ID] [--root DIR] [--json]
                           operator: one-time pairing code (<=10 min, single use,
@@ -142,13 +146,19 @@ const USAGE = `usage: usb mesh <command> [options]
                           peer's local approval
   federation approve --code CODE [--root DIR] [--json]
                           operator: approve a pending pairing request on this node
+  federation distrust --node usb-mesh-node:... [--reason TEXT] [--root DIR] [--json]
+                          LOCAL ONLY: stop authorizing/receiving from that peer
+                          here; nothing is broadcast and the peer's federation
+                          membership is untouched
   federation revoke --node usb-mesh-node:... [--reason TEXT] [--root DIR] [--json]
-                          operator: local revocation set + signed broadcast; the
-                          relay terminates that node's live connection
+                          FEDERATION-WIDE: requires the operator key (scope:
+                          workspace + target + action + generation + freshness +
+                          nonce). A node key alone cannot revoke a peer; the relay
+                          verifies the operator signature before applying it
   federation unpair --node usb-mesh-node:... [--reason TEXT] [--root DIR] [--json]
                           operator: remove membership without a revocation entry
   federation health [--root DIR] [--json]
-                          authenticated relay health (WSS relay.health)
+                          authenticated relay health (liveness/readiness only)
   federation up [--root DIR] [--reconnect-base-ms N] [--reconnect-max-ms N]
           [--exit-after-ms N] [--json]
                           run the federation node daemon (relay link only; local
@@ -1513,6 +1523,7 @@ async function commandFederation(flags) {
       fail("--workspace must be a ws_<ULID> id");
     }
     const key = runtime.loadOrCreateNodeIdentity(stateRoot);
+    const operator = runtime.loadOrCreateOperatorIdentity(stateRoot);
     const store = new runtime.FederationStateStore(stateRoot, key.identity.node_id);
     let state = store.load();
     let created = false;
@@ -1538,6 +1549,17 @@ async function commandFederation(flags) {
       state = result.state;
       updated = true;
     }
+    // Pin the operator public half for the workspace (public key only).
+    if (state.workspace_id && operator.identity) {
+      const pinned = store.update((current) => runtime.pinOperatorKey(current, {
+        operator_id: operator.identity.operator_id,
+        public_key: operator.identity.public_key,
+        workspace_id: current.workspace_id,
+        source_node_id: key.identity.node_id,
+        pinned_at: new Date().toISOString(),
+      }));
+      state = pinned.state;
+    }
     const body = {
       initialized: true,
       created,
@@ -1545,6 +1567,9 @@ async function commandFederation(flags) {
       node_id: key.identity.node_id,
       fingerprint: key.identity.fingerprint,
       key_file: key.file,
+      operator_id: operator.identity.operator_id,
+      operator_key_file: operator.file,
+      operator_key_created: operator.created,
       state_dir: stateRoot,
       state_file: store.file,
       workspace_id: state.workspace_id,
@@ -1558,13 +1583,56 @@ async function commandFederation(flags) {
       return;
     }
     process.stdout.write(`federation node ${body.node_id}\n`);
-    process.stdout.write(`  key      ${body.key_file} (0600, never uploaded)\n`);
+    process.stdout.write(`  key      ${body.key_file} (owner-only, never uploaded)\n`);
+    process.stdout.write(`  operator ${body.operator_id}\n`);
+    process.stdout.write(`  op key   ${body.operator_key_file} (owner-only, signs revoke/distrust)\n`);
     process.stdout.write(`  state    ${body.state}\n`);
     process.stdout.write(`  relay    ${body.relay_url ?? "unconfigured"}\n`);
     process.stdout.write(`  pin      ${body.relay_fingerprint ?? "unconfigured (connections refused until pinned)"}\n`);
     if (body.relay_fingerprint) {
       process.stdout.write("  next     usb mesh federation pair --workspace ws_... --peer usb-mesh-node:...\n");
     }
+    return;
+  }
+
+  if (action === "operator-init") {
+    if (flags.workspace !== undefined && !/^ws_[0-9A-HJKMNP-TV-Z]{26}$/.test(flags.workspace)) {
+      fail("--workspace must be a ws_<ULID> id");
+    }
+    const operator = runtime.loadOrCreateOperatorIdentity(stateRoot);
+    const store = new runtime.FederationStateStore(stateRoot);
+    const state = store.load();
+    let pinned = false;
+    if (state) {
+      const workspaceId = flags.workspace ?? state.workspace_id;
+      if (workspaceId) {
+        const result = store.update((current) => {
+          if (flags.workspace) current.workspace_id = flags.workspace;
+          return runtime.pinOperatorKey(current, {
+            operator_id: operator.identity.operator_id,
+            public_key: operator.identity.public_key,
+            workspace_id: workspaceId,
+            source_node_id: current.node_id,
+            pinned_at: new Date().toISOString(),
+          });
+        });
+        pinned = result.value === true;
+      }
+    }
+    const body = {
+      operator_id: operator.identity.operator_id,
+      fingerprint: operator.identity.fingerprint,
+      key_file: operator.file,
+      created: operator.created,
+      pinned,
+    };
+    if (flags.json) {
+      print(body, true);
+      return;
+    }
+    process.stdout.write(`federation operator ${body.operator_id}\n`);
+    process.stdout.write(`  key      ${body.key_file} (owner-only, never uploaded)\n`);
+    process.stdout.write("  note     the operator key is distinct from the node key and signs revoke/distrust\n");
     return;
   }
 
@@ -1584,7 +1652,12 @@ async function commandFederation(flags) {
         peers: [],
         pending_pairings: 0,
         revocation_generation: 0,
+        revocation_high_water: 0,
         revocations: [],
+        distrusts: [],
+        operator_id: null,
+        operator_key_file: null,
+        operator_keys: [],
         revocation_freshness: {
           verified: false,
           code: null,
@@ -1610,12 +1683,17 @@ async function commandFederation(flags) {
     }
     process.stdout.write(`federation node ${status.node_id}\n`);
     process.stdout.write(`  state    ${status.state}\n`);
+    process.stdout.write(`  operator ${status.operator_id ?? "none (run usb mesh federation operator-init)"}\n`);
     process.stdout.write(`  workspace ${status.workspace_id ?? "unbound"}\n`);
     process.stdout.write(`  relay    ${status.relay_url ?? "unconfigured"} ${status.relay_fingerprint ?? ""}\n`);
-    process.stdout.write(`  revocations ${status.revocations.length} (generation ${status.revocation_generation})\n`);
+    process.stdout.write(`  revocations ${status.revocations.length} (generation ${status.revocation_generation}, high-water ${status.revocation_high_water})\n`);
+    process.stdout.write(`  distrusts ${status.distrusts.length} (local-only; never broadcast)\n`);
     process.stdout.write(`  freshness ${status.revocation_freshness.verified ? "verified" : `FAIL-CLOSED (${status.revocation_freshness.code})`}\n`);
     for (const peer of status.peers) {
       process.stdout.write(`  peer     ${peer.node_id} ${peer.state} workspace=${peer.workspace_id}\n`);
+    }
+    for (const entry of status.distrusts) {
+      process.stdout.write(`  distrusted ${entry.node_id} (${entry.reason})\n`);
     }
     if (status.last_refusal) {
       process.stdout.write(`  refused  ${status.last_refusal.code} (${status.last_refusal.message_type})\n`);
@@ -1676,6 +1754,20 @@ async function commandFederation(flags) {
     return;
   }
 
+  if (action === "distrust") {
+    if (!flags.node) fail("federation distrust needs --node usb-mesh-node:...");
+    const node = openFederationNode(runtime, flags);
+    const result = node.distrust({ nodeId: flags.node, reason: flags.reason });
+    if (flags.json) {
+      print(result, true);
+      return;
+    }
+    process.stdout.write(`distrusted ${result.distrusted_node_id} locally (operator ${result.operator_id})\n`);
+    process.stdout.write("  local-only: nothing was broadcast; the peer's federation membership is unchanged\n");
+    process.stdout.write("  this node now refuses to authorize or receive from that peer, across restarts\n");
+    return;
+  }
+
   if (action === "revoke") {
     if (!flags.node) fail("federation revoke needs --node usb-mesh-node:...");
     const node = openFederationNode(runtime, flags);
@@ -1684,9 +1776,10 @@ async function commandFederation(flags) {
       print(result, true);
       return;
     }
-    process.stdout.write(`revoked ${result.revoked_node_id} (generation ${result.generation})\n`);
-    process.stdout.write(`  broadcast ${result.broadcast}\n`);
-    process.stdout.write("  local refusal is authoritative even when the relay is unreachable\n");
+    process.stdout.write(`revoked ${result.revoked_node_id} (generation ${result.generation}, operator ${result.operator_id})\n`);
+    process.stdout.write(`  broadcast ${result.broadcast}${result.refusal_code ? ` (${result.refusal_code})` : ""}\n`);
+    process.stdout.write("  federation-wide: the relay accepted it only after verifying the operator-signed scope\n");
+    process.stdout.write("  a node key alone cannot revoke a peer; use `federation distrust` for a local-only refusal\n");
     return;
   }
 
@@ -1710,12 +1803,8 @@ async function commandFederation(flags) {
       print(health, true);
       return;
     }
-    process.stdout.write(`relay ${health.relay_id} ${health.status}\n`);
-    process.stdout.write(`  tls        ${health.tls_version ?? "unknown"}\n`);
-    process.stdout.write(`  nodes      ${health.nodes} (${health.connections} connections)\n`);
-    process.stdout.write(`  revoked    ${health.revoked_nodes} (generation ${health.revocation_generation})\n`);
-    process.stdout.write(`  pairing TTL ${Math.floor(health.pairing_ttl_ms / 1000)}s\n`);
-    process.stdout.write(`  forwarding ${health.store_and_forward}\n`);
+    process.stdout.write(`relay ${health.status}${health.ok ? " (ok)" : ""} protocol=${health.protocol_version}\n`);
+    process.stdout.write("  only liveness/readiness is exposed; no node ids, counts, keys or dependency versions\n");
     return;
   }
 
@@ -1750,7 +1839,7 @@ async function commandFederation(flags) {
     return;
   }
 
-  fail(`unknown federation command ${action || "(missing)"}; expected init|status|pair|approve|revoke|unpair|health|up`);
+  fail(`unknown federation command ${action || "(missing)"}; expected init|operator-init|status|pair|approve|distrust|revoke|unpair|health|up`);
 }
 
 async function main() {

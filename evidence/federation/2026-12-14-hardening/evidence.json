@@ -1,0 +1,104 @@
+{
+  "schema": "usb-mesh-federation-hardening-evidence/v1",
+  "recorded_at": "2026-12-14T04:07:18.563Z",
+  "environment": {
+    "platform": "win32",
+    "os_release": "Windows_NT 10.0.26300",
+    "arch": "x64",
+    "node": "v24.15.0"
+  },
+  "topology": {
+    "kind": "same_host_loopback",
+    "physical_multimachine": false,
+    "transport": "wss",
+    "tls": "TLSv1.3",
+    "label": "same-host loopback with real relay + real node daemon processes; NOT physical multi-machine validation"
+  },
+  "scope": {
+    "phase": "7.1-hardening",
+    "protocol_version": "usb-mesh-federation/v1",
+    "relay_protocol_version": "usb-mesh-relay/v1",
+    "event_replication_7_2": false,
+    "cross_node_locks_tasks_7_3": false,
+    "note": "additive hardening on top of merged 7.1; 7.2/7.3 not started"
+  },
+  "operator": {
+    "separate_key_file": true,
+    "distinct_public_key": true,
+    "created_by_init": true,
+    "persists_across_processes": true,
+    "operator_id_prefix": "usb-mesh-operator:",
+    "signs_revocation": true,
+    "signs_distrust": true
+  },
+  "revocation": {
+    "operator_signed_applied": true,
+    "node_key_only_refused": true,
+    "tampered_operator_signature_refused": true,
+    "unpinned_operator_refused": true,
+    "wrong_workspace_refused": true,
+    "wrong_target_refused": true,
+    "wrong_action_refused": true,
+    "expired_scope_refused": true,
+    "replayed_nonce_refused": true,
+    "stale_generation_refused": true,
+    "refusal_codes": [
+      "relay.operator_signature_required",
+      "relay.operator_signature_invalid",
+      "relay.operator_not_authorized",
+      "relay.workspace_mismatch",
+      "relay.operator_scope_invalid",
+      "relay.operator_scope_invalid",
+      "relay.operator_scope_invalid",
+      "relay.revocation_stale",
+      "relay.operator_nonce_replayed"
+    ],
+    "target_still_connected": true,
+    "relay_recorded_refusals": true,
+    "revoked_only_expected_target": true
+  },
+  "distrust": {
+    "local_only": true,
+    "broadcast": "none",
+    "peer_membership_unaffected": true,
+    "authorization_refused_code": "federation_distrusted",
+    "receive_refused": true,
+    "persists_locally": true
+  },
+  "high_water": {
+    "relay_persisted_across_restart": true,
+    "node_persisted_across_restart": true,
+    "rollback_fail_closed": true,
+    "rollback_code": "federation_revocation_stale",
+    "restored_snapshot_verified": true,
+    "stale_frame_refused": true
+  },
+  "health": {
+    "minimal": true,
+    "fields": [
+      "ok",
+      "protocol_version",
+      "status"
+    ],
+    "http_no_ids_or_counts": true,
+    "wss_no_ids_or_counts": true,
+    "no_key_material": true
+  },
+  "key_permissions": {
+    "platform": "win32",
+    "windows_acl_verified": true,
+    "principals_only_current_user": true,
+    "inherited_entries_after_hardening": 0,
+    "weak_acl_refused": true
+  },
+  "secrets": {
+    "private_keys_in_logs": false,
+    "private_keys_in_status": false,
+    "private_keys_in_evidence": false,
+    "pairing_tokens_in_evidence": false
+  },
+  "checks": {
+    "total": 39,
+    "failed": 0
+  }
+}

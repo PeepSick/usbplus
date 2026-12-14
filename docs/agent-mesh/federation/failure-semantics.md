@@ -100,3 +100,24 @@ No local feature depends on the relay; the daemon never blocks local operations 
 Every failure maps to a stable code (`protocol.md` §8), an audit entry, and a Command Center
 state (node DEGRADED, gap, conflict, lock fail-closed, revocation). The UI never shows
 "connected" when the relay link is down or the chain is unverified.
+
+## 9. Hardening failure semantics (7.1-hardening, appended)
+
+These are additive to 7.1; 7.2/7.3 behavior is still unimplemented.
+
+| Failure | Node behavior | Relay behavior |
+|---|---|---|
+| Operator signature missing on `federation.revoke` | local revocation record is written (defense in depth) but the global action reports `broadcast: refused` with the relay code | refuses `relay.operator_signature_required`; no revoked-set write; refusal persisted in `relay.json.refusals` |
+| Operator signature invalid / operator key not pinned | frame refused (`operator_signature_invalid` / `operator_not_authorized`) | same, no state change |
+| Scope mismatch (workspace/target/action) or expired scope | refused | `relay.workspace_mismatch` or `relay.operator_scope_invalid`, no state change |
+| Replayed operator nonce | refused | `relay.operator_nonce_replayed`, no state change |
+| Revocation generation ? high-water | local high-water never lowered; stale frame refused | `relay.revocation_stale`, no revoked-set write |
+| Relay restored from an older `relay.json` (rolled-back snapshot generation) | freshness fails closed with `federation_revocation_stale`; the node keeps its own high-water and refuses federated authorization until a snapshot ? high-water is presented | serves whatever generation it has; it does not lower anything implicitly |
+| Relay state file lost/reset | nodes with a prior high-water fail closed; operators must restore relay state or explicitly re-establish authority | starts at generation 0 (new installation semantics) |
+| Operator key unavailable | `federation revoke`/`distrust` fail with `federation_operator_required`; pairing fails the same way; transport/pairing frames already pinned still authorize | unaffected |
+| Local distrust | authorization returns `federation_distrusted`; inbound pairing/revoke/unpair frames from that peer are recorded and refused; peer record is left intact | unaffected and unaware (nothing is sent) |
+| Windows ACL cannot be applied/verified | key creation/load fails with `federation_node_key_permissions` (fail closed) | n/a (relay key is not in this scope) |
+
+Fail-closed rule of thumb: a missing, malformed, stale, rolled-back or unpinned operator
+statement never becomes "trusted"; it becomes a refusal that is visible locally (status/log)
+and, for relay actions, durably recorded.

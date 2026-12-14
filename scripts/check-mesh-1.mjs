@@ -261,6 +261,7 @@ async function main() {
       && clientA.welcome.session_id !== clientB.welcome.session_id,
   );
 
+  const heartbeatIssuedAt = Date.now();
   const heartbeatA = await clientA.heartbeat("ONLINE");
   const heartbeatB = await clientB.heartbeat("ONLINE");
   check(
@@ -273,7 +274,7 @@ async function main() {
   check(
     "heartbeat lease is daemon-computed: last heartbeat + TTL",
     heartbeatA.ttl_s === 0.9
-      && Date.parse(heartbeatA.lease_expires_at) > Date.now()
+      && Date.parse(heartbeatA.lease_expires_at) > heartbeatIssuedAt
       && Date.parse(heartbeatA.lease_expires_at) <= Date.now() + 5000,
     JSON.stringify(heartbeatA),
   );

@@ -24,6 +24,7 @@ import { canonicalJson } from "../protocol/canonical.js";
 import { encodeBase32 } from "../protocol/ids.js";
 import { atomicWriteFile0600, readJsonFile } from "../store/fsutil.js";
 import { ensureFederationDir, nodeKeyPath } from "./paths.js";
+import { assertPrivateKeyPermissions, hardenPrivateKeyFile, inspectPrivateKeyPermissions } from "./keyfile.js";
 
 export const NODE_KEY_SCHEMA = "usb-mesh-federation-node-key/v1";
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -147,16 +148,9 @@ export function nodeIdentityFromFile(file: NodeKeyFile): NodeIdentity {
   return identity;
 }
 
-/** POSIX owner-only check; Windows modes are documented as best-effort. */
+/** POSIX owner-only mode and Windows owner-only ACL; see keyfile.ts. */
 function assertOwnerOnly(file: string): void {
-  if (process.platform === "win32") return;
-  const stat = fs.statSync(file);
-  if ((stat.mode & 0o077) !== 0) {
-    throw new FederationError(
-      "federation_node_key_permissions",
-      `node key ${file} is group/world accessible (mode ${(stat.mode & 0o777).toString(8)}); run: chmod 600 <file>`,
-    );
-  }
+  assertPrivateKeyPermissions(file);
 }
 
 export function loadNodeIdentity(stateRoot: string): NodeIdentity | null {
@@ -166,6 +160,13 @@ export function loadNodeIdentity(stateRoot: string): NodeIdentity | null {
   const parsed = readJsonFile<NodeKeyFile>(file);
   if (!parsed) throw new FederationError("federation_node_key_invalid", "node key file is not valid JSON");
   return nodeIdentityFromFile(parsed);
+}
+
+/** Diagnostics for status/evidence: never returns key material. */
+export function nodeKeyPermissionReport(stateRoot: string): ReturnType<typeof inspectPrivateKeyPermissions> | null {
+  const file = nodeKeyPath(stateRoot);
+  if (!fs.existsSync(file)) return null;
+  return inspectPrivateKeyPermissions(file);
 }
 
 export interface LoadOrCreateNodeIdentityResult {
@@ -181,7 +182,7 @@ export function loadOrCreateNodeIdentity(stateRoot: string): LoadOrCreateNodeIde
   const identity = generateNodeIdentity();
   const file = nodeIdentityToFile(identity);
   atomicWriteFile0600(nodeKeyPath(stateRoot), `${JSON.stringify(file, null, 2)}\n`);
-  assertOwnerOnly(nodeKeyPath(stateRoot));
+  hardenPrivateKeyFile(nodeKeyPath(stateRoot));
   return { identity, created: true, file: nodeKeyPath(stateRoot) };
 }
 

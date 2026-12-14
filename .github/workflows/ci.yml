@@ -267,6 +267,17 @@ jobs:
         # default; phases 1-6 suites stay local-only. 7.2/7.3 are not started.
         run: node scripts/check-federation-7.1.mjs
 
+      - name: Agent Mesh federation HARDENING (phase 7.1 operator authority + key ACLs)
+        # Additive security hardening on the merged 7.1 relay/federation:
+        # operator identity distinct from the node key, operator-signed
+        # federation-wide revocation with a scoped/freshness/nonce-checked
+        # signature verified by the relay, local-only distrust, durable
+        # per-workspace generation high-water marks with rollback fail-closed,
+        # minimal GET /health, POSIX 0600 + Windows icacls-verified owner-only
+        # key ACLs, and cross-node DoS refusal. Real relay + node daemons on
+        # loopback; no skips on the three-OS matrix. 7.2/7.3 not started.
+        run: node scripts/check-federation-7.1-hardening.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

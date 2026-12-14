@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Phase 7.1 — federation relay, node identity, operator pairing and revocation.
+ * Phase 7.1 â€” federation relay, node identity, operator pairing and revocation.
  *
  * Offline, loopback-only, 3-OS safe. It starts a real self-hosted relay child
  * process (TLS 1.3) and two/three real `usb mesh federation` node daemons, then
@@ -58,7 +58,7 @@ function check(name, ok, detail = "") {
     console.log(`ok   ${name}`);
   } else {
     failures.push(name);
-    console.log(`FAIL ${name}${detail ? ` — ${detail}` : ""}`);
+    console.log(`FAIL ${name}${detail ? ` â€” ${detail}` : ""}`);
   }
 }
 
@@ -260,6 +260,24 @@ function relayHealth(nodeRoot) {
     "federation", "health", "--root", nodeRoot, "--tls-ca", certPath, "--json",
   ]);
   return { result, body: result.status === 0 ? JSON.parse(result.stdout) : null };
+}
+
+/** Durable relay state (revoked set, generation, high-water, operators). */
+function relayState(relay) {
+  try {
+    return readJson(path.join(relay.stateDir, "relay.json"));
+  } catch {
+    return null;
+  }
+}
+
+function isMinimalHealth(body) {
+  if (!body || typeof body !== "object") return false;
+  const keys = Object.keys(body).sort();
+  const allowed = ["ok", "protocol_version", "status", "type"];
+  return keys.every((key) => allowed.includes(key))
+    && body.ok === true && body.status === "ok"
+    && typeof body.protocol_version === "string";
 }
 
 async function pairStart(aRoot, bId, extra = []) {
@@ -604,11 +622,13 @@ async function main() {
   await waitConnected(nodeC);
   check("two real node daemons complete the relay handshake", true);
   check(
-    "relay health reports both registered node identities over TLS 1.3",
+    "relay health exposes only liveness/readiness (no ids, counts, keys or dependency versions)",
     (() => {
       const { body } = relayHealth(nodeA);
-      return body?.status === "ok" && body.nodes >= 2 && body.tls_version === "TLSv1.3"
-        && body.store_and_forward === "off";
+      const text = JSON.stringify(body ?? {});
+      return isMinimalHealth(body)
+        && !/usb-mesh-(node|relay):/.test(text)
+        && !/nodes|connections|revoked|tls_version|limits|relay_id|uptime/i.test(text);
     })(),
   );
 
@@ -653,11 +673,8 @@ async function main() {
       && !fs.readFileSync(path.join(nodeB, "federation", "state.json"), "utf8").includes(firstPair.code),
   );
   check(
-    "the relay registry holds both paired node ids after pairing",
-    (() => {
-      const { body } = relayHealth(nodeA);
-      return body?.nodes >= 2;
-    })(),
+    "both paired nodes stay connected to the relay after pairing",
+    status(nodeA).runtime?.connected === true && status(nodeB).runtime?.connected === true,
   );
   const reused = await approve(nodeB, firstPair.code);
   check(
@@ -673,8 +690,8 @@ async function main() {
   );
   const cHealth = relayHealth(nodeC);
   check(
-    "the relay registry is not membership: C is connected but still UNPAIRED",
-    cHealth.body?.nodes >= 3 && status(nodeC).state === "UNPAIRED",
+    "the relay registry is not membership: C is connected but still UNPAIRED and health leaks no counts",
+    isMinimalHealth(cHealth.body) && status(nodeC).state === "UNPAIRED" && status(nodeC).peers.length === 0,
   );
   const cApprove = await approve(nodeC, firstPair.code);
   check(
@@ -794,10 +811,12 @@ async function main() {
     `${refusedReconnect.result.status} ${refusedReconnect.result.stderr}`,
   );
   check(
-    "the relay's revoked set and generation reflect the revocation",
+    "the relay's durable state reflects the operator-signed revocation and high-water mark",
     (() => {
-      const { body } = relayHealth(nodeA);
-      return body?.revoked_nodes === 1 && body?.revocation_generation >= 1;
+      const state = relayState(relayRestarted);
+      return Array.isArray(state?.revoked_nodes) && state.revoked_nodes.includes(bId)
+        && state.revocation_generation >= 1
+        && (state.revocation_high_water?.[WORKSPACE] ?? 0) >= 1;
     })(),
   );
 
@@ -830,7 +849,13 @@ async function main() {
   );
   check(
     "the relay keeps refusing the revoked node after its own restart",
-    relayHealth(nodeA).body?.revoked_nodes === 1,
+    (() => {
+      const state = relayState(relay3);
+      const refused = relayHealth(nodeB);
+      return state?.revoked_nodes?.includes(bId)
+        && refused.result.status !== 0
+        && refused.result.stderr.includes("federation_revoked");
+    })(),
   );
   await stopChild(daemonA3.child);
 
@@ -1044,7 +1069,14 @@ async function main() {
   // --- 9. raw relay attack surface -------------------------------------
   const identityA = mesh.loadNodeIdentity(nodeA);
   const identityC = mesh.loadNodeIdentity(nodeC);
-  const rawSpoof = await RawClient.connect(relay3.url);
+  // Dedicated relay for raw handshake probes: no live node daemons reconnecting
+  // on the same identity while we exercise rejected handshakes.
+  const rawRelay = await startRelay({
+    stateDir: path.join(sandbox, "relay-raw"),
+    maxConnections: 32,
+    structuredLogs: true,
+  });
+  const rawSpoof = await RawClient.connect(rawRelay.url);
   const spoofChallenge = await rawSpoof.next((message) => message.type === "relay.challenge");
   rawSpoof.send(buildHello(identityC, spoofChallenge, {
     node_id: identityA.node_id,
@@ -1058,12 +1090,12 @@ async function main() {
   );
   rawSpoof.close();
 
-  const rawReplay1 = await RawClient.connect(relay3.url);
+  const rawReplay1 = await RawClient.connect(rawRelay.url);
   const challenge1 = await rawReplay1.next((message) => message.type === "relay.challenge");
   const hello1 = buildHello(identityA, challenge1);
   rawReplay1.send(hello1);
   await rawReplay1.next((message) => message.type === "relay.ready");
-  const rawReplay2 = await RawClient.connect(relay3.url);
+  const rawReplay2 = await RawClient.connect(rawRelay.url);
   const challenge2 = await rawReplay2.next((message) => message.type === "relay.challenge");
   rawReplay2.send(hello1);
   const replayError = await rawReplay2.next((message) => message.type === "relay.error");
@@ -1075,7 +1107,7 @@ async function main() {
   rawReplay1.close();
   rawReplay2.close();
 
-  const rawTamper = await RawClient.connect(relay3.url);
+  const rawTamper = await RawClient.connect(rawRelay.url);
   const tamperChallenge = await rawTamper.next((message) => message.type === "relay.challenge");
   const tamperedHello = buildHello(identityA, tamperChallenge);
   tamperedHello.signature = `${tamperedHello.signature.slice(0, -2)}AA`;
@@ -1088,7 +1120,7 @@ async function main() {
   );
   rawTamper.close();
 
-  const rawOld = await RawClient.connect(relay3.url);
+  const rawOld = await RawClient.connect(rawRelay.url);
   const oldChallenge = await rawOld.next((message) => message.type === "relay.challenge");
   rawOld.send(buildHello(identityA, oldChallenge, {
     issued_at: new Date(Date.now() - 10 * 60_000).toISOString(),
@@ -1339,7 +1371,7 @@ main()
       if (child.exitCode === null) child.kill("SIGKILL");
     }
     console.log("");
-    console.log("USB Agent Mesh — phase 7.1 federation (relay + node identity + pairing + revocation)");
+    console.log("USB Agent Mesh â€” phase 7.1 federation (relay + node identity + pairing + revocation)");
     console.log(`  checks   ${checkCount}`);
     console.log(`  failed   ${failures.length}`);
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);

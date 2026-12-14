@@ -8,7 +8,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { RELAY_ID_PREFIX, RELAY_KEY_SCHEMA } from "./protocol.js";
+import { OPERATOR_ID_PREFIX, RELAY_ID_PREFIX, RELAY_KEY_SCHEMA } from "./protocol.js";
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -59,6 +59,14 @@ export function nodeIdFromPublicKeyB64(publicKey: string): string {
   if (raw.length !== 32) throw new Error("node public key is not 32 bytes");
   const fingerprint = crypto.createHash("sha256").update(raw).digest("hex");
   return `usb-mesh-node:${encodeBase32(Buffer.from(fingerprint, "hex"))}`;
+}
+
+/** Operator-id derivation (operator keys are distinct from node keys). */
+export function operatorIdFromPublicKeyB64(publicKey: string): string {
+  const raw = Buffer.from(publicKey, "base64url");
+  if (raw.length !== 32) throw new Error("operator public key is not 32 bytes");
+  const fingerprint = crypto.createHash("sha256").update(raw).digest("hex");
+  return `${OPERATOR_ID_PREFIX}${encodeBase32(Buffer.from(fingerprint, "hex"))}`;
 }
 
 export function rawPublicKey(key: crypto.KeyObject): Buffer {

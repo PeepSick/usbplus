@@ -115,3 +115,39 @@ authorization for routing, not an identity or policy authority.
    the lock is advertised as advisory.
 6. A federated event never changes trust, approvals or executes an action.
 7. Local-only operation is unaffected by relay outage.
+
+## 8. Hardening notes — node authority vs operator authority (7.1-hardening, appended)
+
+The 7.1 relay/federation shipped with node-key-signed revocation, which meant a compromised
+paired node could ask the relay to revoke an unrelated node (cross-node denial of service).
+7.1-hardening closes that:
+
+| Threat | Before | Hardened behavior |
+|---|---|---|
+| Compromised paired node revokes another node | node key was enough | refused: `operator_signature_required` unless a **pinned operator** signs the exact scope |
+| Forged/self-declared operator key | n/a | operator must be pinned per workspace from a signed pairing record; otherwise `operator_not_authorized` |
+| Scope abuse (other workspace/target/action) | n/a | refused (`workspace_mismatch` / `operator_scope_invalid`) |
+| Replay of an old revocation | old frame re-applied | operator nonce replay cache + generation high-water mark |
+| Rolled-back relay state | stale snapshot accepted | node compares relay-signed generation to a durable local high-water; fail closed (`federation_revocation_stale`) |
+| Local-only refusal needs no consensus | unpair/broadcast | `federation distrust` is never sent and never changes the peer's membership |
+| Recon via health | counts/ids/versions leaked | `{ok,status,protocol_version}` only |
+
+Residual risks after hardening (do not overclaim):
+
+- **A compromised operator key is authority.** The operator key is the root of membership
+  authority; whoever holds it can revoke in that workspace. Protect it like a CA key: owner-only
+  file (POSIX 0600 / Windows verified ACL), offline backup, no sharing between hosts.
+- **First-use operator pinning.** The relay pins operator keys it sees in a fully verified
+  pairing. If both sides of a pairing are compromised before the first legitimate pairing, the
+  attacker's operator key can be pinned for that workspace. Operators must pair deliberately on
+  a fresh workspace/relay and confirm fingerprints out of band.
+- **Local distrust is local.** It stops this node's authorization/receiving, not the peer's
+  traffic to other nodes and not the relay's routing. Global removal still needs
+  `federation revoke` with the operator key.
+- **High-water is per relay state.** A relay operator who deletes `relay.json` resets the relay
+  high-water (nodes still refuse a snapshot below their own local high-water, so they fail
+  closed rather than silently trust it). Recovering requires the operator to restore the relay
+  state file; nodes then need a fresh snapshot above their high-water.
+- **Windows ACL is best-effort at rest.** A local administrator/SYSTEM can always read the key;
+  the ACL excludes non-privileged principals and detects a weakened file at load, nothing more.
+- **No secure erase / no HSM.** Keys are files; disk-level remanence and swap are out of scope.

@@ -18,6 +18,11 @@ export function nodeKeyPath(stateRoot: string): string {
   return path.join(federationDir(stateRoot), "node.key");
 }
 
+/** Operator identity key: distinct from the node key (7.1 hardening). */
+export function operatorKeyPath(stateRoot: string): string {
+  return path.join(federationDir(stateRoot), "operator.key");
+}
+
 export function federationStatePath(stateRoot: string): string {
   return path.join(federationDir(stateRoot), "state.json");
 }

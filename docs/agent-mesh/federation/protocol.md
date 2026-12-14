@@ -8,12 +8,17 @@ Status: specification. No implementation. This protocol composes with the existi
 | Identity | Key | Derived id | Notes |
 |---|---|---|---|
 | Node (machine/daemon) | Ed25519, persistent, `0600` | `usb-mesh-node:<base32(fp)>` | signs batches, pairing and control messages |
+| Operator (human authority) | Ed25519, persistent, owner-only file | `usb-mesh-operator:<base32(fp)>` | **distinct from the node key**; signs membership-affecting actions (pairing, federation-wide revoke, local distrust) |
 | Agent (already local) | Ed25519 (existing) | `usb-mesh:<base32(fp)>` | unchanged; a node may host many agents |
 | E2E content key pair | X25519, persistent per agent | `x25519:<base32(fp)>` | encrypts DIRECT payloads; private key never leaves the node |
 | Relay | Ed25519 transport identity | `wss://â€¦` + pinned fingerprint | authenticates the channel only; **no trust authority** |
 
 The relay may route, queue and drop; it cannot mint, rotate or vouch for a node. A node's
 identity file is created locally (`usb mesh federation init`) and never uploaded.
+
+**An authenticated node is not an authorized operator.** A node key proves which machine is
+talking; it cannot authorize a federation-wide revocation by itself. That is why the operator
+identity exists and is created separately (7.1 hardening, Â§10).
 
 ## 2. Pairing (operator-controlled)
 
@@ -113,11 +118,14 @@ imply one.
 | `peer.hello` | node â†’ relay | node key proof + protocol version |
 | `batch` | node â†’ relay â†’ peers | signed events |
 | `receipt` | peer â†’ origin | signed acceptance receipt |
-| `federation.revoke` | operator â†’ peers | unpair / revoke node |
+| `federation.revoke` | operator â†’ relay â†’ peers | federation-wide revocation; requires an operator signature over the scope (Â§10) |
+| `federation.distrust` | local only | never sent: local operator refusal, not a broadcast |
 | `key.rotate` / `key.update` | node â†’ peers | node/E2E key rotation announcement |
 | `federation.resync` | operator â†’ peer | explicit gap recovery |
 
-All control messages are signed node-to-node; the relay cannot forge them.
+All control messages are signed node-to-node; the relay cannot forge them. A
+`federation.revoke` additionally carries an **operator** signature; node keys alone never
+constitute revocation authority.
 
 ## 7. Relay role and transport
 
@@ -179,8 +187,9 @@ never a membership decision.
   live connections, and broadcasts a new signed revocation snapshot. The local node-side
   revocation set is written before the broadcast, so a relay outage cannot un-revoke a peer.
 - Health: authenticated `relay.health` over WSS and unauthenticated `GET /health` on the relay's
-  loopback HTTP listener return status/counters/TLS version/limits. No key or token is ever
-  included.
+  loopback HTTP listener return **liveness/readiness only** â€”
+  `{ok, status, protocol_version}`. They never expose node/workspace ids, counts, keys, TLS
+  version or dependency versions (7.1 hardening, Â§10.5).
 
 ### 9.3 Error-code mapping (7.1 additions)
 
@@ -193,3 +202,103 @@ Relay errors are mapped to the stable node codes: `relay.revoked â†’ federation_
 failures â†’ `federation_pairing_binding_mismatch`. Unknown revocation freshness is
 `federation_revocation_unverified` and is always fail-closed.
 
+
+## 10. Security hardening — authenticated node ? authorized operator (appended 7.1-hardening)
+
+This section is additive to §9. 7.2/7.3 remain unimplemented. It closes the gap where a
+compromised node key could act as workspace authority.
+
+### 10.1 Two identities per node
+
+`usb mesh federation init` creates **two** persistent Ed25519 keys:
+
+| File (under `<state>/federation/`) | Identity | Purpose |
+|---|---|---|
+| `node.key` | node | transport handshake, node-to-node frames |
+| `operator.key` | operator | authorizes pairing, federation-wide revocation and local distrust |
+
+They are separate files with separate public keys; `operator_id` is
+`usb-mesh-operator:<base32(sha256(pub))>` and is never equal to a node id. Losing the operator
+key does not change the node id, and a compromised node key cannot sign an operator scope.
+`federation operator-init` creates only the operator identity (idempotent).
+
+### 10.2 `distrust` vs `revoke` are different operations
+
+| Command | Scope | Frame | Effect |
+|---|---|---|---|
+| `federation distrust <node>` | **local only** | none (never sent) | this node stops authorizing/receiving from that peer; survives locally; the peer's membership and the relay registry are untouched |
+| `federation revoke <node>` | **federation-wide** | `federation.revoke` + operator signature | relay applies it only after verifying the operator signature/scope, then fans it out |
+
+Distrust is the *only* action a node key (or a compromised paired node) can request on its own.
+Global revocation requires the operator key.
+
+### 10.3 Operator-signed revocation scope
+
+The operator signature covers exactly:
+
+```json
+{
+  "workspace_id": "ws_…",
+  "target_node_id": "usb-mesh-node:…",
+  "action": "revoke",
+  "generation": 7,
+  "issued_at": "2026-…Z",
+  "expires_at": "2026-…Z",
+  "nonce": "…"
+}
+```
+
+Canonical JSON (JCS shape) is signed with Ed25519. The frame carries
+`revocation.operator_scope` + `revocation.operator_signature`, and the node key still signs the
+whole revocation (`signature`). The relay applies the revocation only when **all** hold:
+
+1. the node signature is valid and the signer is the authenticated node;
+2. `operator_scope` + `operator_signature` are present;
+3. the workspace matches the revocation and the connection;
+4. the target matches `revoked_node_id`; action is `revoke`;
+5. `issued_at`/`expires_at` are inside the clock window (?5 min old, ?10 min TTL);
+6. the operator nonce was never used for that workspace;
+7. the operator public key is in the relay's **pinned per-workspace registry**;
+8. `generation` is strictly greater than the durable per-workspace high-water mark.
+
+Operator keys are learned from signed pairing records: `pair.request` and `pair.approve` carry
+an operator signature over the pairing binding, and the relay pins both operator public keys
+for the workspace only when a complete, matching, node-and-operator-signed pairing has been
+verified. The registry and the high-water mark persist across relay restarts.
+
+### 10.4 Generation rollback / stale snapshots
+
+- Relay: `relay.json` stores `revocation_high_water[workspace_id]`. A lower/equal generation is
+  refused (`relay.revocation_stale`) and no revoked-set write happens.
+- Node: `state.json` stores `revocation_high_water`. A relay-signed snapshot below it (including
+  after a relay restored from an older backup) fails freshness closed
+  (`federation_revocation_stale`); the high-water mark is never lowered. A fresh snapshot at or
+  above it verifies again.
+- Replay: operator nonces are cached per workspace for the replay window; a reused nonce is
+  refused (`relay.operator_nonce_replayed`).
+
+### 10.5 Minimal health
+
+`GET /health` and `relay.health` return only:
+
+```json
+{ "ok": true, "status": "ok", "protocol_version": "usb-mesh-relay/v1" }
+```
+
+Node/workspace ids, connection or node counts, revoked counts, TLS versions, limits and
+dependency versions are deliberately removed (they aided reconnaissance and leaked deployment
+details). Observability of refusals stays in the relay's durable `refusals` audit (codes and
+ids only; no keys/tokens).
+
+### 10.6 Key file protection
+
+- POSIX: `0600` is required at load; a group/world-readable key is refused, never repaired.
+- Windows: POSIX mode bits are ignored by the OS, so the ACL is enforced. New keys are hardened
+  with `icacls <file> /inheritance:r /grant:r <CURRENT_USER>:F` and then **verified**: the ACL
+  must contain only the current user (name or SID), no inherited `(I)` entries and no
+  group/well-known principal. A key granted to `Everyone` is refused at load.
+- Best-effort limits (documented): the check is a point-in-time ACL read and an administrator,
+  SYSTEM or the owner can change it later; `icacls`/NTFS is required (non-NTFS or a host without
+  `icacls` fails closed at create/load); a short create›harden window exists and a crash in it
+  leaves a key that fails load-time verification; POSIX ACLs (`setfacl`) are not inspected — the
+  mode-bit gate is authoritative there.

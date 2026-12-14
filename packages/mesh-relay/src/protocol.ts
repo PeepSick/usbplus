@@ -17,11 +17,74 @@ export const FEDERATION_PROTOCOL_VERSION = "usb-mesh-federation/v1";
 export const RELAY_STATE_SCHEMA = "usb-mesh-relay-state/v1";
 export const RELAY_KEY_SCHEMA = "usb-mesh-relay-key/v1";
 export const RELAY_ID_PREFIX = "usb-mesh-relay:";
+export const OPERATOR_ID_PREFIX = "usb-mesh-operator:";
 
 export const RELAY_ID_RE = /^usb-mesh-relay:[A-Z2-7]{52}$/;
 export const NODE_ID_RE = /^usb-mesh-node:[A-Z2-7]{52}$/;
+export const OPERATOR_ID_RE = /^usb-mesh-operator:[A-Z2-7]{52}$/;
 export const WORKSPACE_RE = /^ws_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const TOKEN_HASH_RE = /^[a-f0-9]{64}$/;
+
+export const OPERATOR_SCOPE_MAX_AGE_MS = 5 * 60_000;
+export const OPERATOR_SCOPE_MAX_TTL_MS = 10 * 60_000;
+
+/** Operator authorization carried inside `federation.revoke.revocation`. */
+export interface OperatorScope {
+  workspace_id: string;
+  target_node_id: string;
+  action: "revoke";
+  generation: number;
+  issued_at: string;
+  expires_at: string;
+  nonce: string;
+}
+
+export interface OperatorSignature {
+  alg: "Ed25519";
+  operator_id: string;
+  operator_public_key: string;
+  value: string;
+}
+
+/** The payload an operator key signs for a revocation scope. */
+export function operatorScopePayload(scope: OperatorScope): Record<string, unknown> {
+  return {
+    type: "federation.operator_scope",
+    protocol_version: FEDERATION_PROTOCOL_VERSION,
+    scope,
+  };
+}
+
+export interface PairingOperatorBinding {
+  role: "request" | "approve";
+  workspace_id: string;
+  requester_node_id: string;
+  target_node_id: string;
+  token_hash: string;
+  nonce: string;
+  expires_at: string;
+  operator_id: string;
+  operator_public_key: string;
+  request_nonce?: string;
+}
+
+/** The payload an operator key signs to authorize a pairing leg. */
+export function pairingOperatorPayload(binding: PairingOperatorBinding): Record<string, unknown> {
+  const base = {
+    type: "federation.pair_operator",
+    protocol_version: FEDERATION_PROTOCOL_VERSION,
+    role: binding.role,
+    workspace_id: binding.workspace_id,
+    requester_node_id: binding.requester_node_id,
+    target_node_id: binding.target_node_id,
+    token_hash: binding.token_hash,
+    nonce: binding.nonce,
+    expires_at: binding.expires_at,
+    operator_id: binding.operator_id,
+    operator_public_key: binding.operator_public_key,
+  };
+  return binding.request_nonce ? { ...base, request_nonce: binding.request_nonce } : base;
+}
 
 export const DEFAULT_PAIRING_TTL_MS = 10 * 60_000;
 export const DEFAULT_MAX_FRAME_BYTES = 256 * 1024;

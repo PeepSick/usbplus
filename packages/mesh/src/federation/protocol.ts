@@ -19,9 +19,12 @@ export const FEDERATION_NODE_KEY_SCHEMA = "usb-mesh-federation-node-key/v1";
 export const FEDERATION_NODE_ID_PREFIX = "usb-mesh-node:";
 export const FEDERATION_RELAY_ID_PREFIX = "usb-mesh-relay:";
 export const FEDERATION_PAIRING_TOKEN_SCHEMA = "usb-mesh-federation-pairing-token/v1";
+export const FEDERATION_OPERATOR_KEY_SCHEMA = "usb-mesh-federation-operator-key/v1";
+export const FEDERATION_OPERATOR_ID_PREFIX = "usb-mesh-operator:";
 
 export const FEDERATION_NODE_ID_RE = /^usb-mesh-node:[A-Z2-7]{52}$/;
 export const FEDERATION_RELAY_ID_RE = /^usb-mesh-relay:[A-Z2-7]{52}$/;
+export const FEDERATION_OPERATOR_ID_RE = /^usb-mesh-operator:[A-Z2-7]{52}$/;
 export const FEDERATION_WORKSPACE_RE = /^ws_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_TOKEN_HASH_RE = /^[a-f0-9]{64}$/;
 
@@ -34,6 +37,14 @@ export const FEDERATION_CLOCK_SKEW_MS = 120_000;
 
 /** A relay revocation snapshot older than this is not fresh enough to authorize. */
 export const FEDERATION_FRESHNESS_MAX_AGE_MS = 5 * 60_000;
+
+/**
+ * Operator-signed revocation scope. The signature covers the *authorization*
+ * statement only (workspace + target + action + generation + freshness + nonce),
+ * so a node key can never turn itself into an operator by re-signing a frame.
+ */
+export const FEDERATION_OPERATOR_SCOPE_MAX_AGE_MS = 5 * 60_000;
+export const FEDERATION_OPERATOR_SCOPE_MAX_TTL_MS = 10 * 60_000;
 
 export type FederationErrorCode =
   | "federation_not_initialized"
@@ -64,7 +75,14 @@ export type FederationErrorCode =
   | "federation_rate_limited"
   | "federation_invalid_message"
   | "federation_peer_unavailable"
-  | "federation_operator_required";
+  | "federation_operator_required"
+  | "federation_operator_signature_required"
+  | "federation_operator_signature_invalid"
+  | "federation_operator_scope_invalid"
+  | "federation_operator_not_authorized"
+  | "federation_operator_nonce_replayed"
+  | "federation_revocation_stale"
+  | "federation_distrusted";
 
 export class FederationError extends Error {
   readonly code: FederationErrorCode;
@@ -142,22 +160,27 @@ export interface RelayErrorMessage extends BaseMessage {
 
 export interface RelayHealthResponse extends BaseMessage {
   type: "relay.health";
+  /** Liveness only: no node/workspace ids, counts, keys or dependency versions. */
+  ok: boolean;
   status: "ok" | "degraded";
-  relay_id: string;
-  uptime_s: number;
-  nodes: number;
-  connections: number;
-  revoked_nodes: number;
-  revocation_generation: number;
-  pairing_ttl_ms: number;
-  store_and_forward: "off";
-  tls_version: string | null;
-  limits: {
-    max_connections: number;
-    max_frame_bytes: number;
-    max_messages_per_minute: number;
-    idle_timeout_ms: number;
-  };
+}
+
+export interface OperatorScope {
+  workspace_id: string;
+  target_node_id: string;
+  action: "revoke";
+  generation: number;
+  issued_at: string;
+  expires_at: string;
+  nonce: string;
+}
+
+export interface OperatorSignature {
+  alg: "Ed25519";
+  operator_id: string;
+  operator_public_key: string;
+  /** Ed25519 over `operatorScopePayload(scope)`. */
+  value: string;
 }
 
 export interface PairRequestBody {
@@ -169,6 +192,10 @@ export interface PairRequestBody {
   issued_at: string;
   expires_at: string;
   requester_public_key: string;
+  /** The requester operator authorizes this pairing (distinct from the node key). */
+  operator_id: string;
+  operator_public_key: string;
+  operator_signature: string;
 }
 
 export interface PairRequestMessage extends BaseMessage, PairRequestBody {
@@ -186,6 +213,10 @@ export interface PairApproveBody {
   issued_at: string;
   expires_at: string;
   approver_public_key: string;
+  /** The target operator approves this pairing (distinct from the node key). */
+  operator_id: string;
+  operator_public_key: string;
+  operator_signature: string;
 }
 
 export interface PairApproveMessage extends BaseMessage, PairApproveBody {
@@ -221,6 +252,9 @@ export interface SignedRevocation {
   reason: string;
   revoked_at: string;
   generation: number;
+  /** Operator authorization for this *global* revocation (never a node key). */
+  operator_scope: OperatorScope;
+  operator_signature: OperatorSignature;
 }
 
 export interface FederationRevokeMessage extends BaseMessage {
@@ -308,6 +342,15 @@ export function relayRevocationPayload(message: Omit<RelayRevocationMessage, "ty
   };
 }
 
+/** The payload an operator key signs for a revocation scope. */
+export function operatorScopePayload(scope: OperatorScope): Record<string, unknown> {
+  return {
+    type: "federation.operator_scope",
+    protocol_version: FEDERATION_PROTOCOL_VERSION,
+    scope,
+  };
+}
+
 /** Status shape shared by `usb mesh federation status` and the daemon runtime. */
 export interface FederationPeerStatus {
   node_id: string;
@@ -330,7 +373,15 @@ export interface FederationStatus {
   peers: FederationPeerStatus[];
   pending_pairings: number;
   revocation_generation: number;
+  /** Highest operator-signed revocation generation observed (rollback high-water). */
+  revocation_high_water: number;
   revocations: Array<{ node_id: string; by_node_id: string; reason: string; revoked_at: string; generation: number }>;
+  /** Local-only distrusts: no frame is broadcast and the peer's membership is untouched. */
+  distrusts: Array<{ node_id: string; reason: string; created_at: string }>;
+  operator_id: string | null;
+  operator_key_file: string | null;
+  /** Operator public keys pinned from signed pairing records (never private keys). */
+  operator_keys: Array<{ operator_id: string; workspace_id: string; source_node_id: string }>;
   revocation_freshness: {
     verified: boolean;
     code: FederationErrorCode | null;
