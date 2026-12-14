@@ -860,11 +860,19 @@ async function main() {
   await waitFor(() => readReplica().some((event) => event.id === localEvent1.id), 25_000, "first replicated event");
   const localEvent2 = storeA.append({ type: "message.stored", actor: "usb-mesh:test", entity_id: "local-2", scope: {}, payload: { message_id: "local-2", text: "second replicated event" } });
   await waitFor(() => readReplica().some((event) => event.id === localEvent2.id), 25_000, "second replicated event");
-  await waitFor(() => {
+  // The destination receipt is recorded in two places (the receipt list and
+  // the per-sent-batch link). On slower Windows runners those writes can be
+  // observed one poll apart, so wait for both to be fully linked before
+  // asserting - never assert a partially-observed receipt.
+  const outboundAfterTwo = await waitFor(() => {
     const out = readJson(path.join(nodeA, "federation", "replication", "outbound.json"));
-    return out.destination_receipts?.length >= 2 && out.queued.length === 0 ? out : null;
+    return out.destination_receipts?.length >= 2
+      && out.queued.length === 0
+      && out.sent.length === 2
+      && out.sent.every((entry) => entry.destination_receipt?.kind === "destination")
+      ? out
+      : null;
   }, 20_000, "destination receipts for both batches");
-  const outboundAfterTwo = readJson(path.join(nodeA, "federation", "replication", "outbound.json"));
   const originFilesB = fs.readdirSync(path.join(nodeB, "federation", "replication", "origins"));
   const originB = readJson(path.join(nodeB, "federation", "replication", "origins", originFilesB[0]));
   check(
