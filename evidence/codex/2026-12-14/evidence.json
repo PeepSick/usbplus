@@ -1,0 +1,37 @@
+{
+  "schema": "usb-mesh-evidence/v1",
+  "adapter_id": "codex",
+  "evidence_class": "runtime_observed",
+  "session_id": "ses_01M9RYEJR514SNA65SVQ8AH4H1",
+  "agent_id": "usb-mesh:JMYOUGVF5HN5VH7RXBMSX4B5GZZMSHDYU6DDCFITM3BSAD2AOQ3A",
+  "agent_version": "codex-cli 0.171.0",
+  "adapter_version": "0.4.0",
+  "protocol_version": "usb-mesh-protocol/v1",
+  "os": "Windows_NT 10.0.26300 (x64)",
+  "node": "v24.15.0",
+  "recorded_at": "2026-12-14T00:16:48.438Z",
+  "operations": {
+    "registration": {
+      "verified_at": "2026-12-14T00:15:13.157Z",
+      "detail": "mesh_register over stdio MCP; registered agent usb-mesh:JMYOUGVF5HN5VH7RXBMSX4B5GZZMSHDYU6DDCFITM3BSAD2AOQ3A in workspace ws_01M9RYBAP132KB1XN9D8ASTA2T, session ses_01M9RYEJR514SNA65SVQ8AH4H1 (daemon events seq 23,25)"
+    },
+    "heartbeat": {
+      "verified_at": "2026-12-14T00:15:13.187Z",
+      "detail": "mesh_heartbeat presence_state ONLINE accepted (daemon event seq 27)"
+    },
+    "message_round_trip": {
+      "verified_at": "2026-12-14T00:15:20.549Z",
+      "detail": "mesh_send DIRECT to peer usb-mesh:CRMYZP2NVOVDOXBSWRDXI7K74R3GH46PDS5NVDKJLDHUY2GDWXIQ, acknowledgement_required=true; peer acked msg_01M9RYEJSENT92WZ8A5MGK0QH8 and replied msg_01M9RYEK9RV453P08E5S893EKD; Codex read it with mesh_inbox and acked the reply with mesh_ack (events seq 28,31,32,35)",
+      "message_id": "msg_01M9RYEJSENT92WZ8A5MGK0QH8",
+      "reply_message_id": "msg_01M9RYEK9RV453P08E5S893EKD"
+    },
+    "task_or_lock": {
+      "verified_at": "2026-12-14T00:15:13.219Z",
+      "detail": "mesh_lock file:src/auth.ts mode WRITE granted lock lck_01M9RYEJT39MMHKV4S965YKQ8Q; released with mesh_unlock at 2026-12-14T00:15:17.477Z (events seq 29,33)",
+      "lock_id": "lck_01M9RYEJT39MMHKV4S965YKQ8Q"
+    }
+  },
+  "event_log_excerpt": "events.jsonl",
+  "audit_chain_segment": "audit.jsonl",
+  "notes": "Real Codex CLI 0.171.0 session (model gpt-6.2-astra), global MCP registration added with `codex mcp add` and removed afterwards. All seven operations happened in one mesh session. Sessions: ses_01M9RYEJR514SNA65SVQ8AH4H1."
+}

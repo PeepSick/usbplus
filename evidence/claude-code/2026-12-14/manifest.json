@@ -1,0 +1,79 @@
+{
+  "schema": "usb-mesh-adapter/v1",
+  "adapter_id": "claude-code",
+  "adapter_version": "0.4.0",
+  "supported_agents": [
+    "claude-code"
+  ],
+  "supported_protocol_versions": [
+    "usb-mesh-protocol/v1"
+  ],
+  "capabilities": {
+    "presence": {
+      "state": "degraded",
+      "reason": "heartbeat only while the agent calls a mesh tool; no background heartbeat"
+    },
+    "messaging.direct": {
+      "state": "degraded",
+      "reason": "pull via mesh_inbox; latency >= poll interval"
+    },
+    "messaging.team": {
+      "state": "degraded",
+      "reason": "pull via mesh_inbox; latency >= poll interval"
+    },
+    "events.publish": {
+      "state": "degraded",
+      "reason": "REPORT/ALERT via mesh_send when the agent calls it"
+    },
+    "events.subscribe": {
+      "state": "unsupported",
+      "reason": "no server push on the MCP surface"
+    },
+    "resources.lock": {
+      "state": "degraded",
+      "reason": "advisory to non-mesh tooling; only mesh-aware clients are refused at mesh_lock"
+    },
+    "tasks.claim": {
+      "state": "degraded",
+      "reason": "the agent must call mesh_task_assign/mesh_task_update"
+    },
+    "tasks.report": {
+      "state": "degraded",
+      "reason": "status advances only on an explicit tool call"
+    },
+    "tasks.handoff": {
+      "state": "degraded",
+      "reason": "message plus reassignment; no context transfer by the adapter"
+    },
+    "observation.file_write": {
+      "state": "unsupported",
+      "reason": "the agent's own writes are never seen by the adapter (D6)"
+    },
+    "observation.process": {
+      "state": "unsupported",
+      "reason": "no process observation surface"
+    },
+    "identity.attestation": {
+      "state": "unsupported",
+      "reason": "USB cannot attest the process holding the key (ADR-0005)"
+    }
+  },
+  "required_permissions": {
+    "filesystem": "none",
+    "network": false,
+    "execute": false,
+    "remediation": false,
+    "mesh": [
+      "register",
+      "heartbeat",
+      "message:direct",
+      "resource:lock",
+      "task:read",
+      "mcp:tools"
+    ]
+  },
+  "entrypoint": "usb mesh adapter run claude-code",
+  "integrity_hash": "130c42619f4ab0e4f0f44cd5a908684412952cd6eb7ebbd0fc04b0cdd53a6901",
+  "publisher_identity": "ed25519:CRMYZP2NVOVDOXBSWRDXI7K74R3GH46PDS5NVDKJLDHUY2GDWXIQ",
+  "signature": "qh8X-U7sT59QE3Ji0uka4vkmbTofJ5B0FwZEOYAep0Dme42uCMwJzBa0mtzq8awBIlFiwR1A3KMli-aoJRg4AA"
+}

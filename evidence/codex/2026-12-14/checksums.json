@@ -1,0 +1,10 @@
+{
+  "schema": "usb-mesh-evidence-checksums/v1",
+  "manifest_hash": "6fc5a81a6961f44ad1c9d48cbeebd5c2026acb20b63bd3e5537297f52fa32e78",
+  "files": {
+    "audit.jsonl": "3b516871a2d4e56ae65c0e449fea7d407b06940e66ba0cc250c8cc51e7889dad",
+    "events.jsonl": "b5bbd5d8bd9bc66746d874ad5357d05c5a2e1ccdc1c71d66d8ddc46374395c91",
+    "evidence.json": "6c0666a256a29f15b5c9b2400368c85664e3e9842e6dbac524c0693ce742db9b",
+    "manifest.json": "b5200e51dd0b569aa2fea6bd1f6237859cdbd05aafbb72db56141a5ea71e4ad2"
+  }
+}

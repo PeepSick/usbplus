@@ -144,11 +144,14 @@ function unverifiedCeilingCapabilities(family: AdapterFamily): Record<Capability
 const EVIDENCE_PENDING = "evidence_pending";
 
 /**
- * The repository's declared matrix. It deliberately contains no `supported`
- * cell: phase 6 ran on a host with Claude Code 2.1.330, Codex 0.171.0 and
- * OpenCode 2.1.4 installed, but no authenticated agent session was run, so no
- * `evidence/<adapter>/<date>/` bundle exists. `resolveMatrix()` enforces that.
- * Never edit a cell to `supported` without the bundle.
+ * The repository's declared matrix. Phase 6 ran real, authenticated sessions on
+ * this host: Claude Code 2.1.330, Codex 0.171.0 and OpenCode 2.1.4 each produced
+ * a signed, runtime-observed bundle under `evidence/<adapter>/2026-12-14/`
+ * (register, heartbeat, DIRECT round trip with ACK, WRITE lock + release), and
+ * `usb mesh adapters verify` reports `supported` for the bundle. The family-A
+ * capability cells stay `degraded`: a runtime-observed pull surface is still a
+ * pull surface, and evidence confirms the limitation rather than parity. No cell
+ * is promoted to `supported` here; `resolveMatrix()` remains the guard.
  */
 export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
   {
@@ -160,9 +163,9 @@ export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
     integration_surface: "shipped writer, project .mcp.json (mcpServers); no hook writer, no socket",
     capabilities: mcpSurfaceCapabilities("no background heartbeat"),
     trust_ceiling: "RESTRICTED",
-    verification_status: "binding_verified; adapter_unverified: evidence_pending",
-    evidence_pending: `${EVIDENCE_PENDING}: Claude Code 2.1.330 installed, no authenticated session was run, no bundle`,
-    notes: "Claude Code 2.1.330 observed on the verification host; no authenticated session was run, so no mesh session.",
+    verification_status: "binding_verified; runtime_observed: evidence/claude-code/2026-12-14 (Claude Code 2.1.330)",
+    evidence_pending: null,
+    notes: "Real Claude Code 2.1.330 session (project .mcp.json, MCP tools only): mesh_register, mesh_heartbeat ONLINE, DIRECT message msg_01M9RYBRFEHAF7NZH19VK2BTXD acknowledged and answered by the peer, reply msg_01M9RYBS9B9VRYD302HX6W5Q0M acked by the agent, and WRITE lock lck_01M9RYC88N3SHNHKZ31WD3VK7X granted then released. Capability cells stay degraded because the surface is pull-based.",
   },
   {
     adapter_id: "codex",
@@ -173,9 +176,9 @@ export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
     integration_surface: "shipped writer, project .codex/config.toml (TOML, trust-gated)",
     capabilities: mcpSurfaceCapabilities("inert unless the project is Codex-trusted"),
     trust_ceiling: "RESTRICTED",
-    verification_status: "binding_verified; adapter_unverified: evidence_pending",
-    evidence_pending: `${EVIDENCE_PENDING}: Codex CLI 0.171.0 installed, no authenticated session was run, no bundle`,
-    notes: "Codex CLI 0.171.0 observed on the verification host; no authenticated session was run, so no mesh session.",
+    verification_status: "binding_verified; runtime_observed: evidence/codex/2026-12-14 (Codex CLI 0.171.0)",
+    evidence_pending: null,
+    notes: "Real Codex CLI 0.171.0 session (model gpt-6.2-astra, `codex mcp add` then removed): mesh_register, mesh_heartbeat ONLINE, DIRECT message msg_01M9RYEJSENT92WZ8A5MGK0QH8 acknowledged and answered (reply msg_01M9RYEK9RV453P08E5S893EKD acked), WRITE lock lck_01M9RYEJT39MMHKV4S965YKQ8Q granted then released, all in one mesh session.",
   },
   {
     adapter_id: "opencode",
@@ -186,9 +189,9 @@ export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
     integration_surface: "shipped writer, opencode.json (mcp, local argv)",
     capabilities: mcpSurfaceCapabilities(),
     trust_ceiling: "RESTRICTED",
-    verification_status: "binding_verified; adapter_unverified: evidence_pending",
-    evidence_pending: `${EVIDENCE_PENDING}: OpenCode 2.1.4 installed, no authenticated session was run, no bundle`,
-    notes: "OpenCode 2.1.4 observed; `opencode --version` only, no model call.",
+    verification_status: "binding_verified; runtime_observed: evidence/opencode/2026-12-14 (OpenCode 2.1.4)",
+    evidence_pending: null,
+    notes: "Real OpenCode 2.1.4 session (model nvidia/nvidia/nemotron-3.5-lightning-30b-a3b; the default OpenCode Go subscription is expired): mesh_register, mesh_heartbeat ONLINE, DIRECT message msg_01M9RYG4JAQBAWJ8KP4EBQ5S95 acknowledged and answered (reply msg_01M9RYG5EJX2JVNFD0GJ3FJN9C acked), WRITE lock lck_01M9RYG5Q2EYD16AE75M3561JT granted then released, all in one mesh session.",
   },
   {
     adapter_id: "gemini-cli",
@@ -355,6 +358,17 @@ function parseJsonl(text: string): Record<string, unknown>[] | null {
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+/**
+ * The daemon's real audit chain stores hashes as `sha256:<hex>`; older fixture
+ * segments used bare hex. Accept both and compare the normalized hex, so a real
+ * contiguous tail can be evidence without rewriting the audit log.
+ */
+const AUDIT_HASH_RE = /^(?:sha256:)?[a-f0-9]{64}$/;
+
+function normalizeAuditHash(value: unknown): string | null {
+  if (typeof value !== "string" || !AUDIT_HASH_RE.test(value)) return null;
+  return value.replace(/^sha256:/, "").toLowerCase();
+}
 
 export interface VerifyEvidenceOptions {
   now?: number;
@@ -566,21 +580,23 @@ export function verifyEvidence(
         missing.push("audit_chain_segment.empty_or_invalid");
       } else {
         let previous: Record<string, unknown> | null = null;
+        let previousHash: string | null = null;
         let chainOk = true;
         for (const record of records) {
-          if (typeof record.seq !== "number"
-            || typeof record.hash !== "string" || !SHA256_HEX_RE.test(record.hash)
-            || typeof record.prev_hash !== "string" || !SHA256_HEX_RE.test(record.prev_hash)) {
+          const hash = normalizeAuditHash(record.hash);
+          const prevHash = normalizeAuditHash(record.prev_hash);
+          if (typeof record.seq !== "number" || hash === null || prevHash === null) {
             chainOk = false;
             break;
           }
-          if (previous && typeof previous.hash === "string"
+          if (previous && previousHash !== null
             && (record.seq as number) === (previous.seq as number) + 1
-            && record.prev_hash !== previous.hash) {
+            && prevHash !== previousHash) {
             chainOk = false;
             break;
           }
           previous = record;
+          previousHash = hash;
         }
         if (!chainOk) missing.push("audit_chain_segment.unlinked");
         else checks.push(`audit_chain_segment.records:${records.length}`);

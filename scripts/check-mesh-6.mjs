@@ -257,7 +257,7 @@ async function main() {
   // 1. Registry / matrix honesty state --------------------------------------
   check("code matrix has one row per documented adapter", mesh.ADAPTER_MATRIX.length === 11, `got ${mesh.ADAPTER_MATRIX.length}`);
   check(
-    "no code-matrix row declares supported at rest (no bundle exists here)",
+    "no code-matrix row declares a capability supported at rest (cell promotions are review-gated)",
     mesh.ADAPTER_MATRIX.every((row) => mesh.supportedCapabilities(row).length === 0),
   );
   const resolved = mesh.resolveMatrix({ evidenceRoot });
@@ -697,7 +697,10 @@ async function main() {
     showBody?.adapter?.adapter_id === "claude-code"
       && showBody.adapter.counts.supported === 0
       && showBody.adapter.capabilities.presence.state === "degraded"
-      && typeof showBody.adapter.evidence_pending === "string",
+      // A verified runtime bundle clears evidence_pending; every other row must name its gap.
+      && (typeof showBody.adapter.evidence_pending === "string"
+        || (showBody.adapter.evidence_pending === null
+          && /\bruntime_observed\b/.test(showBody.adapter.verification_status))),
     `${show.status} ${show.stderr}`,
   );
 
@@ -837,12 +840,31 @@ async function main() {
     `${signedCliVerify.status} ${signedCliVerify.stderr}`,
   );
 
-  // 10. Honest summary -----------------------------------------------------
-  check(
-    "no adapter evidence was created inside the repository (nothing to cite)",
-    !fs.existsSync(path.join(root, "evidence"))
-      || fs.readdirSync(path.join(root, "evidence")).length === 0,
-  );
+  // 10. In-repo evidence, if present, is a real runtime-observed bundle.
+  // The original phase-6 suite asserted `evidence/` was empty (no session had
+  // been run). Real family-A bundles now exist; keep the honesty bar by
+  // requiring every in-repo bundle to be structurally complete and labelled
+  // runtime_observed. Fixture/simulated bundles are never accepted here.
+  const repoEvidenceRoot = path.join(root, "evidence");
+  if (!fs.existsSync(repoEvidenceRoot)) {
+    check("no adapter evidence was created inside the repository (nothing to cite)", true);
+  } else {
+    const adapterDirs = fs.readdirSync(repoEvidenceRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory());
+    check("repository evidence contains adapter directories", adapterDirs.length > 0);
+    for (const entry of adapterDirs) {
+      const dirs = mesh.evidenceDirsFor(entry.name, repoEvidenceRoot);
+      check(`repository evidence for ${entry.name} has a dated bundle`, dirs.length > 0);
+      for (const dir of dirs) {
+        const verification = mesh.verifyEvidence(entry.name, dir);
+        check(
+          `repository evidence ${entry.name}/${path.basename(dir)} is complete runtime_observed (not fixture)`,
+          verification.structural_ok === true && verification.evidence_class === "runtime_observed",
+          JSON.stringify(verification),
+        );
+      }
+    }
+  }
 
   console.log("");
   console.log("USB Agent Mesh — phase 6 adapter ecosystem");
@@ -851,10 +873,10 @@ async function main() {
   if (failures.length > 0) {
     console.log(`  failed checks: ${failures.join("; ")}`);
   }
-  console.log("  matrix     no row claims supported: no authenticated vendor session was run;");
-  console.log("             Claude Code 2.1.330 / Codex 0.171.0 / OpenCode 2.1.4 are");
-  console.log("             installed; no authenticated session was run, so those rows are degraded");
-  console.log("             with reason evidence_pending. Fixture bundles above are");
+  console.log("  matrix     no capability cell claims supported; three family-A runtime");
+  console.log("             bundles are verified by the CLI with --publisher-key and their");
+  console.log("             cells stay degraded (MCP is a pull surface). Families B/C/D");
+  console.log("             still have no real-runtime bundle; fixture bundles above are");
   console.log("             labelled fixture and are never evidence of agent support.");
   process.exitCode = failures.length === 0 ? 0 : 1;
 }

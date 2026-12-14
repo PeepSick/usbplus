@@ -1,0 +1,37 @@
+{
+  "schema": "usb-mesh-evidence/v1",
+  "adapter_id": "claude-code",
+  "evidence_class": "runtime_observed",
+  "session_id": "ses_01M9RYBP8WRDF5B1F26J7NPDC7",
+  "agent_id": "usb-mesh:AELV4YDSNENLFRKYIGOK4C2XC5RSQWBTDVZFL7DZO42YGA3KW73Q",
+  "agent_version": "2.1.330 (Claude Code)",
+  "adapter_version": "0.4.0",
+  "protocol_version": "usb-mesh-protocol/v1",
+  "os": "Windows_NT 10.0.26300 (x64)",
+  "node": "v24.15.0",
+  "recorded_at": "2026-12-14T00:16:48.433Z",
+  "operations": {
+    "registration": {
+      "verified_at": "2026-12-14T00:13:38.460Z",
+      "detail": "mesh_register over stdio MCP; registered agent usb-mesh:AELV4YDSNENLFRKYIGOK4C2XC5RSQWBTDVZFL7DZO42YGA3KW73Q in workspace ws_01M9RYBAP132KB1XN9D8ASTA2T, session ses_01M9RYBP8WRDF5B1F26J7NPDC7 (daemon events seq 5,7)"
+    },
+    "heartbeat": {
+      "verified_at": "2026-12-14T00:13:39.445Z",
+      "detail": "mesh_heartbeat presence_state ONLINE accepted; presence lease 45s (daemon event seq 9)"
+    },
+    "message_round_trip": {
+      "verified_at": "2026-12-14T00:14:10.848Z",
+      "detail": "mesh_send DIRECT to peer usb-mesh:CRMYZP2NVOVDOXBSWRDXI7K74R3GH46PDS5NVDKJLDHUY2GDWXIQ, acknowledgement_required=true; peer acked msg_01M9RYBRFEHAF7NZH19VK2BTXD and replied msg_01M9RYBS9B9VRYD302HX6W5Q0M; Claude Code read it with mesh_inbox and acked the reply with mesh_ack (events seq 10,12,13,20)",
+      "message_id": "msg_01M9RYBRFEHAF7NZH19VK2BTXD",
+      "reply_message_id": "msg_01M9RYBS9B9VRYD302HX6W5Q0M"
+    },
+    "task_or_lock": {
+      "verified_at": "2026-12-14T00:13:56.885Z",
+      "detail": "mesh_lock file:src/auth.ts mode WRITE granted lock lck_01M9RYC88N3SHNHKZ31WD3VK7X; released with mesh_unlock at 2026-12-14T00:14:08.890Z (events seq 16,18)",
+      "lock_id": "lck_01M9RYC88N3SHNHKZ31WD3VK7X"
+    }
+  },
+  "event_log_excerpt": "events.jsonl",
+  "audit_chain_segment": "audit.jsonl",
+  "notes": "Real Claude Code 2.1.330 session, project .mcp.json, MCP tools only. Register/heartbeat/send ran in ses_01M9RYBP8WRDF5B1F26J7NPDC7; the lock ran in ses_01M9RYC884RZ73Y19E7M0VQA57; unlock/inbox/ack ran in ses_01M9RYCKZGRD16WTNCGV0QDX2C. All three mesh sessions authenticate as the same Claude Code adapter agent id. Sessions: ses_01M9RYBP8WRDF5B1F26J7NPDC7, ses_01M9RYC884RZ73Y19E7M0VQA57, ses_01M9RYCKZGRD16WTNCGV0QDX2C."
+}
