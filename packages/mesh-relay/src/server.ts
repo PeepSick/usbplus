@@ -647,6 +647,12 @@ export class MeshRelay {
       case "federation.resync":
         this.handleResync(conn, message, now);
         return;
+      case "coordination.request":
+        this.handleCoordinationRequest(conn, message, now);
+        return;
+      case "coordination.response":
+        this.handleCoordinationResponse(conn, message, now);
+        return;
       default:
         this.sendError(conn, "relay.invalid_message", `unexpected message type ${type}`);
     }
@@ -1135,6 +1141,123 @@ export class MeshRelay {
     return [...(this.registry.get(nodeId) ?? [])].filter(
       (entry) => !entry.closed && entry.workspaceId === workspaceId && entry.ws.readyState === WebSocket.OPEN,
     );
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 7.3 - route signed coordination frames (never sign them)     */
+  /* ---------------------------------------------------------------- */
+
+  private handleCoordinationRequest(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "coordination protocol version unsupported");
+      return;
+    }
+    const request = message.request;
+    if (!isRecord(request) || request.schema !== "usb-mesh-coordination-request/v1") {
+      this.sendError(conn, "relay.invalid_message", "coordination.request must carry a signed request");
+      return;
+    }
+    const workspaceId = asString(request, "workspace_id");
+    const authority = asString(request, "authority_node_id");
+    const requester = asString(request, "requester_node_id");
+    const requestId = asString(request, "request_id");
+    if (!workspaceId || !WORKSPACE_RE.test(workspaceId) || !authority || !NODE_ID_RE.test(authority)
+      || !requester || !NODE_ID_RE.test(requester) || !requestId
+      || typeof request.request_seq !== "number" || !Number.isSafeInteger(request.request_seq)
+      || !asString(request, "action") || !isRecord(request.payload) || !isRecord(request.signature)
+      || typeof request.signature.value !== "string") {
+      this.sendError(conn, "relay.invalid_message", "coordination.request fields are invalid");
+      return;
+    }
+    if (requester !== conn.nodeId) {
+      this.sendError(conn, "relay.not_addressed", "coordination requester must be the authenticated sender");
+      return;
+    }
+    if (authority === requester) {
+      this.sendError(conn, "relay.not_addressed", "a coordination request must target another node");
+      return;
+    }
+    if (conn.workspaceId && conn.workspaceId !== workspaceId) {
+      this.sendError(conn, "relay.workspace_mismatch", "coordination request workspace does not match the connection");
+      return;
+    }
+    if (this.state.isRevoked(authority) || this.state.isRevoked(requester)) {
+      this.sendError(conn, "relay.revoked", "coordination participant is revoked");
+      return;
+    }
+    if (!this.state.isPaired(workspaceId, requester, authority)) {
+      this.sendError(conn, "relay.not_paired", "coordination participants are not a paired routing pair");
+      return;
+    }
+    const targets = this.liveConnectionsFor(authority, workspaceId);
+    if (targets.length === 0) {
+      // Coordination requests are never queued: an unavailable authority must
+      // fail closed, not receive a delayed grant opportunity.
+      this.sendError(conn, "relay.peer_unavailable", "coordination authority is not connected");
+      return;
+    }
+    for (const target of targets) this.send(target, message);
+    this.log({
+      ts: isoNow(now),
+      event: "relay.coordination.request.forwarded",
+      request_id: requestId,
+      action: asString(request, "action"),
+      from_node_id: requester,
+      authority_node_id: authority,
+    });
+  }
+
+  private handleCoordinationResponse(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "coordination protocol version unsupported");
+      return;
+    }
+    const response = message.response;
+    if (!isRecord(response) || response.schema !== "usb-mesh-coordination-response/v1") {
+      this.sendError(conn, "relay.invalid_message", "coordination.response must carry a signed response");
+      return;
+    }
+    const authority = asString(response, "authority_node_id");
+    const requester = asString(response, "requester_node_id");
+    const workspaceId = asString(response, "workspace_id");
+    const requestId = asString(response, "request_id");
+    if (!workspaceId || !WORKSPACE_RE.test(workspaceId) || !authority || !NODE_ID_RE.test(authority)
+      || !requester || !NODE_ID_RE.test(requester) || !requestId
+      || !isRecord(response.signature) || typeof response.signature.value !== "string") {
+      this.sendError(conn, "relay.invalid_message", "coordination.response fields are invalid");
+      return;
+    }
+    if (authority !== conn.nodeId) {
+      this.sendError(conn, "relay.not_addressed", "coordination response must be signed/sent by the authority");
+      return;
+    }
+    if (conn.workspaceId && conn.workspaceId !== workspaceId) {
+      this.sendError(conn, "relay.workspace_mismatch", "coordination response workspace does not match the connection");
+      return;
+    }
+    if (this.state.isRevoked(requester)) {
+      // Revocation stops new content: drop rather than deliver to the revoked node.
+      this.log({ ts: isoNow(now), event: "relay.coordination.response.dropped_revoked", request_id: requestId });
+      return;
+    }
+    if (!this.state.isPaired(workspaceId, authority, requester)) {
+      this.sendError(conn, "relay.not_paired", "coordination participants are not a paired routing pair");
+      return;
+    }
+    const targets = this.liveConnectionsFor(requester, workspaceId);
+    if (targets.length === 0) {
+      // Responses are not queued: the requester retries idempotently or fails closed.
+      this.log({ ts: isoNow(now), event: "relay.coordination.response.target_offline", request_id: requestId });
+      return;
+    }
+    for (const target of targets) this.send(target, message);
+    this.log({
+      ts: isoNow(now),
+      event: "relay.coordination.response.forwarded",
+      request_id: requestId,
+      authority_node_id: authority,
+      to_node_id: requester,
+    });
   }
 
   private handleBatch(conn: Conn, message: Record<string, unknown>, now: number): void {

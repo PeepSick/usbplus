@@ -20,6 +20,9 @@ export const RELAY_ID_PREFIX = "usb-mesh-relay:";
 export const OPERATOR_ID_PREFIX = "usb-mesh-operator:";
 export const RELAY_BATCH_SCHEMA = "usb-mesh-federation-batch/v1";
 export const RELAY_RECEIPT_SCHEMA = "usb-mesh-relay-receipt/v1";
+/** Phase 7.3 coordination frames: the relay routes them, it never signs them. */
+export const RELAY_COORDINATION_REQUEST_SCHEMA = "usb-mesh-coordination-request/v1";
+export const RELAY_COORDINATION_RESPONSE_SCHEMA = "usb-mesh-coordination-response/v1";
 
 export const RELAY_ID_RE = /^usb-mesh-relay:[A-Z2-7]{52}$/;
 export const NODE_ID_RE = /^usb-mesh-node:[A-Z2-7]{52}$/;

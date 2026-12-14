@@ -10,7 +10,7 @@
  *
  * 7.2 replication batches/receipts are handed to an attached replication
  * runtime (`setReplicationHandler`); this class still owns no lock/task
- * federation - 7.3 is not started.
+ * federation - 7.3 coordination lives in coordination.ts / coordination-runtime.ts.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -75,6 +75,8 @@ import {
   type RelayTlsOptions,
 } from "./client.js";
 import { FederationReplicationRuntime } from "./replication-runtime.js";
+import { FederationCoordinationRuntime, loadCoordinationDesignation } from "./coordination-runtime.js";
+import type { CoordinatorLocalPermissionDecision, CoordinatorLocalPermissionInput } from "./coordination.js";
 import {
   isNodeId,
   loadNodeIdentity,
@@ -249,6 +251,8 @@ export class FederationNode {
   private client: FederationRelayClient | null = null;
   private lastFreshness: ReturnType<typeof evaluateRevocationFreshness> | null = null;
   private replicationHandler: ((message: RelayToNodeMessage) => void) | null = null;
+  private coordinationHandler: ((message: RelayToNodeMessage) => void) | null = null;
+  private readonly revocationListeners: Array<(nodeId: string) => void> = [];
 
   private constructor(options: FederationNodeOptions, identity: NodeIdentity, operator: OperatorIdentity | null) {
     this.options = options;
@@ -323,6 +327,30 @@ export class FederationNode {
   /** Phase 7.2: attach the replication runtime's inbound message handler. */
   setReplicationHandler(handler: ((message: RelayToNodeMessage) => void) | null): void {
     this.replicationHandler = handler;
+  }
+
+  /** Route signed coordination frames (7.3). One coordinator runtime per node. */
+  setCoordinationHandler(handler: ((message: RelayToNodeMessage) => void) | null): void {
+    this.coordinationHandler = handler;
+  }
+
+  /** Observe locally applied/created revocations (used to fence active leases/tasks). */
+  onRevocation(listener: (nodeId: string) => void): () => void {
+    this.revocationListeners.push(listener);
+    return () => {
+      const index = this.revocationListeners.indexOf(listener);
+      if (index >= 0) this.revocationListeners.splice(index, 1);
+    };
+  }
+
+  private emitRevocation(nodeId: string): void {
+    for (const listener of [...this.revocationListeners]) {
+      try {
+        listener(nodeId);
+      } catch {
+        // A listener must never block revocation application.
+      }
+    }
   }
 
   /** Send one federation frame over the live relay session; false when offline. */
@@ -662,6 +690,14 @@ export class FederationNode {
           this.recordRefusal("federation_invalid_message", "replication runtime is not attached to this node", message.type);
         }
         return;
+      case "coordination.request":
+      case "coordination.response":
+        if (this.coordinationHandler) {
+          this.coordinationHandler(message);
+        } else {
+          this.recordRefusal("federation_invalid_message", "coordination runtime is not attached to this node", message.type);
+        }
+        return;
       default:
         this.recordRefusal("federation_invalid_message", "unknown federated message type", message.type);
         return;
@@ -909,6 +945,7 @@ export class FederationNode {
       applyRevocation(current, candidate, { now });
     });
     this.log({ event: "federation.revoked", revoked_node_id: record.revoked_node_id, generation: record.generation });
+    this.emitRevocation(record.revoked_node_id);
   }
 
   private workspaceIdFor(state: FederationStateFile, signerNodeId: string): string {
@@ -1252,6 +1289,7 @@ export class FederationNode {
     this.store.update((current) => {
       applyRevocation(current, record, { now });
     });
+    this.emitRevocation(record.node_id);
     const outcome = await this.broadcastRevocation(record, now);
     this.log({ event: "federation.revoke.local", revoked_node_id: record.node_id, generation });
     return {
@@ -1480,6 +1518,15 @@ export interface FederationDaemonOptions extends FederationNodeOptions {
     replicaStateDir?: string | null;
     pollMs?: number;
   } | false;
+  /**
+   * Phase 7.3 coordination. When omitted it is enabled automatically iff a
+   * valid operator-signed authority designation exists for the workspace.
+   * A missing/invalid designation leaves coordination off; no grant exists.
+   */
+  coordination?: {
+    timeoutMs?: number;
+    authorizeLocalAgent?: (input: CoordinatorLocalPermissionInput) => CoordinatorLocalPermissionDecision;
+  } | false;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1537,6 +1584,38 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
       }
     }
   }
+  let coordination: FederationCoordinationRuntime | null = null;
+  if (options.coordination !== false) {
+    try {
+      const federationState = node.store.require();
+      const workspaceId = federationState.workspace_id;
+      if (workspaceId) {
+        const loaded = loadCoordinationDesignation(node, workspaceId, (options.now ?? Date.now)());
+        if (loaded) {
+          coordination = new FederationCoordinationRuntime({
+            node,
+            stateRoot: node.stateRoot,
+            workspaceId,
+            designation: loaded.designation,
+            now: options.now,
+            timeoutMs: options.coordination && typeof options.coordination === "object"
+              ? options.coordination.timeoutMs
+              : undefined,
+            authorizeLocalAgent: options.coordination && typeof options.coordination === "object"
+              ? options.coordination.authorizeLocalAgent
+              : undefined,
+            log: options.log,
+          });
+        }
+      }
+    } catch (error) {
+      options.log?.({
+        event: "federation.coordination.disabled",
+        code: error instanceof FederationError ? error.code : "federation_unknown_error",
+      });
+      coordination = null;
+    }
+  }
   const startedAt = isoNow((options.now ?? Date.now)());
   let runtime: FederationRuntimeSnapshot = {
     schema: "usb-mesh-federation-runtime/v1",
@@ -1570,6 +1649,7 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
   while (!stopped) {
     if (deadline !== null && Date.now() >= deadline) break;
     replication?.tick();
+    coordination?.tick();
     let client: FederationRelayClient | null = null;
     try {
       client = await node.connect();
@@ -1583,17 +1663,21 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
       };
       publish();
       options.onConnected?.(node);
+      if (coordination) {
+        void coordination.onConnected().catch(() => undefined);
+      }
       await new Promise<void>((resolve) => {
         const done = (): void => resolve();
         replication?.tick();
-        const poll = replication
+        const poll = replication || coordination
           ? setInterval(() => {
             try {
               replication?.tick();
+              coordination?.tick();
             } catch {
-              // A replication tick failure never blocks the relay link or local work.
+              // A tick failure never blocks the relay link or local work.
             }
-          }, replication.pollMs)
+          }, replication?.pollMs ?? 250)
           : null;
         poll?.unref?.();
         const finish = (): void => {
@@ -1634,6 +1718,7 @@ export async function runFederationDaemon(options: FederationDaemonOptions): Pro
     const backoff = Math.min(max, base * 2 ** Math.max(0, attempt - 1));
     await delay(backoff, options.signal);
   }
+  coordination?.close();
   replication?.close();
   await node.disconnect().catch(() => undefined);
   runtime = { ...runtime, connected: false, session_id: null, updated_at: isoNow((options.now ?? Date.now)()) };

@@ -291,12 +291,49 @@ export class MeshDaemon implements DaemonHandle {
     this.tracker = new PresenceTracker(store.state(), this.startedAtMs, this.options.heartbeatTtlMs);
     this.workspaces = new WorkspaceManager(store.stateDir);
     this.workspaces.ensureSharedWorkspace();
+    // A workspace with a coordination authority designation reserves the
+    // federated WRITE/EXCLUSIVE namespace for that authority. Local-only
+    // acquire must not be able to bypass a cross-node grant; READ/SHARED
+    // local locking and the entire local-first mode without a designation are
+    // unchanged.
+    const federationRoot = options.stateRoot
+      ? path.resolve(options.stateRoot)
+      : path.dirname(this.stateDir);
+    let coordinationDesignated = false;
+    try {
+      const authorityFile = path.join(federationRoot, "federation", "coordination", "authority.json");
+      if (fs.existsSync(authorityFile)) {
+        // A corrupt local designation fails closed (local WRITE reserved); a
+        // valid designation for another workspace does not affect this one.
+        try {
+          const parsed = JSON.parse(fs.readFileSync(authorityFile, "utf8")) as { workspace_id?: unknown };
+          coordinationDesignated = parsed?.workspace_id === undefined || parsed.workspace_id === this.workspaceId;
+        } catch {
+          coordinationDesignated = true;
+        }
+      }
+    } catch {
+      coordinationDesignated = false;
+    }
     this.resources = new ResourceManager({
       state: () => this.store.state(),
       append: (input) => this.bus.append(input),
       audit: (input) => this.audit.append(input),
       workspace: this.workspaces,
       emitConflict: (conflict) => this.emitConflictMessage(conflict),
+      ...(coordinationDesignated
+        ? {
+          coordinationGuard: (input: { resourceId: string; mode: LockMode; agentId: string }) => {
+            if (input.mode === "WRITE" || input.mode === "EXCLUSIVE") {
+              return {
+                allowed: false,
+                detail: "federation_lock_authority_required",
+              };
+            }
+            return { allowed: true };
+          },
+        }
+        : {}),
     });
     this.tasks = new TaskRegistry({
       state: () => this.store.state(),

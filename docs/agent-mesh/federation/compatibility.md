@@ -84,4 +84,23 @@ of unknown fields that could change meaning; unknown critical fields → refuse.
   existing `ws` transport only. Local-only mode (federation not initialized) is unchanged.
 - Unknown batch protocol versions are refused (`federation_version_unsupported`). No mixed
   version batch translation is claimed. Node-key rotation, lock/task federation and 7.4
-  hardening remain future work; 7.3 is not started.
+  hardening remain future work; 7.3 is implemented in its own authority model (7.4 not started).
+## Phase 7.3 compatibility notes (appended 2026-12-14)
+
+- The federation protocol version stays `usb-mesh-federation/v1`; 7.3 adds control frames
+  plus an explicit authority designation. A 7.1/7.2-only node ignores the new frames, but
+  it also cannot participate in 7.3 locks/tasks: only a node with the designation and
+  coordinator runtime sends/verifies them.
+- Existing local phase 3-4 lock/task behavior is unchanged when no coordination
+  designation exists (federation default OFF). With a designation, local WRITE/EXCLUSIVE
+  locks are intentionally refused to prevent a bypass.
+- Local task state (`CREATED` ... `CANCELLED`) is unchanged. Distributed task coordination
+  is a separate authority-owned record with additional attempt/claim/UNKNOWN states; it
+  does not migrate or reinterpret local task records.
+- The relay's 7.2 queue remains batch-only. Coordination frames are not queued and the
+  relay does not store authority responses.
+- There is no automatic upgrade to an authority: an operator must set/copy the signed
+  designation and restart the node coordinator. Existing 7.2 event replication remains
+  available and is not used as the lock/task authority.
+- Every lock is advisory; a real resource-adapter enforcement integration is future work
+  (7.4 or later), not claimed here.

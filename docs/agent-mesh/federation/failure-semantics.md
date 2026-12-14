@@ -103,7 +103,7 @@ state (node DEGRADED, gap, conflict, lock fail-closed, revocation). The UI never
 
 ## 9. Hardening failure semantics (7.1-hardening, appended)
 
-These were additive to 7.1; 7.2 batch behavior is appended below; 7.3 lock/task behavior remains unimplemented.
+These were additive to 7.1; 7.2 batch behavior is appended below; 7.3 lock/task behavior is appended in section 11.
 
 | Failure | Node behavior | Relay behavior |
 |---|---|---|
@@ -125,7 +125,7 @@ and, for relay actions, durably recorded.
 ## 10. Phase 7.2 failure semantics (appended 2026-12-14)
 
 7.2 implements the row-level batch behaviour for replicated events; the cross-node lock/task
-rows remain specification because 7.3 is not started.
+rows are implemented by the 7.3 single authority (section 11).
 
 | Failure | Node / relay behavior |
 |---|---|
@@ -142,4 +142,35 @@ rows remain specification because 7.3 is not started.
 | Relay upgraded without pairing records | store-and-forward routing is refused until operators re-pair through the upgraded relay |
 
 Guarantees remain per-origin ordering and at-least-once delivery; global ordering and
-exactly-once are not claimed. 7.3 lock/task failure semantics remain unimplemented.
+exactly-once are not claimed. 7.3 lock/task failure semantics are appended in section 11.
+## 11. Phase 7.3 failure semantics (appended 2026-12-14)
+
+7.3 implements the cross-node lock/task rows that were specification in sections 1-10.
+The authority model and its limitations are in
+[phase-7.3-authority.md](phase-7.3-authority.md).
+
+| Failure | Node / authority behavior |
+|---|---|
+| Authority unreachable | no new cross-node WRITE/EXCLUSIVE grant; acquire/renew/claim fail closed (`federation_authority_unavailable`); relay never queues coordination frames; local-only mode without a designation is unaffected |
+| Relay drops mid-request | requester times out fail-closed; an applied request's response is cached by request id and an exact retry returns the same signed response; no second apply |
+| Authority crashes/restarts | durable ledger reloads fences, leases, tasks, request cache and clock floor; old fences are not reused; in-flight retry is idempotent or refused as replay |
+| Authority restored from an older snapshot | clients that saw a higher epoch/fence reject the response (`federation_authority_rollback` or task fence stale); a brand-new client with no high-water is a documented residual risk |
+| Wall clock rollback at authority | `effectiveNow` stays at the persisted monotonic floor; leases do not move backwards; rollback is recorded |
+| Wall clock jump (suspend/resume) | leases expire conservatively on the authority clock |
+| Stale/expired holder | renew/release/claim refused (`federation_lock_expired`, `federation_fence_stale`, task stale attempt); next grant has a higher fence |
+| Operator force-revoke / node revocation | active locks revoked, task attempts invalidated; revoked node cannot acquire/renew/claim/complete; irreversible started work becomes `UNKNOWN` |
+| Duplicate task assignment | refused (`federation_task_already_assigned` or version conflict); no second assignment |
+| Lost acknowledgement | exact request retry returns cached response; version/attempt unchanged |
+| Duplicate completion | exact request retry is idempotent; a different completion after the attempt is no longer current is refused |
+| Agent crash during irreversible work | claim lease expiry moves task to `UNKNOWN` with reconciliation required; no automatic retry/reassignment; operator-scoped reconcile only |
+| Asymmetric partition | isolated holder cannot renew; its lease expires at the authority; another node gets a higher fence; stale renewal refused; reconnect sync drops stale local knowledge |
+| Cross-workspace or alias lock | canonical id includes workspace; aliases normalize to one id; wrong workspace is refused before state change; node-prefixed namespace is invalid |
+| Malicious relay | cannot forge requests/responses, mutate signed results or mint operator scopes; may delay/drop frames, which fails closed |
+| Local bypass attempt | local daemon refuses local WRITE/EXCLUSIVE in a workspace with a valid designation; local READ/SHARED remains available |
+| Storage exhaustion | bounded lock/task/request/event/operator-nonce state; request/field limits; relay queue/frame/rate limits remain in force |
+| Real-resource safety | every lock is `advisory`; a non-cooperating writer is outside the mesh fence; only a real resource adapter enforcing the fence makes it a safety boundary |
+
+Guarantees remain explicit: single designated authority, durable monotonic fencing under
+the stated rollback limitation, signed request/response, idempotent retry and fail-closed
+partition behavior. No global ordering, exactly-once execution, automatic failover or
+Byzantine consensus is claimed.

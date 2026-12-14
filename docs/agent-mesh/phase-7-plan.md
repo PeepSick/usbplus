@@ -142,3 +142,20 @@ acceptance gate is met on loopback with at-least-once/idempotent semantics: the 
 per-origin ordering and idempotent event-id application, with no global order and no
 exactly-once guarantee. See `docs/agent-mesh/federation/README.md` and
 `evidence/federation/2026-12-14-7.2/`.
+## Phase 7.3 implementation status (appended 2026-12-14)
+
+Phase 7.3 (cross-node tasks/locks with fencing and conflicts) is implemented as an
+independent PR. The authority is a single operator-designated node per workspace; the
+relay is transport only; there is no automatic failover, quorum or global ordering claim.
+The design rationale, state machines, limits and residual risks are in
+`docs/agent-mesh/federation/phase-7.3-authority.md`; implementation notes are appended to
+the federation protocol/state-machine/failure/threat/compatibility/adversarial documents.
+
+Acceptance evidence: `scripts/check-federation-7.3.mjs` (61 checks, same-host loopback),
+`packages/mesh/tests/adversarial/federation-coordination.test.ts` (13 tests, included in
+the 13-suite adversarial runner with 0 skips), and the evidence bundle under
+`evidence/federation/2026-12-14-7.3/`. Distributed locks are explicitly advisory until a
+real resource adapter enforces the fence.
+
+Phase 7.4 has not started. The older "7.3 not started" wording in section 11 is retained
+as the status at the time of the 7.1/7.2 appends.

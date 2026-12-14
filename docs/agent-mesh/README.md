@@ -26,7 +26,7 @@ gate from the product requirements.
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
 | [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
-| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2 implementation notes** (7.3 not started): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan |
+| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes** (7.4 not started): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
@@ -90,3 +90,14 @@ wired into the existing `cli` CI job. See [plan.md](plan.md) for gates and evide
 Model training or provider APIs; reading agents' internal reasoning; forcing agent
 behaviour; full feature parity across vendors; removing human approval; a visual-only
 simulation; multi-machine coordination (designed for, deferred).
+
+## Current federation implementation status (appended 2026-12-14)
+
+Phases 7.1, 7.2 and 7.3 are implemented. Phase 7.3 adds an explicit single
+workspace lock/task authority with signed requests/responses, durable monotonic fencing,
+lease/task-claim state machines, operator-scoped destructive actions, revocation and
+fail-closed partition behavior. The relay remains transport only; there is no automatic
+authority failover, quorum, global ordering or exactly-once claim. Distributed locks are
+labelled advisory unless a real resource adapter enforces the fence. See
+[federation/phase-7.3-authority.md](federation/phase-7.3-authority.md). Phase 7.4 is not
+started; earlier phase-accurate "not started" lines remain as history.

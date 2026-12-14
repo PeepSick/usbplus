@@ -28,6 +28,27 @@ export const FEDERATION_RELAY_RECEIPT_SCHEMA = "usb-mesh-relay-receipt/v1";
 export const FEDERATION_E2E_SCHEMA = "usb-mesh-federation-e2e/v1";
 export const FEDERATION_E2E_KEY_SCHEMA = "usb-mesh-federation-e2e-key/v1";
 
+/** Phase 7.3 — signed coordination authority frames (locks + tasks). */
+export const FEDERATION_COORDINATION_REQUEST_SCHEMA = "usb-mesh-coordination-request/v1";
+export const FEDERATION_COORDINATION_RESPONSE_SCHEMA = "usb-mesh-coordination-response/v1";
+export const FEDERATION_COORDINATION_AUTHORITY_SCHEMA = "usb-mesh-coordination-authority/v1";
+export const FEDERATION_COORDINATION_LEDGER_SCHEMA = "usb-mesh-coordination-ledger/v1";
+export const FEDERATION_COORDINATION_CACHE_SCHEMA = "usb-mesh-coordination-cache/v1";
+export const FEDERATION_COORDINATION_GRANT_SCHEMA = "usb-mesh-coordination-lock-grant/v1";
+export const FEDERATION_COORDINATION_OPERATOR_SCOPE_SCHEMA = "usb-mesh-coordination-operator-scope/v1";
+export const FEDERATION_COORDINATION_REQUEST_ID_RE = /^cr_[0-9A-HJKMNP-TV-Z]{26}$/;
+export const FEDERATION_COORDINATION_TASK_ID_RE = /^task_[0-9A-HJKMNP-TV-Z]{26}$/;
+export const FEDERATION_COORDINATION_ATTEMPT_ID_RE = /^att_[0-9A-HJKMNP-TV-Z]{26}$/;
+export const FEDERATION_COORDINATION_LOCK_ID_RE = /^lck_[0-9A-HJKMNP-TV-Z]{26}$/;
+/** A request is accepted only inside this freshness window at the authority. */
+export const FEDERATION_COORDINATION_REQUEST_MAX_AGE_MS = 5 * 60_000;
+export const FEDERATION_COORDINATION_REQUEST_MAX_TTL_MS = 2 * 60_000;
+export const FEDERATION_COORDINATION_OPERATOR_SCOPE_MAX_AGE_MS = 5 * 60_000;
+export const FEDERATION_COORDINATION_OPERATOR_SCOPE_MAX_TTL_MS = 10 * 60_000;
+/** Bounded in-memory/persisted authority request windows. */
+export const FEDERATION_COORDINATION_MAX_SEEN_REQUESTS = 512;
+export const FEDERATION_COORDINATION_MAX_REQUEST_SEQ_LAG = 10_000;
+
 /** Bounded batch envelope (protocol §3): at most 256 events and 1 MiB. */
 export const FEDERATION_BATCH_MAX_EVENTS = 256;
 export const FEDERATION_BATCH_MAX_BYTES = 1024 * 1024;
@@ -112,7 +133,32 @@ export type FederationErrorCode =
   | "federation_nonce_reused"
   | "federation_queue_full"
   | "federation_storage_limit"
-  | "federation_resync_required";
+  | "federation_resync_required"
+  | "federation_authority_unconfigured"
+  | "federation_authority_unavailable"
+  | "federation_authority_rollback"
+  | "federation_authority_epoch_mismatch"
+  | "federation_lock_authority_required"
+  | "federation_lock_conflict"
+  | "federation_lock_denied"
+  | "federation_lock_expired"
+  | "federation_lock_not_held"
+  | "federation_lock_revoked"
+  | "federation_fence_stale"
+  | "federation_lease_revoked"
+  | "federation_request_replay"
+  | "federation_request_invalid"
+  | "federation_request_expired"
+  | "federation_task_not_found"
+  | "federation_task_invalid_transition"
+  | "federation_task_stale_attempt"
+  | "federation_task_already_assigned"
+  | "federation_task_version_conflict"
+  | "federation_task_claim_expired"
+  | "federation_task_reconciliation_required"
+  | "federation_task_fence_stale"
+  | "federation_permission_required"
+  | "federation_fence_unenforceable";
 
 export class FederationError extends Error {
   readonly code: FederationErrorCode;
@@ -423,6 +469,126 @@ export interface FederationResyncMessage extends BaseMessage {
   signature: string;
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 7.3 — coordination authority (additive)                       */
+/* ------------------------------------------------------------------ */
+
+export type CoordinationAction =
+  | "lock.acquire"
+  | "lock.renew"
+  | "lock.release"
+  | "lock.inspect"
+  | "lock.revoke"
+  | "task.create"
+  | "task.assign"
+  | "task.claim"
+  | "task.acknowledge"
+  | "task.progress"
+  | "task.renew"
+  | "task.complete"
+  | "task.fail"
+  | "task.cancel"
+  | "task.handoff"
+  | "task.reconcile"
+  | "task.inspect"
+  | "coordination.sync";
+
+export interface CoordinationSignature {
+  alg: "Ed25519";
+  key_id: string;
+  value: string;
+}
+
+/**
+ * A node-authenticated coordination request. `request_seq` is a durable,
+ * monotonic per-requester sequence; the authority rejects a replayed sequence
+ * and returns the cached response for an exact duplicate request id. The
+ * request signature covers every field except `signature`.
+ */
+export interface CoordinationRequest {
+  schema: typeof FEDERATION_COORDINATION_REQUEST_SCHEMA;
+  request_id: string;
+  request_seq: number;
+  workspace_id: string;
+  authority_node_id: string;
+  requester_node_id: string;
+  action: CoordinationAction;
+  payload: Record<string, unknown>;
+  issued_at: string;
+  expires_at: string;
+  protocol_version: string;
+  signature: CoordinationSignature;
+}
+
+export interface CoordinationResponse {
+  schema: typeof FEDERATION_COORDINATION_RESPONSE_SCHEMA;
+  request_id: string;
+  request_seq: number;
+  workspace_id: string;
+  authority_node_id: string;
+  requester_node_id: string;
+  action: CoordinationAction;
+  ok: boolean;
+  result: Record<string, unknown> | null;
+  error: { code: string; detail: string } | null;
+  /** Durable authority incarnation. A lower value than a client has seen is a rollback. */
+  authority_epoch: number;
+  issued_at: string;
+  protocol_version: string;
+  signature: CoordinationSignature;
+}
+
+export interface CoordinationRequestMessage extends BaseMessage {
+  type: "coordination.request";
+  request: CoordinationRequest;
+}
+
+export interface CoordinationResponseMessage extends BaseMessage {
+  type: "coordination.response";
+  response: CoordinationResponse;
+}
+
+/**
+ * Operator authorization for destructive coordination actions. It is distinct
+ * from the node key that signs the request: cancellation, reconciliation and
+ * force-unlock require the operator key to be pinned for the workspace.
+ */
+export interface CoordinationOperatorScope {
+  schema: typeof FEDERATION_COORDINATION_OPERATOR_SCOPE_SCHEMA;
+  workspace_id: string;
+  authority_node_id: string;
+  action: "coordination.lock_revoke" | "coordination.task_cancel" | "coordination.task_reconcile";
+  target_id: string;
+  request_id: string;
+  issued_at: string;
+  expires_at: string;
+  nonce: string;
+}
+
+export interface CoordinationOperatorAuthorization {
+  scope: CoordinationOperatorScope;
+  operator_id: string;
+  operator_public_key: string;
+  signature: string;
+}
+
+/** Operator-signed authority designation (one explicit authority per workspace). */
+export interface CoordinationAuthorityDesignation {
+  schema: typeof FEDERATION_COORDINATION_AUTHORITY_SCHEMA;
+  workspace_id: string;
+  authority_node_id: string;
+  authority_public_key: string;
+  /** Durable authority epoch; rollback below a pinned epoch is refused. */
+  epoch: number;
+  generation: number;
+  issued_at: string;
+  expires_at: string;
+  nonce: string;
+  operator_id: string;
+  operator_public_key: string;
+  signature: string;
+}
+
 export type RelayToNodeMessage =
   | RelayChallengeMessage
   | RelayReadyMessage
@@ -441,6 +607,8 @@ export type RelayToNodeMessage =
   | FederationRelayReceiptMessage
   | FederationDestinationReceiptMessage
   | FederationResyncMessage
+  | CoordinationRequestMessage
+  | CoordinationResponseMessage
   | { type: "pong"; protocol_version: string; issued_at: string };
 
 /** The payload a relay signs when it issues a challenge. */

@@ -962,6 +962,52 @@ async function main() {
         && federation72Sum.files?.["evidence.json"] === mesh.sha256Hex(fs.readFileSync(federation72Evidence))
         && federation72Sum.files?.["README.md"] === mesh.sha256Hex(fs.readFileSync(path.join(federation72Dir, "README.md"))),
     );
+    // Phase-7.3 federation evidence (distributed locks/tasks). The authority is
+    // one operator-designated node, locks are advisory, the authority is never
+    // failed over automatically, and the same-host limitation is explicit.
+    const federation73Dir = path.join(repoEvidenceRoot, "federation", "2026-12-14-7.3");
+    const federation73Evidence = path.join(federation73Dir, "evidence.json");
+    const federation73Checksums = path.join(federation73Dir, "checksums.json");
+    const federation73Body = fs.existsSync(federation73Evidence) ? readJson(federation73Evidence) : null;
+    const federation73Sum = fs.existsSync(federation73Checksums) ? readJson(federation73Checksums) : null;
+    const federation73Text = federation73Body ? fs.readFileSync(federation73Evidence, "utf8") : "";
+    check(
+      "phase-7.3 federation evidence: single authority, signed frames, advisory fencing, fail-closed outage/partition, live revocation",
+      federation73Body?.schema === "usb-mesh-federation-7.3-evidence/v1"
+        && federation73Body?.runtime_observed === true
+        && federation73Body?.topology?.kind === "same_host_loopback"
+        && federation73Body?.topology?.physical_multi_machine === false
+        && federation73Body?.authority?.relay_is_transport_only === true
+        && federation73Body?.authority?.automatic_failover === false
+        && federation73Body?.authority?.global_ordering_claim === false
+        && federation73Body?.authority?.exactly_once_claim === false
+        && federation73Body?.authority?.designation_verified_on_peer === true
+        && federation73Body?.locks?.enforcement === "advisory"
+        && federation73Body?.locks?.alias_conflict_code === "federation_lock_conflict"
+        && federation73Body?.locks?.renew_kept_fence === true
+        && federation73Body?.locks?.replacement_fence > federation73Body?.locks?.fence
+        && federation73Body?.tasks?.assignment_is_not_execution_permission === true
+        && federation73Body?.tasks?.irreversible?.state_after_lease_expiry === "UNKNOWN"
+        && federation73Body?.tasks?.irreversible?.reconciliation_required === true
+        && federation73Body?.tasks?.irreversible?.operator_reconcile_state === "FAILED"
+        && federation73Body?.outage_and_restart?.fence_not_reused === true
+        && federation73Body?.asymmetric_partition?.winner_fence > federation73Body?.asymmetric_partition?.isolated_holder_fence
+        && federation73Body?.asymmetric_partition?.expired_holder_lock_present_after_reconnect === false
+        && federation73Body?.revocation?.revoked_node_state === "REVOKED"
+        && federation73Body?.revocation?.next_fence > federation73Body?.revocation?.revoked_lease_fence
+        && federation73Body?.secrets?.private_keys_in_bundle === false
+        && federation73Body?.secrets?.tokens_in_bundle === false
+        && federation73Body?.secrets?.pairing_codes_in_bundle === false
+        && federation73Body?.not_started?.phase_7_4 === true
+        && !federation73Text.includes("PRIVATE KEY"),
+      JSON.stringify(federation73Body?.topology ?? null),
+    );
+    check(
+      "phase-7.3 federation evidence checksums match the committed files",
+      federation73Sum?.algorithm === "sha256"
+        && federation73Sum.files?.["evidence.json"] === mesh.sha256Hex(fs.readFileSync(federation73Evidence))
+        && federation73Sum.files?.["README.md"] === mesh.sha256Hex(fs.readFileSync(path.join(federation73Dir, "README.md"))),
+    );
     const customWsVerification = repoVerified("custom-ws");
     check(
       "the family-B bundle verifies supported with its pinned publisher key",

@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1 and 7.2 implemented, 7.3 not started.** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented, 7.4 not started.** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 is appended below; 7.3 is not started.** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 and 7.3 are appended below; 7.4 is not started.** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -77,8 +77,8 @@ Implementation notes that matter to the spec above:
 
 **Historical 7.1 boundary:** 7.2 event replication/receipts/cursors and 7.3 cross-node
 locks/tasks with fencing were not part of the 7.1 change. **7.2 is now implemented** (see the
-appended 7.2 section); **7.3 cross-node locks/tasks with fencing is not started** and has no
-code, CLI command, capability claim or test.
+appended 7.2 and 7.3 sections); **7.3 is implemented** with code, CLI authority commands and tests.
+Phase 7.4 is not started.
 
 ### 7.1 residual risks (recorded, not hidden)
 
@@ -96,7 +96,7 @@ code, CLI command, capability claim or test.
 
 ## 7.1 security hardening (appended 2026-12-14)
 
-**Additive hardening on top of the merged 7.1. At the time of this hardening 7.2/7.3 were not started; 7.2 is appended below, 7.3 is not started.**
+**Additive hardening on top of the merged 7.1. At the time of this hardening 7.2/7.3 were not started; both are appended below.**
 
 - **Operator identity is separate from the node key.** `federation init` (or
   `federation operator-init`) creates `<state>/federation/operator.key`
@@ -123,7 +123,7 @@ code, CLI command, capability claim or test.
 ## Implementation status - phase 7.2 (appended 2026-12-14)
 
 **7.2 is implemented: replicated events, receipts, durable cursors and E2E DIRECT/TEAM/BROADCAST.
-7.3 (cross-node locks/tasks with fencing) is not started.**
+7.3 is appended in section 12.**
 
 | 7.2 deliverable | Location |
 |---|---|
@@ -173,10 +173,10 @@ Design facts and boundaries:
 - **Tests:** `scripts/check-federation-7.2.mjs` (offline, 3 OS, real relay + real node daemons)
   covers batch integrity, replay/rollback/gap, limits, cursor crash/restart, receipts, E2E
   capture/keys/nonces/rotation, cross-workspace/unauthorized/revoked and local-first partition.
-  The adversarial runner now requires twelve suites (the original ten plus `federation-batch`
-  and `federation-e2e`) with strict PASS/FAIL/INCOMPLETE and no skips.
-- **7.3 not started:** no distributed locks, tasks, fencing or conflict merging exist here;
-  their lock/task/presence merge semantics remain specification only.
+  The adversarial runner now required twelve suites at 7.2 (the original ten plus `federation-batch`
+  and `federation-e2e`) with strict PASS/FAIL/INCOMPLETE and no skips; 7.3 adds a thirteenth suite, `federation-coordination`.
+- **7.3 (now implemented in section 12):** at 7.2 time no distributed locks/tasks existed;
+  the 7.3 authority, fencing and task state machines are recorded in phase-7.3-authority.md.
 
 ### 7.2 residual risks (recorded, not hidden)
 
@@ -195,3 +195,28 @@ Design facts and boundaries:
   can be dropped and is re-emitted on idempotent re-delivery. Delivery is at-least-once.
 - If a relay was upgraded from 7.1 without re-pairing, it has no pairing record for existing
   peers and refuses store-and-forward until operators re-pair through the upgraded relay.
+## 12. Implementation notes - phase 7.3 (appended 2026-12-14)
+
+**7.3 distributed locks/tasks is implemented.** The authority model is recorded in
+[phase-7.3-authority.md](phase-7.3-authority.md). In short:
+
+- one operator-designated authority node per workspace owns durable lock and task state;
+- the relay only routes signed `coordination.request` / `coordination.response` frames and
+  cannot mint a grant, fence, lease, task transition or receipt;
+- grants bind `authority_node_id`, `authority_epoch`, `workspace_id` and
+  `canonical_resource_id`; a per-resource monotonic fence and lease generation persist in
+  `<state>/federation/coordination/authority-ledger.json`;
+- there is no automatic authority failover, quorum or leader election. An unreachable
+  authority means cross-node WRITE/EXCLUSIVE acquire/renew and task mutations fail closed;
+- lease expiry uses the authority's own monotonic clock (wall-clock rollback cannot make a
+  lease live again); clients pin the highest epoch and per-resource fence they have seen;
+- every distributed lock is explicitly `enforcement: "advisory"`. The mesh does not
+  intercept arbitrary real file/port/process writes; a stale holder cannot renew/claim in
+  the mesh, but a real safety boundary requires a resource adapter that checks the fence;
+- when a valid authority designation exists, the local mesh daemon refuses local
+  `WRITE`/`EXCLUSIVE` locks in that workspace (`federation_lock_authority_required`), so the
+  local-only namespace cannot bypass the federated namespace. Local READ/SHARED and the
+  entire local-first mode without a designation are unchanged.
+
+Historical statements in sections 9-11 that say 7.3 was not started are retained as
+phase-accurate history. Current code and tests implement 7.3; phase 7.4 is not started.

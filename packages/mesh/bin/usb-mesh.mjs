@@ -159,6 +159,12 @@ const USAGE = `usage: usb mesh <command> [options]
                           operator: remove membership without a revocation entry
   federation health [--root DIR] [--json]
                           authenticated relay health (liveness/readiness only)
+  federation authority set --node usb-mesh-node:... [--epoch N] [--root DIR] [--json]
+                          sign the operator designation of the single workspace
+                          lock/task authority; copy authority.json to each node
+                          (peers verify it against pinned operator keys)
+  federation authority status [--root DIR] [--json]
+                          show the local designation and whether it verifies
   federation up [--root DIR] [--reconnect-base-ms N] [--reconnect-max-ms N]
           [--exit-after-ms N] [--json]
                           run the federation node daemon (relay link + 7.2 event
@@ -190,8 +196,8 @@ Phase 7.1/7.2: federation is off by default and needs a self-hosted usb-mesh-rel
 (WSS/TLS 1.3). Pairing and revocation are local operator actions; the relay is
 only transport. Event replication, receipts, durable cursors and E2E DIRECT
 content are implemented in 7.2 (automatically active in federation up when a
-local workspace store exists). Cross-node locks/tasks (7.3) are not implemented
-and no command here claims them.
+local workspace store exists). Cross-node locks/tasks (7.3) use the operator-designated authority in authority.json
+and any lock is labelled advisory unless a real resource adapter enforces its fence.
 `;
 
 const EXIT_USAGE = 2;
@@ -279,6 +285,7 @@ function parseArgs(argv) {
     "--reconnect-base-ms",
     "--reconnect-max-ms",
     "--freshness-max-age-ms",
+    "--epoch",
     "--tls-ca",
     "--tls-cert",
     "--tls-key",
@@ -1811,6 +1818,89 @@ async function commandFederation(flags) {
     return;
   }
 
+  if (action === "authority") {
+    const sub = (flags.rest[1] ?? "status").toLowerCase();
+    const node = openFederationNode(runtime, flags);
+    const state = node.store.require();
+    if (!state.workspace_id) fail("federation has no workspace yet; run federation init --workspace ws_...");
+    if (sub === "set") {
+      if (!flags.node) fail("federation authority set needs --node usb-mesh-node:...");
+      if (!/^usb-mesh-node:[A-Z2-7]{52}$/.test(flags.node)) fail("--node must be usb-mesh-node:...");
+      if (!node.operator) fail("authority designation needs an operator key; run federation operator-init");
+      let authorityPublicKey;
+      if (flags.node === node.identity.node_id) authorityPublicKey = node.identity.public_key;
+      else {
+        authorityPublicKey = node.peerPublicKey(flags.node);
+        if (!authorityPublicKey) fail("--node must be this node or a currently paired peer");
+      }
+      const rawExisting = runtime.readCoordinationAuthorityConfig(stateRoot);
+      const existing = rawExisting && typeof rawExisting === "object" ? rawExisting : null;
+      const previousEpoch = existing && Number.isSafeInteger(existing.epoch) ? existing.epoch : 0;
+      const previousGeneration = existing && Number.isSafeInteger(existing.generation) ? existing.generation : 0;
+      const epoch = flags.epoch === undefined ? previousEpoch + 1 : Number(flags.epoch);
+      if (!Number.isSafeInteger(epoch) || epoch < 1) fail("--epoch must be a positive integer");
+      if (epoch <= previousEpoch) fail(`--epoch must be above the local designation epoch ${previousEpoch}`);
+      const designation = runtime.createCoordinationAuthorityDesignation({
+        operator: node.operator,
+        workspaceId: state.workspace_id,
+        authorityNodeId: flags.node,
+        authorityPublicKey,
+        epoch,
+        generation: previousGeneration + 1,
+        now: Date.now(),
+      });
+      const file = runtime.writeCoordinationAuthorityConfig(stateRoot, designation);
+      const body = {
+        configured: true,
+        authority_node_id: flags.node,
+        authority_public_key: authorityPublicKey,
+        epoch,
+        generation: previousGeneration + 1,
+        operator_id: node.operator.operator_id,
+        file,
+        workspace_id: state.workspace_id,
+        next: "copy authority.json to every node; each peer verifies the operator signature against pinned operator keys",
+      };
+      if (flags.json) {
+        print(body, true);
+        return;
+      }
+      process.stdout.write(`authority ${flags.node} (epoch ${epoch})\n`);
+      process.stdout.write(`  file     ${file}\n`);
+      process.stdout.write("  signed with the operator key; copy it to peers; the relay is never the authority\n");
+      return;
+    }
+    if (sub === "status") {
+      const raw = runtime.readCoordinationAuthorityConfig(stateRoot);
+      let verified = null;
+      let error = null;
+      try {
+        verified = raw === null ? null : runtime.loadCoordinationDesignation(node, state.workspace_id, Date.now());
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : "authority designation does not verify";
+      }
+      const body = {
+        configured: raw !== null,
+        verified: verified !== null,
+        designation: verified?.designation ?? null,
+        error,
+        workspace_id: state.workspace_id,
+      };
+      if (flags.json) {
+        print(body, true);
+        return;
+      }
+      if (!body.configured) {
+        process.stdout.write("no coordination authority designation in this state root\n");
+        return;
+      }
+      process.stdout.write(`authority ${body.designation?.authority_node_id ?? "(unverified)"} verified=${body.verified}\n`);
+      if (error) process.stdout.write(`  error ${error}\n`);
+      return;
+    }
+    fail(`unknown authority command ${sub}; expected set|status`);
+  }
+
   if (action === "up") {
     const controller = new AbortController();
     const stop = () => controller.abort();
@@ -1842,7 +1932,7 @@ async function commandFederation(flags) {
     return;
   }
 
-  fail(`unknown federation command ${action || "(missing)"}; expected init|operator-init|status|pair|approve|distrust|revoke|unpair|health|up`);
+  fail(`unknown federation command ${action || "(missing)"}; expected init|operator-init|status|pair|approve|distrust|revoke|unpair|health|authority|up`);
 }
 
 async function main() {

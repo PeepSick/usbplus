@@ -1,0 +1,113 @@
+{
+  "schema": "usb-mesh-federation-7.3-evidence/v1",
+  "generated_at": "2026-12-14T17:58:20.544Z",
+  "runtime_observed": true,
+  "workspace_id": "ws_01J0000000000000000000000C",
+  "topology": {
+    "kind": "same_host_loopback",
+    "same_host_loopback": true,
+    "physical_multi_machine": false,
+    "physical_multimachine": false,
+    "relay_self_hosted": true,
+    "authority_daemon": true,
+    "node_clients": 2,
+    "note": "Same-host loopback evidence only; two real hosts remain a separate release exercise."
+  },
+  "authority": {
+    "authority_node_id": "usb-mesh-node:CPBJWU6YZYPCGPDPCSWDRJBL2XGRPEB6WBSAUJNKSMO6BUE2JPVQ",
+    "node_ids": {
+      "a": "usb-mesh-node:CPBJWU6YZYPCGPDPCSWDRJBL2XGRPEB6WBSAUJNKSMO6BUE2JPVQ",
+      "b": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
+      "c": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA"
+    },
+    "operator_id": "usb-mesh-operator:EF37FIOYEE6HJJ5T25HQ6XHAVBNNI3QPYSYLXNGR6YIFK653RHJA",
+    "operator_key_distinct_from_node_key": true,
+    "authority_epoch": 1,
+    "designation_verified_on_peer": true,
+    "relay_is_transport_only": true,
+    "automatic_failover": false,
+    "quorum": false,
+    "global_ordering_claim": false,
+    "exactly_once_claim": false
+  },
+  "locks": {
+    "winner_node_id": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
+    "winner_agent_id": "agent-b",
+    "canonical_resource_id": "file:src/evidence-lock.ts",
+    "mode": "WRITE",
+    "fence": 1,
+    "lease_generation": 1,
+    "enforcement": "advisory",
+    "alias_conflict_code": "federation_lock_conflict",
+    "renew_kept_fence": true,
+    "replacement_fence": 2,
+    "replacement_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA"
+  },
+  "tasks": {
+    "task_id": "task_01M9TV8XXWF7VWAE29B1QN9SH6",
+    "states": [
+      "CREATED",
+      "ASSIGNED",
+      "CLAIMED",
+      "ACKNOWLEDGED",
+      "IN_PROGRESS",
+      "COMPLETED"
+    ],
+    "attempt_id": "att_01M9TV8XZ1AKN8QAGYDQ3C0MRD",
+    "claim_fence": 1,
+    "assignment_is_not_execution_permission": true,
+    "irreversible": {
+      "task_id": "task_01M9TV8Y0RZ8WZDJ5YPE8JMZ31",
+      "state_after_lease_expiry": "UNKNOWN",
+      "reconciliation_required": true,
+      "reclaim_refusal_code": "federation_task_invalid_transition",
+      "operator_reconcile_state": "FAILED"
+    }
+  },
+  "outage_and_restart": {
+    "authority_down_refusal_code": "federation_authority_unavailable",
+    "pre_restart_fence": 1,
+    "post_restart_fence": 2,
+    "fence_not_reused": true
+  },
+  "asymmetric_partition": {
+    "isolated_holder_fence": 1,
+    "winner_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA",
+    "winner_fence": 2,
+    "reconnect_active_lock_ids": [
+      "lck_01M9TV963V1EMBJ3TV0FSAJJHR"
+    ],
+    "expired_holder_lock_present_after_reconnect": false,
+    "stale_renew_refusal_code": "federation_lock_expired"
+  },
+  "revocation": {
+    "revoked_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA",
+    "operator_revoke_accepted": true,
+    "revoked_node_state": "REVOKED",
+    "revoked_lease_id": "lck_01M9TV965FT8PWEYS47N0ZSYB1",
+    "revoked_lease_fence": 1,
+    "next_holder_node_id": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
+    "next_fence": 2,
+    "revoked_renew_refusal_code": "federation_revoked"
+  },
+  "secret_scan": {
+    "private_key_material_in_logs_or_status": false,
+    "operator_authorization_tokens_recorded": false
+  },
+  "secrets": {
+    "private_keys_in_bundle": false,
+    "tokens_in_bundle": false,
+    "pairing_codes_in_bundle": false
+  },
+  "not_started": {
+    "phase_7_4": true
+  },
+  "limitations": [
+    "All locks are advisory unless a real resource adapter enforces the fence; the mesh does not intercept arbitrary real-resource writes.",
+    "No automatic authority failover, quorum or Byzantine consensus exists.",
+    "A full authority snapshot rollback is detectable only by clients that already observed a higher epoch/fence.",
+    "Lease expiry trusts the authority host clock with a persisted monotonic floor.",
+    "Same-host loopback is not physical multi-machine validation.",
+    "No global ordering or exactly-once execution claim."
+  ]
+}
