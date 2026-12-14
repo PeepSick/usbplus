@@ -26,3 +26,4 @@ export * from "./resources/index.js";
 export * from "./tasks/index.js";
 export * from "./decisions/index.js";
 export * from "./adapters/index.js";
+export * from "./federation/index.js";

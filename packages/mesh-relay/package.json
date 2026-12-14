@@ -1,0 +1,40 @@
+{
+  "name": "@peepsick/usb-mesh-relay",
+  "version": "0.1.0",
+  "description": "Self-hosted WSS relay for USB Agent Mesh federation phase 7.1: TLS 1.3 transport, node key challenge/response, operator pairing exchange, revocation fanout and health. The relay is not an identity or policy authority; it cannot authorize a node, and 7.1 has no store-and-forward event replication.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "usb-mesh-relay": "./bin/usb-mesh-relay.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "typescript": "*",
+    "@types/node": "22.19.15"
+  },
+  "license": "MIT",
+  "author": "PeepSick Labs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeepSick/usbplus.git",
+    "directory": "packages/mesh-relay"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

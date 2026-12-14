@@ -1,0 +1,132 @@
+{
+  "schema": "usb-mesh-federation-evidence/v1",
+  "phase": "7.1",
+  "capability": "relay node identity, operator pairing, unpair, revocation, revocation freshness, health",
+  "topology": {
+    "kind": "same_host_loopback",
+    "physical_multimachine": false,
+    "note": "Two real node daemon processes and one real self-hosted relay process on one host over loopback/TLS 1.3. This is NOT physical multi-machine validation; that requires two real hosts and is recorded separately.",
+    "network": "127.0.0.1 only",
+    "store_and_forward": "off",
+    "event_replication": "not implemented (7.2 not started)",
+    "distributed_locks_or_tasks": "not implemented (7.3 not started)"
+  },
+  "environment": {
+    "os": "Windows_NT 10.0.26300 (x64)",
+    "node": "v24.15.0",
+    "recorded_at": "2026-12-14T03:30:04.473Z",
+    "protocol_version": "usb-mesh-federation/v1",
+    "relay_protocol_version": "usb-mesh-relay/v1",
+    "tls": "TLSv1.3",
+    "test_tls_fixture": "packages/mesh/tests/fixtures/tls (TEST-ONLY, not a secret)"
+  },
+  "relay": {
+    "relay_id": "usb-mesh-relay:7LAITRARRKBLFU4MLADYA7EY2A5ONRPX2JZXTCAZPSFO3GYITVLA",
+    "relay_id_after_restart": "usb-mesh-relay:7LAITRARRKBLFU4MLADYA7EY2A5ONRPX2JZXTCAZPSFO3GYITVLA",
+    "relay_id_continuity": true,
+    "relay_identity_sha256": "b69d4b002a8d928a69cd4caf69e5f357339bf95365d74f69341d086daaa77166",
+    "pairing_ttl_ms": 600000,
+    "revoked_nodes_before_revocation": 0,
+    "revoked_nodes_after_revocation": 1,
+    "revocation_generation_after_revocation": 1,
+    "revoked_nodes_after_restart": 1
+  },
+  "nodes": [
+    {
+      "label": "nodeA (initiator/revoker)",
+      "node_id": "usb-mesh-node:H64QLV2EHHPWC44RZOVWOYIAXNCR6Y72CNHOVMSENJ6SK7VMC3HQ",
+      "workspace_id": "ws_01J0000000000000000000000A",
+      "node_key_file_mode": "windows-acl-best-effort",
+      "node_public_key_sha256": "ad21ffa2a0817bdc7930c4362d625ddc72836d6244dabd2b4d866c99d6207cda",
+      "private_key_exported": false,
+      "state_after_pairing": "PAIRED",
+      "state_after_revocation": "UNPAIRED",
+      "peer_node_id": "usb-mesh-node:BXHX4CFXCUYDCSGKYJN457GJOCO3G2LAYZ34B4DXK5AF6PECNEIA"
+    },
+    {
+      "label": "nodeB (approver/revoked)",
+      "node_id": "usb-mesh-node:BXHX4CFXCUYDCSGKYJN457GJOCO3G2LAYZ34B4DXK5AF6PECNEIA",
+      "workspace_id": "ws_01J0000000000000000000000A",
+      "node_key_file_mode": "windows-acl-best-effort",
+      "node_public_key_sha256": "7b15e9d808d25a8e4b9481c20cc5f09b60f4f8c581b401cdd4c553b92b848b78",
+      "private_key_exported": false,
+      "state_after_pairing": "PAIRED",
+      "state_after_revocation": "REVOKED",
+      "peer_node_id": "usb-mesh-node:H64QLV2EHHPWC44RZOVWOYIAXNCR6Y72CNHOVMSENJ6SK7VMC3HQ"
+    }
+  ],
+  "handshake": {
+    "relay_id": "usb-mesh-relay:7LAITRARRKBLFU4MLADYA7EY2A5ONRPX2JZXTCAZPSFO3GYITVLA",
+    "session_id": "ses_hlLRvq7dA4F-Ie8r",
+    "tls": "TLSv1.3",
+    "challenge_signature_verified": true,
+    "relay_nonce_sha256": "793137d1a3a02b53024338c80fed0ae2a71675205977157fbd0476affb9d99ba",
+    "node_hello_nonce_sha256": "160aa0279d0e32d50204004db9ad909b5390043f19405314ba22e30acc29e7d4",
+    "relay_nonce_reuse_allowed": false,
+    "daemon_session_a": "ses_cCuCg2qe9NoIhQAi",
+    "daemon_session_b": "ses_n8uXfSpWDcZMmLUZ",
+    "replayed_handshake_refused": true,
+    "identity_spoofing_refused": true,
+    "relay_key_pin_enforced": true,
+    "note": "Only SHA-256 hashes of nonces are recorded; nonces themselves are never stored."
+  },
+  "pairing": {
+    "workspace_id": "ws_01J0000000000000000000000A",
+    "requester_node_id": "usb-mesh-node:H64QLV2EHHPWC44RZOVWOYIAXNCR6Y72CNHOVMSENJ6SK7VMC3HQ",
+    "target_node_id": "usb-mesh-node:BXHX4CFXCUYDCSGKYJN457GJOCO3G2LAYZ34B4DXK5AF6PECNEIA",
+    "token_issued_at": "2026-12-14T03:30:01.346Z",
+    "token_created_at": "2026-12-14T03:30:01.453Z",
+    "token_expires_at": "2026-12-14T03:40:01.453Z",
+    "token_ttl_ms": 600000,
+    "token_used_at": "2026-12-14T03:30:01.710Z",
+    "token_status": "APPROVED",
+    "token_hash_sha256": "fb05ff3da90ea2ec9aa46f028b4cdb5f98dddac96f9553ae6dce00a9cc59f28e",
+    "token_stored_hashed_only": true,
+    "approved_at": "2026-12-14T03:30:01.724Z",
+    "both_operators_approved": true,
+    "single_use_refused": true,
+    "relay_minted_membership": false
+  },
+  "restart_continuity": {
+    "node_id_before": "usb-mesh-node:H64QLV2EHHPWC44RZOVWOYIAXNCR6Y72CNHOVMSENJ6SK7VMC3HQ",
+    "node_id_after": "usb-mesh-node:H64QLV2EHHPWC44RZOVWOYIAXNCR6Y72CNHOVMSENJ6SK7VMC3HQ",
+    "node_public_key_sha256_before": "ad21ffa2a0817bdc7930c4362d625ddc72836d6244dabd2b4d866c99d6207cda",
+    "node_public_key_sha256_after": "ad21ffa2a0817bdc7930c4362d625ddc72836d6244dabd2b4d866c99d6207cda",
+    "session_before": "ses_cCuCg2qe9NoIhQAi",
+    "session_after": "ses_oocPag5S92FS60xW",
+    "rehandshaked": true,
+    "state": "PAIRED"
+  },
+  "revocation": {
+    "revoked_node_id": "usb-mesh-node:BXHX4CFXCUYDCSGKYJN457GJOCO3G2LAYZ34B4DXK5AF6PECNEIA",
+    "revocation_started_at": "2026-12-14T03:30:02.862Z",
+    "revoking_node_id": "usb-mesh-node:H64QLV2EHHPWC44RZOVWOYIAXNCR6Y72CNHOVMSENJ6SK7VMC3HQ",
+    "generation": 1,
+    "broadcast": "sent",
+    "revoked_at": "2026-12-14T03:30:02.966Z",
+    "live_connection_terminated_ms": 287,
+    "revoked_node_state_seen": "REVOKED",
+    "revoked_node_reconnect_refused": true,
+    "revocation_persisted_after_relay_restart": true,
+    "revocation_generation_after_restart": 1,
+    "freshness_verified_at_pairing": true,
+    "freshness_fail_closed_when_unverified": "covered_by scripts/check-federation-7.1.mjs"
+  },
+  "checks": {
+    "two_independent_identities": true,
+    "pairing_via_relay": true,
+    "token_expiry_max_10_min": true,
+    "revocation_terminates_connection": true,
+    "revocation_persists": true,
+    "relay_identity_continues_across_restart": true,
+    "node_identity_continues_across_restart": true,
+    "local_mesh_unaffected": true
+  },
+  "secrets": {
+    "private_keys_in_bundle": false,
+    "pairing_token_in_bundle": false,
+    "token_hash_in_bundle": false,
+    "message_plaintext_in_bundle": false,
+    "note": "No key, token, token hash or message plaintext is written; nonces appear as SHA-256 only."
+  }
+}

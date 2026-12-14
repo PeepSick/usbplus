@@ -291,3 +291,45 @@ The adversarial runner covers ten suites (identity, authorization, audit-integri
 event-replay, recovery, mcp-tools, resource-locks, workspace-isolation, task-execution,
 council) and writes `artifacts/security/agent-mesh-adversarial-report.json`; only `PASS`
 exits zero.
+
+## Phase 7.1 — federation (off by default)
+
+The package now also exports `packages/mesh/src/federation/*`: a persistent
+Ed25519 node identity (`node_id = usb-mesh-node:<base32>`), the node federation
+state (`UNPAIRED/PAIRING/PAIRED/DEGRADED/REVOKED`), operator pairing with
+one-time workspace/node-bound tokens, local revocation with a signed broadcast
+and a relay-signed revocation-freshness gate, a WSS client to the self-hosted
+relay (`packages/mesh-relay`) and a federation node daemon.
+
+```bash
+usb mesh federation init --relay wss://relay:8787 --relay-key usb-mesh-relay:... --workspace ws_...
+usb mesh federation status --json
+usb mesh federation pair --workspace ws_... --peer usb-mesh-node:...     # prints a one-time code
+usb mesh federation approve --code CODE                                  # on the peer
+usb mesh federation revoke --node usb-mesh-node:...                      # local + broadcast
+usb mesh federation unpair --node usb-mesh-node:...
+usb mesh federation health --json
+usb mesh federation up                                                   # relay link daemon
+```
+
+Boundaries that are part of the contract, not implementation detail:
+
+- **Off by default.** No key, state, socket or background process exists until
+  `federation init`; the local daemon never imports federation at startup, and
+  local-only phases 1–6 behavior is unchanged (D11).
+- **The relay cannot authorize a node.** Membership comes only from pairing
+  records created by the two operators (`pair` + `approve`). A relay message
+  claiming authorization is refused and recorded.
+- **Revocation is local first.** The signed record and local revocation set are
+  written before any network I/O; if the relay is down the peer is still
+  refused. Revoked node ids stay in the set so replay stays rejected.
+- **No 7.2/7.3.** There is no batch replication, receive cursor, receipt, E2E
+  DIRECT content, cross-node lock or task handoff. Those sections of the 7.0
+  spec remain specification only.
+- Keys/tokens never enter logs, status output or evidence; pairing state stores
+  only the token hash.
+
+The federation suite is `node scripts/check-federation-7.1.mjs` (offline, real
+relay + real node daemons, 3 OS). Phase 7.1 evidence lives in
+`evidence/federation/2026-12-14/` and is labelled same-host/loopback, **not**
+physical multi-machine validation.

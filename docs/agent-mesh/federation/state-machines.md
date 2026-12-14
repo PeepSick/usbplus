@@ -85,3 +85,34 @@ States: `CONNECTED → PARTITIONED → HEALING → CONNECTED`.
 - Federation is **disabled** until `usb mesh federation init` + explicit pairing.
 - A node with no relay runs exactly as today (local-only).
 - No background federation process starts without operator opt-in.
+
+## 7. Implementation notes — phase 7.1 (appended)
+
+Implemented in 7.1: §1 node lifecycle (except `ROTATING`, which is not implemented), §2 pairing
+handshake (token + operator approval on both nodes, then the relay-key-proof handshake), and
+the revocation/freshness rules that gate those transitions. §3 (batch receive), §4
+(cross-node lock) and §5 (partition/merge of batches/tasks/locks) are **not implemented**;
+7.2 and 7.3 are not started.
+
+| Spec transition | 7.1 implementation |
+|---|---|
+| `UNPAIRED → PAIRING` | `federation pair` writes an OUTBOUND PENDING token (hashed) and sends `pair.request`; the target stores an INBOUND PENDING token. |
+| `PAIRING → PAIRED` | target operator `federation approve --code` sends a node-signed `pair.approve`; the initiator verifies workspace, both node ids, token hash, request nonce, signature and expiry, then both persist a `PAIRED` peer record. |
+| `PAIRING → UNPAIRED` | token TTL expiry or `pair.deny` (the CLI exposes expiry; deny is handled by the library). |
+| `PAIRED → DEGRADED` | relay session close; the daemon persists `DEGRADED` and keeps retrying with exponential backoff. Local mesh work is untouched. |
+| `DEGRADED → PAIRED` | successful challenge/`node.hello`/`relay.ready` handshake. A *new* relay session is required; no state is rewritten. |
+| `PAIRED/DEGRADED → REVOKED` | local operator `federation revoke` writes and signs the record locally first; a received signed revocation for this node also forces `REVOKED`. The relay terminates live connections and refuses reconnects. |
+| `REVOKED` never leaves by itself | the node refuses to pair/connect; only a fresh operator action on a new identity can pair again. 7.1 deliberately has no un-revoke. |
+
+Additional 7.1 rules enforced by tests:
+
+- Membership requires a **local operator action on both nodes**; the relay cannot move a node to
+  `PAIRED` and any relay authorization claim is refused and recorded.
+- A revoked node is refused **and** its live relay connection is terminated immediately; the
+  local revocation set and relay revoked set both survive restarts.
+- Authorizing a peer requires pairing **and** verifiable revocation freshness. If the signed
+  relay snapshot is missing, stale (default window 5 minutes), rolled back or wrongly signed,
+  authorization returns `federation_revocation_unverified` (fail-closed).
+- Revocation is not key deletion: the revoked node id stays in the set so replayed messages from
+  that identity stay rejected.
+
