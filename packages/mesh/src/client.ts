@@ -380,7 +380,7 @@ export class MeshClient {
   }
 
   private waitForOpen(): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("mesh websocket open timed out")), 5000);
       this.socket.once("open", () => {
         clearTimeout(timer);
@@ -391,10 +391,12 @@ export class MeshClient {
         reject(error);
       });
     });
+    promise.catch(() => undefined);
+    return promise;
   }
 
   private hello(): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete("hello");
         reject(new Error("mesh welcome timed out"));
@@ -418,6 +420,10 @@ export class MeshClient {
         cursor: this.cursorValue,
       }));
     });
+    // A late daemon error/close can reject a handshake nobody awaits anymore;
+    // keep it from becoming an unhandled rejection (await callers still see it).
+    promise.catch(() => undefined);
+    return promise;
   }
 
   private attachSocket(): void {
@@ -564,7 +570,7 @@ export class MeshClient {
   /** Send one signed envelope over the live socket. */
   async send(envelope: Envelope): Promise<SendReceipt> {
     if (this.closed) throw new Error("mesh client is closed");
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<SendReceipt>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(envelope.message_id);
         reject(new Error("mesh send timed out"));
@@ -591,6 +597,8 @@ export class MeshClient {
       });
       this.socket.send(JSON.stringify({ frame: "send", envelope }));
     });
+    promise.catch(() => undefined);
+    return promise;
   }
 
   /** Build, sign and send one envelope for this client's agent. */
@@ -1289,7 +1297,7 @@ export class MeshClient {
   }
 
   waitForEvent(predicate: (event: MeshEvent) => boolean, timeoutMs = 5000): Promise<MeshEvent> {
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<MeshEvent>((resolve, reject) => {
       const timer = setTimeout(() => {
         const index = this.eventWaiters.findIndex((waiter) => waiter.timer === timer);
         if (index >= 0) this.eventWaiters.splice(index, 1);
@@ -1297,6 +1305,8 @@ export class MeshClient {
       }, timeoutMs);
       this.eventWaiters.push({ predicate, resolve, reject, timer });
     });
+    promise.catch(() => undefined);
+    return promise;
   }
 
   async close(): Promise<void> {
