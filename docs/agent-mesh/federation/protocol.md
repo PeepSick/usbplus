@@ -150,7 +150,7 @@ Failures are audited and never downgraded to "trusted".
 
 7.1 implements §1 identities (node + relay), §2 pairing (token/approval) and §6 control
 messages limited to pairing/revocation/health. It does **not** implement §3 (batch envelope),
-§4 (receive/ordering/replay) or §5 (E2E DIRECT content); at 7.1 time 7.2 and 7.3 were not started; 7.2 is now appended in section 11 and 7.3 remains not started.
+§4 (receive/ordering/replay) or §5 (E2E DIRECT content); at 7.1 time 7.2 and 7.3 were not started; 7.2 is appended in section 11 and 7.3 in section 12.
 
 ### 9.1 Transport handshake (`usb-mesh-relay/v1`)
 
@@ -205,7 +205,7 @@ failures → `federation_pairing_binding_mismatch`. Unknown revocation freshness
 
 ## 10. Security hardening � authenticated node ? authorized operator (appended 7.1-hardening)
 
-This section is additive to section 9. At the time of 7.1 hardening 7.2/7.3 were unimplemented; 7.2 is appended in section 11 and 7.3 remains not started. It closes the gap where a
+This section is additive to section 9. At the time of 7.1 hardening 7.2/7.3 were unimplemented; 7.2 is appended in section 11 and 7.3 in section 12. It closes the gap where a
 compromised node key could act as workspace authority.
 
 ### 10.1 Two identities per node
@@ -306,7 +306,7 @@ ids only; no keys/tokens).
 ## 11. Implementation notes - phase 7.2 (appended 2026-12-14)
 
 7.2 implements �3 (signed batch envelope), �4 (receive/ordering/replay) and �5 (E2E
-DIRECT/TEAM/BROADCAST). 7.3 (cross-node locks/tasks) is **not started**.
+DIRECT/TEAM/BROADCAST). 7.3 (cross-node locks/tasks) is implemented in section 12.
 
 ### 11.1 Batch envelope and chain
 
@@ -398,4 +398,63 @@ DIRECT/TEAM/BROADCAST). 7.3 (cross-node locks/tasks) is **not started**.
   `scripts/run-mesh-adversarial.mjs` (12 suites, strict PASS/FAIL/INCOMPLETE, no skips).
 - Evidence: `evidence/federation/2026-12-14-7.2/` (same-host loopback label retained; no
   keys/tokens/plaintext).
-- 7.3 is not started. No distributed lock, task, fencing or conflict merging code exists.
+- 7.3 is implemented in section 12; phase 7.4 is not started.
+## 12. Implementation notes - phase 7.3 (appended 2026-12-14)
+
+7.3 adds explicit signed coordination frames; the relay routes them but never signs them.
+
+### 12.1 Wire messages
+
+- `coordination.request` carries `CoordinationRequest` (`usb-mesh-coordination-request/v1`):
+  `{schema, request_id, request_seq, workspace_id, authority_node_id, requester_node_id,
+  action, payload, issued_at, expires_at, protocol_version, signature}`.
+- `coordination.response` carries `CoordinationResponse`
+  (`usb-mesh-coordination-response/v1`): the request binding plus `{ok, result, error,
+  authority_epoch, issued_at, protocol_version, signature}`. The authority node key signs
+  every response; a response signed by a relay or other key is refused.
+- The signature covers every field except `signature` (canonical JSON), including the
+  result/error and authority epoch.
+
+The relay validates schema/workspace/node bindings, requires the sender to be the
+authenticated requester (or authority), requires a paired routing pair, refuses revoked
+participants and self-addressed requests, and never queues these frames. An unavailable
+authority returns `relay.peer_unavailable`; the node maps that to a fail-closed federation
+error. No delayed grant is delivered later.
+
+### 12.2 Actions
+
+Lock: `lock.acquire`, `lock.renew`, `lock.release`, `lock.inspect`, `lock.revoke`.
+Task: `task.create`, `task.assign`, `task.claim`, `task.acknowledge`, `task.progress`,
+`task.renew`, `task.complete`, `task.fail`, `task.cancel`, `task.handoff`,
+`task.reconcile`, `task.inspect`. Reconnect reconciliation: `coordination.sync`.
+
+Authority-only application lives in `CoordinationAuthority.handleRequest`; clients use
+`FederationCoordinator`. The durable ledger is
+`<state>/federation/coordination/authority-ledger.json`; per-node request sequences and
+epoch/fence high-water live in `client-state.json`; the operator designation is
+`authority.json`.
+
+`lock.revoke`, `task.cancel` and `task.reconcile` additionally require an operator-signed
+scope (`usb-mesh-coordination-operator-scope/v1`) bound to workspace, authority, action,
+target and request id, with a single-use nonce and a pinned operator key. A node key alone
+never satisfies these actions.
+
+### 12.3 State and error additions
+
+Lock states: `GRANTED`, `RELEASED`, `EXPIRED`, `REVOKED`. Task states add `CLAIMED`,
+`ACKNOWLEDGED`, `IN_PROGRESS`, `UNKNOWN`, `RECONCILIATION_REQUIRED` (the local phase-4
+task registry vocabulary is unchanged). Stable error codes added in 7.3 include
+`federation_authority_unconfigured`, `federation_authority_unavailable`,
+`federation_authority_rollback`, `federation_authority_epoch_mismatch`,
+`federation_lock_authority_required`, `federation_lock_conflict`, `federation_lock_denied`,
+`federation_lock_expired`, `federation_lock_not_held`, `federation_lock_revoked`,
+`federation_fence_stale`, `federation_lease_revoked`, `federation_request_replay`,
+`federation_request_invalid`, `federation_request_expired`, `federation_task_not_found`,
+`federation_task_invalid_transition`, `federation_task_stale_attempt`,
+`federation_task_already_assigned`, `federation_task_version_conflict`,
+`federation_task_claim_expired`, `federation_task_reconciliation_required`,
+`federation_task_fence_stale`, `federation_permission_required`,
+`federation_fence_unenforceable`.
+
+**7.4 is not started.** 7.3 is same-host loopback evidence, not physical multi-machine
+validation; no automatic failover, quorum, global ordering or exactly-once claim exists.

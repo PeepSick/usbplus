@@ -53,7 +53,7 @@ usb mesh federation init --relay wss://relay.example:8787 \
   to recipients paired with the origin (learned from a verified pair exchange); offline
   recipients get a bounded, expiring queue. The relay signs a relay receipt for
   acceptance/storage/forwarding only - never delivery or destination persistence.
-- No cross-node locks/tasks (7.3, **not started**), no hosted SaaS, no database.
+- Cross-node locks/tasks (7.3) are routed as signed coordination frames; the relay is still transport only (no authority, no automatic failover). No hosted SaaS, no database.
 - No node private keys: it never receives them.
 
 ## Flags

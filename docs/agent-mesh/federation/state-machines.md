@@ -92,7 +92,7 @@ Implemented in 7.1: §1 node lifecycle (except `ROTATING`, which is not implemen
 handshake (token + operator approval on both nodes, then the relay-key-proof handshake), and
 the revocation/freshness rules that gate those transitions. §3 (batch receive), §4
 (cross-node lock) and §5 (partition/merge of batches/tasks/locks) are **not implemented**;
-7.2 is appended below; 7.3 remains not started.
+7.2 is appended below; 7.3 is appended in section 9.
 
 | Spec transition | 7.1 implementation |
 |---|---|
@@ -133,3 +133,30 @@ heal are recovered by cursor/gap handling. Cross-node **lock/task** conflict mer
 fencing (section 4 and the lock/task parts of section 5) are **not implemented** - phase 7.3
 is not started. Receipts are split: relay receipt = accepted/stored/forwarded; destination
 receipt = durably applied by the destination.
+## 9. Implementation notes - phase 7.3 (appended 2026-12-14)
+
+Sections 4 and 5 (cross-node lock/task state machines, partition/heal for them) are now
+implemented by the single workspace authority described in
+[phase-7.3-authority.md](phase-7.3-authority.md). Historical "7.3 not started" notes in
+sections 7-8 remain phase-accurate history.
+
+| Specification transition | 7.3 implementation |
+|---|---|
+| `FREE -> GRANTED` | authority grants after mode-conflict check; fence and lease generation increment in the durable ledger |
+| `GRANTED -> GRANTED` (renew) | holder node+agent, lock id and current fence required; lease must still be active |
+| `GRANTED -> RELEASED` | holder node+agent, active lease |
+| `GRANTED -> EXPIRED` | authority monotonic clock passes `expires_at`; no requester clock is consulted |
+| `GRANTED -> REVOKED` | operator scope on `lock.revoke`, or signed node revocation at the authority |
+| `FAIL_CLOSED` | authority/relay unavailable: new WRITE/EXCLUSIVE grant refused, no local fallback, no queued authority request |
+| partition/heal | reconnect `coordination.sync`; stale holders cannot renew; new holders get a higher fence; conflicts can be resolved by explicit operator revoke |
+
+Task transitions are documented in section 4 of the authority note. Every task mutation
+names the current `attempt_id` and claim fence; an attempt superseded by handoff/cancel,
+expired by the authority clock, or owned by a revoked node is refused. `UNKNOWN`
+(reconciliation required) is preserved for ambiguous irreversible outcomes and cannot be
+auto-retried, auto-cancelled or auto-reassigned.
+
+The mesh labels every distributed lock `enforcement: "advisory"` because it does not
+intercept arbitrary real-resource writes. A local daemon in a workspace with a valid
+authority designation refuses local WRITE/EXCLUSIVE locks. This is a fail-closed
+namespace guard, not an OS-level fence.

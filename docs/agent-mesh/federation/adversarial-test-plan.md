@@ -139,4 +139,27 @@ Evidence: `evidence/federation/2026-12-14-hardening/` (same-host loopback label 
   capture; same-host loopback, no keys/tokens/plaintext).
 
 S4 lock/fencing tests and S6 mixed-version/rotation-of-node-key matrix remain for 7.3/7.4;
-7.3 distributed locks/tasks is not started.
+7.3 distributed locks/tasks is implemented in its own suite (13th adversarial suite).
+## Phase 7.3 adversarial coverage (appended 2026-12-14)
+
+Implemented by `packages/mesh/tests/adversarial/federation-coordination.test.ts`
+(13-suite adversarial runner requires it with 0 skips) and
+`scripts/check-federation-7.3.mjs` (61 checks, real relay + authority daemon + node
+clients):
+
+- concurrent WRITE acquire and alias collision;
+- split-brain/asymmetric partition, authority outage, relay outage;
+- authority crash/restart and authority snapshot rollback pinned by client high-water;
+- stale fencing, expired lease holder, clock rollback and request clock skew;
+- duplicate task claim/assignment/completion, lost acknowledgement;
+- agent crash during irreversible action -> UNKNOWN + operator reconciliation;
+- revoked node holding an active lease (unit and live relay revocation);
+- cross-workspace resource collision;
+- malicious relay forged request/response/operator-scope;
+- reconnect task/lock reconciliation;
+- local WRITE lock bypass refusal when a designation exists.
+
+Real multi-machine S4 checks remain a separate release exercise; same-host loopback is
+not presented as physical multi-machine evidence. See
+[phase-7.3-authority.md](phase-7.3-authority.md) for the authority model and residual
+risks. 7.4 is not started.

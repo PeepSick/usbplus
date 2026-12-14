@@ -76,6 +76,12 @@ export interface ResourceManagerOptions {
   now?: () => number;
   /** Store + push a CONFLICT protocol message to the holder (the daemon wires this). */
   emitConflict?: (conflict: ConflictRecord) => void;
+  /**
+   * Phase 7.3: a federated workspace reserves WRITE/EXCLUSIVE resources for
+   * the designated coordination authority. Rejecting the local-only path is
+   * what prevents a local lock from bypassing a cross-node grant.
+   */
+  coordinationGuard?: (input: { resourceId: string; mode: LockMode; agentId: string }) => { allowed: boolean; detail?: string };
 }
 
 /** A refusal caused by a live incompatible holder; carries the recorded conflict. */
@@ -184,6 +190,24 @@ export class ResourceManager {
   acquire(input: AcquireInput): ResourceLockRecord {
     const now = this.now();
     this.expireDue(now);
+
+    if (this.options.coordinationGuard) {
+      const verdict = this.options.coordinationGuard({
+        resourceId: input.resource.resource_id,
+        mode: input.mode,
+        agentId: input.agentId,
+      });
+      if (!verdict.allowed) {
+        this.audit({
+          actor: input.agentId,
+          action: "lock.denied",
+          entity_type: "resource",
+          entity_id: input.resource.resource_id,
+          detail: { reason: verdict.detail ?? "federation_lock_authority_required", lock_mode: input.mode },
+        });
+        throw new MeshError("unauthorized", verdict.detail ?? "federation_lock_authority_required", 403);
+      }
+    }
 
     if (!trustAllowsMode(input.trustLevel, input.mode)) {
       this.audit({

@@ -3,7 +3,7 @@
  * revocation and health; 7.2 signed batches, replicated events, receipts and
  * E2E DIRECT/TEAM/BROADCAST content.
  *
- * Deliberately absent: cross-node locks/tasks (7.3). Federation is off until
+ * Phase 7.3 adds the signed coordination authority (locks/tasks). Federation is off until
  * `usb mesh federation init`; local-only mode has no federation sockets or keys.
  */
 export * from "./protocol.js";
@@ -38,3 +38,5 @@ export * from "./e2e.js";
 export * from "./replication.js";
 export * from "./replication-runtime.js";
 export * from "./node.js";
+export * from "./coordination.js";
+export * from "./coordination-runtime.js";

@@ -409,7 +409,7 @@ contract or trust chain (D11).
 ## Phase 7.1 status (appended 2026-12-14)
 
 Phase 7.1 — self-hosted relay, persistent node identity, operator pairing and revocation — is
-implemented earlier. **7.3 (cross-node locks/tasks) is not started**; 7.2 (event replication/receipts/cursors + E2E DIRECT) is appended below.
+implemented earlier. **7.3 (cross-node locks/tasks) is implemented** (see phase-7.3-authority.md); 7.2 (event replication/receipts/cursors + E2E DIRECT) is appended below.
 
 - Node side: `packages/mesh/src/federation/{identity,state,pairing,client,node,revocation,protocol,paths}.ts`.
 - Relay: new standalone ESM package `packages/mesh-relay/` (`usb-mesh-relay` bin, `ws` only),
@@ -434,7 +434,7 @@ implemented earlier. **7.3 (cross-node locks/tasks) is not started**; 7.2 (event
 ## Phase 7.2 status (appended 2026-12-14)
 
 Phase 7.2 - replicated events, receipts, durable origin cursors and E2E DIRECT/TEAM/BROADCAST -
-is implemented. **Phase 7.3 (cross-node locks/tasks with fencing) is not started.**
+is implemented. **Phase 7.3 (cross-node locks/tasks with fencing) is implemented**; phase 7.4 is not started.
 
 - Batch/receipts: `packages/mesh/src/federation/batch.ts` (canonical Ed25519 signed batch,
   origin seq + prev-batch-hash chain, destination and relay receipts).
@@ -456,4 +456,4 @@ is implemented. **Phase 7.3 (cross-node locks/tasks with fencing) is not started
   relay-capture proof; same-host loopback retained; no keys/tokens/plaintext).
 - Guarantees: per-origin ordering only, at-least-once delivery with idempotent event apply.
   No global order, no exactly-once claim.
-- 7.3 not started: no distributed locks, tasks, fencing or conflict merge code exists.
+- 7.3 implemented: distributed locks/tasks, fencing and conflict handling use the single 7.3 authority; 7.4 is not started.

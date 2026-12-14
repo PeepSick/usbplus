@@ -16,7 +16,7 @@
  *     node receives no new content, local-first while the relay is down.
  *
  * Same-host loopback evidence is NOT physical multi-machine validation. No
- * exactly-once or global-ordering claim is made. 7.3 is not started.
+ * exactly-once or global-ordering claim is made. 7.3 is implemented separately.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1162,6 +1162,6 @@ main()
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);
     console.log("  note     real relay + real node daemons on loopback (same host, NOT physical multi-machine).");
     console.log("           per-origin ordering only; at-least-once delivery; no global order / exactly-once claim.");
-    console.log("           phase 7.3 (distributed locks/tasks) NOT started.");
+    console.log("           7.3 (distributed locks/tasks) is implemented in its own suite; 7.4 not started.");
     process.exitCode = failures.length === 0 ? 0 : 1;
   });

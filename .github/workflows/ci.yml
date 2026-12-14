@@ -292,6 +292,13 @@ jobs:
         # the three-OS matrix. 7.3 (distributed locks/tasks) is not started.
         run: node scripts/check-federation-7.2.mjs
 
+      - name: Agent Mesh federation (phase 7.3, distributed locks + tasks)
+        # Explicit single authority per workspace, signed request/response
+        # frames, lease/fence state machine, task attempts, UNKNOWN irreversible
+        # outcomes, revocation, asymmetric partition and reconnect reconcile.
+        # Same-host loopback only; every lock is labelled advisory.
+        run: node scripts/check-federation-7.3.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

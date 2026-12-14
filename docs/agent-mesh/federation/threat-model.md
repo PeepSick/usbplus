@@ -167,4 +167,36 @@ Residual risks after hardening (do not overclaim):
   signed agent records. Nonce reuse/replay is refused. Compromise of an agent's X25519 private
   key or of an operator key defeats the corresponding authority and is a documented residual risk.
 - 7.2 does not protect against traffic analysis or relay availability failures (bounded queue
-  expiry -> visible gap). 7.3 distributed locks/tasks are not started.
+  expiry -> visible gap). 7.3 distributed locks/tasks are implemented in their own authority model.
+## Phase 7.3 threat-model additions (appended 2026-12-14)
+
+- **Malicious relay / forged authorization.** Coordination requests and responses are
+  Ed25519-signed by node keys; destructive actions need an operator-signed scope. The
+  relay only routes. Forged frames fail `federation_signature_invalid` /
+  `federation_operator_*`; the adversarial suite and 7.3 check cover both.
+- **Split-brain and asymmetric partition.** One authority serializes grants; isolated
+  holders cannot renew; expiry is decided by the authority's monotonic clock; the next
+  holder receives a higher fence. Cross-node WRITE during authority unavailability fails
+  closed. There is no automatic failover.
+- **Authority state rollback.** Per-node durable high-water for authority epoch and
+  resource fence rejects regressed responses. Full-snapshot rollback to a fresh node is a
+  documented residual risk (no external witness).
+- **Revoked node with active lease.** Revocation is applied at the authority (through the
+  revocation listener and again as defense in depth on the next request): held locks are
+  revoked and task attempts invalidated. A revoked node cannot acquire, renew, claim or
+  complete.
+- **Stale fencing / expired lease holder.** Stale fences are refused; expired leases are
+  non-renewable and release after expiry is refused. Real-resource fencing is advisory
+  until an adapter enforces it.
+- **Task ambiguity.** Ambiguous irreversible outcomes stay `UNKNOWN` and cannot be
+  automatically retried, cancelled or reassigned; only an operator-signed reconcile
+  resolves them.
+- **Local bypass.** A valid authority designation makes the local daemon refuse local
+  WRITE/EXCLUSIVE locks; local-only operation (no designation) is unchanged.
+- **Boundary preservation.** Coordination grants no GUARDian approval, USB+ trust,
+  filesystem/network/execution permission or Council authority. Assignment is not local
+  execution permission; the node's local policy is called before claim/ack/progress/
+  complete/fail and defaults to deny.
+
+Same-host loopback evidence is not physical multi-machine evidence. See
+[phase-7.3-authority.md](phase-7.3-authority.md) for residual risks.

@@ -129,4 +129,4 @@ Rules:
   nonces are random and tracked in a bounded local nonce registry so reuse/replay is refused.
 - No escrow. Losing an agent E2E private key means losing that agent's old DIRECT history.
   `key.update`/rotation announcement control frames beyond signed key records are not part
-  of 7.2. Node-key rotation (`key.rotate`) remains unimplemented; 7.3 is not started.
+  of 7.2. Node-key rotation (`key.rotate`) remains unimplemented; 7.3 lock/task coordination is implemented (7.4 not started).

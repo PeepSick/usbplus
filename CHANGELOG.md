@@ -4,6 +4,12 @@ All notable changes to USB — Universal Systems Bridge will be documented in th
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Agent Mesh federation 7.3 — distributed locks and tasks.** A single operator-designated lock/task authority per workspace owns a durable lease/fence ledger and task state machine; the relay routes signed coordination frames only. Includes take/assign/claim/ack/progress/complete/fail/cancel/handoff/reconcile, operator-scoped destructive actions, revocation fencing, fail-closed authority outages, split-brain/partition handling, reconnect reconciliation, and explicit `enforcement: "advisory"` labelling for every lock. Local WRITE/EXCLUSIVE locks are refused while a valid designation exists so local-only mode cannot bypass the federated namespace. No automatic failover, quorum, global ordering or exactly-once claim. (`@peepsick/usb-mesh` 0.5.0, `@peepsick/usb-mesh-relay` 0.2.0)
+- **Evidence and tests.** `scripts/check-federation-7.3.mjs` (61 loopback runtime checks), `federation-coordination` adversarial suite in the 13-suite runner, and `evidence/federation/2026-12-14-7.3/` with checksums.
+
 ## [1.3.0] — 2026-12-08
 
 CLI package release (`@peepsick/usb-cli`). The served catalog stays at 1.2.0.

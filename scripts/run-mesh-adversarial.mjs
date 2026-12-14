@@ -11,10 +11,10 @@
  *
  * Verdict rules (never relaxed to make CI green):
  *   - FAIL       any failed test or any critical failure;
- *   - INCOMPLETE no results, any of the twelve suites missing/empty, or any
+ *   - INCOMPLETE no results, any of the thirteen suites missing/empty, or any
  *                skipped test;
  *   - PASS       only when failed = 0, skipped = 0, no critical failures, all
- *                twelve suites present with at least one test each.
+ *                thirteen suites present with at least one test each.
  * Exit code is non-zero for everything except PASS. INCOMPLETE is never printed
  * or recorded as PASS.
  *
@@ -50,6 +50,9 @@ const REQUIRED_SUITES = [
   // confidentiality/key-substitution attacks. Missing/empty/skipped => INCOMPLETE.
   "federation-batch",
   "federation-e2e",
+  // Phase 7.3: distributed lock authority, fencing, task transitions and
+  // revocation/partition fail-closed tests.
+  "federation-coordination",
 ];
 
 const FALLBACK_PROTOCOL_VERSION = "usb-mesh-protocol/v1";
