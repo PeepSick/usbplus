@@ -26,3 +26,6 @@ public/trust/* -text
 # mixes endings, one has no final newline. A line-ending conversion on checkout or
 # commit would quietly delete the very cases the writer must preserve.
 contracts/fixtures/codex-toml/* -text
+
+# Adapter evidence bundles are checksum-bound byte-for-byte; a checkout must not rewrite line endings.
+evidence/** -text
