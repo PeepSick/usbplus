@@ -405,3 +405,29 @@ dependency; full feature parity per agent; removing human approval; a visual sim
 multi-machine coordination (deferred to phase 7, designed for but not shipped). Mesh never
 gains execution or remediation authority, and never replaces the existing MCP surface, plugin
 contract or trust chain (D11).
+
+## Phase 7.1 status (appended 2026-12-14)
+
+Phase 7.1 — self-hosted relay, persistent node identity, operator pairing and revocation — is
+implemented. **7.2 (event replication/receipts/cursors) and 7.3 (cross-node locks/tasks) are not
+started.**
+
+- Node side: `packages/mesh/src/federation/{identity,state,pairing,client,node,revocation,protocol,paths}.ts`.
+- Relay: new standalone ESM package `packages/mesh-relay/` (`usb-mesh-relay` bin, `ws` only),
+  TLS 1.3 WSS, connection limits, revocation fanout + immediate termination, signed revocation
+  freshness snapshot, `relay.health` + HTTP `/health`, structured logs without secrets.
+- CLI: `usb mesh federation init|status|pair|approve|revoke|unpair|health|up`. Federation is
+  off by default; nothing is created or dialed before `init`.
+- Security gates: unpaired node refused, expired/reused pairing token refused, replayed relay
+  challenge and replayed `node.hello` refused, identity spoofing refused, revoked node refused
+  with its live connection terminated, unknown/stale revocation freshness fails closed, a
+  malicious relay cannot authorize a node or tamper with challenge/ready/snapshot signatures,
+  and network partition/reconnect leaves the local mesh daemon untouched.
+- Tests: `scripts/check-federation-7.1.mjs` (offline, loopback, 3 OS, real relay + real node
+  daemon processes) wired into the `cli` CI job; all phases 1–6 suites stay green in local-only
+  mode. Test-only TLS fixture: `packages/mesh/tests/fixtures/tls/`.
+- Evidence: `evidence/federation/2026-12-14/` (`evidence.json`, `checksums.json`, README).
+  Labelled **same host / loopback**, explicitly not physical multi-machine validation; no keys,
+  tokens or plaintext in the bundle.
+- Compatibility: additive only. Local daemon behavior is unchanged (D11); no event replication,
+  no distributed locks/tasks and no new dependency beyond `ws`.

@@ -137,3 +137,59 @@ All control messages are signed node-to-node; the relay cannot forge them.
 `federation_rate_limited`, `federation_decrypt_failed`, `federation_lock_fail_closed`.
 
 Failures are audited and never downgraded to "trusted".
+
+## 9. Implementation notes — phase 7.1 (appended)
+
+7.1 implements §1 identities (node + relay), §2 pairing (token/approval) and §6 control
+messages limited to pairing/revocation/health. It does **not** implement §3 (batch envelope),
+§4 (receive/ordering/replay) or §5 (E2E DIRECT content); 7.2 and 7.3 are not started.
+
+### 9.1 Transport handshake (`usb-mesh-relay/v1`)
+
+```
+relay -> node   relay.challenge  {relay_id, relay_public_key, nonce, issued_at, signature}
+node  -> relay  node.hello       {node_id, public_key, workspace_id, nonce, relay_nonce,
+                                  issued_at, capabilities[], signature}
+relay -> node   relay.ready      {relay_id, session_id, issued_at, revocation, signature}
+```
+
+- `wss://` + TLS 1.3 only. The node refuses a relay whose presented key does not hash to its
+  pinned `usb-mesh-relay:` id (`--relay-key`), and refuses a plaintext `ws://` URL.
+- The relay signs the challenge with its own Ed25519 key; the node verifies the signature,
+  requires a fresh `issued_at`, and remembers the nonce for the challenge TTL so a captured
+  challenge cannot be replayed in the same process (`federation_challenge_replayed`).
+- `node.hello` binds the node key to the relay nonce. The relay verifies the signature,
+  derives `node_id` from the public key, enforces a timestamp window, and keeps a per-node
+  nonce replay cache. A replayed hello fails `relay.challenge_mismatch`; a spoofed node id fails
+  `relay.node_id_mismatch`; a revoked node fails `relay.revoked` and is disconnected.
+- `relay.ready` carries a relay-signed revocation snapshot (generation + digest of the sorted
+  revoked node ids). It is a **freshness/liveness** statement only; it never authorizes a peer.
+  Unknown, stale, rolled-back or badly signed snapshots make peer authorization fail closed.
+
+### 9.2 Pairing and revocation frames
+
+`pair.request`, `pair.approve`, `pair.deny`, `federation.revoke` and `federation.unpair` are
+signed by the node key, not by the relay. The relay only validates addressing/binding and
+forwards them between live sessions. It sends `pair.forwarded`/`federation.revoke_ack` acks,
+never a membership decision.
+
+- Token hash: `sha256(normalized_code | workspace_id | requester_node_id | target_node_id)`.
+  Only the hash is stored; the raw code is shown once.
+- `federation.revoke` fans out, the relay records the revoked node id, terminates that node's
+  live connections, and broadcasts a new signed revocation snapshot. The local node-side
+  revocation set is written before the broadcast, so a relay outage cannot un-revoke a peer.
+- Health: authenticated `relay.health` over WSS and unauthenticated `GET /health` on the relay's
+  loopback HTTP listener return status/counters/TLS version/limits. No key or token is ever
+  included.
+
+### 9.3 Error-code mapping (7.1 additions)
+
+Relay errors are mapped to the stable node codes: `relay.revoked → federation_revoked`,
+`relay.challenge_mismatch|relay.challenge_replayed|relay.timestamp_skew → federation_replay`,
+`relay.signature_invalid → federation_signature_invalid`,
+`relay.node_id_mismatch|relay.unauthenticated → federation_not_paired`,
+`relay.peer_unavailable → federation_peer_unavailable`,
+`relay.rate_limited|relay.connection_limit → federation_rate_limited`, and pairing binding
+failures → `federation_pairing_binding_mismatch`. Unknown revocation freshness is
+`federation_revocation_unverified` and is always fail-closed.
+

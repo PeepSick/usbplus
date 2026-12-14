@@ -255,6 +255,18 @@ jobs:
         # no network, three OSes.
         run: node scripts/check-mesh-6c.mjs
 
+      - name: Agent Mesh federation (phase 7.1, real relay + real node daemons)
+        # Two/three real node daemon processes and a real self-hosted WSS relay
+        # on loopback with TLS 1.3: node identity continuity, one-time pairing
+        # approved on both nodes, unpair/re-pair, revocation with immediate
+        # connection termination, revocation persistence across daemon/relay
+        # restarts, replay/spoofing refusal, a malicious relay stub that cannot
+        # authorize an unpaired node, fail-closed revocation freshness, partition
+        # reconnect with the local mesh daemon unaffected, frame/rate/connection/
+        # idle limits, and no key/token material in logs. Federation is off by
+        # default; phases 1-6 suites stay local-only. 7.2/7.3 are not started.
+        run: node scripts/check-federation-7.1.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

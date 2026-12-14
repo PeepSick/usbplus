@@ -1,0 +1,959 @@
+/**
+ * Self-hosted WSS relay for phase 7.1.
+ *
+ * What it does:
+ *   - terminates TLS 1.3 (optionally mutual TLS with a client CA),
+ *   - issues a fresh signed challenge, verifies `node.hello` (node key proof,
+ *     nonce single use, timestamp window, node-id/key match, replay cache),
+ *   - routes operator pairing frames between authenticated node sessions,
+ *   - fans out node-signed revocation frames, records the revoked node and
+ *     terminates its live connections immediately,
+ *   - publishes a signed revocation-generation snapshot (freshness only),
+ *   - answers `relay.health` / HTTP `GET /health`.
+ *
+ * What it never does:
+ *   - authorize a node, mint membership, vouch for a peer or alter node-signed
+ *     frames (there is no code path that creates `pair.approve`),
+ *   - store and forward events (7.1 explicitly has no event replication),
+ *   - log keys, pairing tokens or token hashes.
+ */
+import crypto from "node:crypto";
+import https from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import type { AddressInfo } from "node:net";
+import { URL } from "node:url";
+import WebSocket, { WebSocketServer } from "ws";
+import {
+  CLOCK_SKEW_MS,
+  DEFAULT_LIMITS,
+  FEDERATION_PROTOCOL_VERSION,
+  NODE_ID_RE,
+  RELAY_PROTOCOL_VERSION,
+  TOKEN_HASH_RE,
+  WORKSPACE_RE,
+  type RelayLimits,
+  type RelayLogEntry,
+  type RelayRevocationSnapshot,
+  relayChallengePayload,
+  relayReadyPayload,
+  relaySnapshotPayload,
+  signPayload,
+  verifyPayload,
+} from "./protocol.js";
+import { loadOrCreateRelayIdentity, nodeIdFromPublicKeyB64, relayPublicKeyFromB64, type RelayIdentity } from "./identity.js";
+import { RelayStateStore } from "./state.js";
+import { revocationDigest } from "./protocol.js";
+
+export interface MeshRelayOptions {
+  port?: number;
+  host?: string;
+  tlsCert: string | Buffer;
+  tlsKey: string | Buffer;
+  tlsClientCa?: string | Buffer | null;
+  stateDir: string;
+  pairingTtlMs?: number;
+  maxFrameBytes?: number;
+  maxConnections?: number;
+  maxMessagesPerMinute?: number;
+  idleTimeoutMs?: number;
+  queueLimit?: number;
+  handshakeTimeoutMs?: number;
+  log?: (entry: RelayLogEntry) => void;
+  now?: () => number;
+}
+
+export interface RelayHealth {
+  status: "ok" | "degraded";
+  relay_id: string;
+  uptime_s: number;
+  nodes: number;
+  connections: number;
+  revoked_nodes: number;
+  revocation_generation: number;
+  pairing_ttl_ms: number;
+  store_and_forward: "off";
+  tls_version: string | null;
+  limits: RelayLimits;
+}
+
+interface Conn {
+  id: string;
+  ws: WebSocket;
+  remote: string;
+  tlsVersion: string | null;
+  challengeNonce: string | null;
+  challengeIssuedAt: number;
+  sessionId: string;
+  nodeId: string | null;
+  workspaceId: string | null;
+  authenticatedAt: number | null;
+  lastSeenAt: number;
+  rateWindowStart: number;
+  rateCount: number;
+  queueDepth: number;
+  handshakeTimer: NodeJS.Timeout | null;
+  closed: boolean;
+}
+
+interface PendingPairRequest {
+  requester_node_id: string;
+  target_node_id: string;
+  request_nonce: string;
+  workspace_id: string;
+  token_hash: string;
+  expires_at: number;
+  created_at: number;
+}
+
+const MAX_PENDING_PAIR_REQUESTS = 512;
+const HELLO_REPLAY_TTL_MS = 10 * 60_000;
+const HELLO_REPLAY_MAX = 4096;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asString(record: Record<string, unknown>, field: string): string | null {
+  const value = record[field];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function isNonce(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value);
+}
+
+function isoNow(now: number): string {
+  return new Date(now).toISOString();
+}
+
+export class MeshRelay {
+  readonly relay_id: string;
+  readonly fingerprint: string;
+  readonly public_key: string;
+  readonly host: string;
+  port: number;
+  readonly limits: RelayLimits;
+  private readonly identity: RelayIdentity;
+  private readonly server: https.Server;
+  private readonly wss: WebSocketServer;
+  private readonly state: RelayStateStore;
+  private readonly connections = new Map<string, Conn>();
+  private readonly registry = new Map<string, Set<Conn>>();
+  private readonly pendingPairRequests = new Map<string, PendingPairRequest>();
+  private readonly seenHelloNonces = new Map<string, number>();
+  private readonly startedAt = Date.now();
+  private readonly log: (entry: RelayLogEntry) => void;
+  private readonly clock: () => number;
+  private readonly idleTimer: NodeJS.Timeout;
+  private closing = false;
+
+  private constructor(options: MeshRelayOptions, identity: RelayIdentity, server: https.Server, wss: WebSocketServer) {
+    this.identity = identity;
+    this.relay_id = identity.relay_id;
+    this.fingerprint = identity.fingerprint;
+    this.public_key = identity.public_key;
+    this.server = server;
+    this.wss = wss;
+    this.state = new RelayStateStore(options.stateDir, identity.relay_id);
+    this.limits = {
+      ...DEFAULT_LIMITS,
+      pairingTtlMs: Math.min(Math.max(options.pairingTtlMs ?? DEFAULT_LIMITS.pairingTtlMs, 1_000), 10 * 60_000),
+      maxFrameBytes: Math.max(512, options.maxFrameBytes ?? DEFAULT_LIMITS.maxFrameBytes),
+      maxConnections: Math.max(1, options.maxConnections ?? DEFAULT_LIMITS.maxConnections),
+      maxMessagesPerMinute: Math.max(1, options.maxMessagesPerMinute ?? DEFAULT_LIMITS.maxMessagesPerMinute),
+      idleTimeoutMs: Math.max(100, options.idleTimeoutMs ?? DEFAULT_LIMITS.idleTimeoutMs),
+      queueLimit: Math.max(1, options.queueLimit ?? DEFAULT_LIMITS.queueLimit),
+      handshakeTimeoutMs: Math.max(1_000, options.handshakeTimeoutMs ?? DEFAULT_LIMITS.handshakeTimeoutMs),
+    };
+    this.log = options.log ?? ((entry) => {
+      process.stdout.write(`${JSON.stringify(entry)}\n`);
+    });
+    this.clock = options.now ?? Date.now;
+    this.host = options.host ?? "127.0.0.1";
+    this.port = 0;
+    this.idleTimer = setInterval(() => this.sweepIdle(), 1_000);
+    this.idleTimer.unref?.();
+  }
+
+  static async start(options: MeshRelayOptions): Promise<MeshRelay> {
+    const stateDir = options.stateDir;
+    const { identity } = loadOrCreateRelayIdentity(stateDir);
+    const tlsOptions: https.ServerOptions = {
+      key: options.tlsKey,
+      cert: options.tlsCert,
+      minVersion: "TLSv1.3",
+      maxVersion: "TLSv1.3",
+    };
+    if (options.tlsClientCa) {
+      tlsOptions.ca = options.tlsClientCa;
+      tlsOptions.requestCert = true;
+      tlsOptions.rejectUnauthorized = true;
+    }
+    const server = https.createServer(tlsOptions, (request, response) => {
+      handleHttp(request, response, () => relay.health());
+    });
+    const maxPayload = Math.max(512, options.maxFrameBytes ?? DEFAULT_LIMITS.maxFrameBytes);
+    const wss = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload, perMessageDeflate: false });
+    const relay = new MeshRelay(options, identity, server, wss);
+
+    server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      relay.handleUpgrade(request, socket, head);
+    });
+    wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
+      relay.handleConnection(ws, request);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(options.port ?? 8787, options.host ?? "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    relay.port = (server.address() as AddressInfo | null)?.port ?? relay.port;
+    relay.log({
+      ts: isoNow(Date.now()),
+      event: "relay.listening",
+      relay_id: relay.relay_id,
+      port: relay.port,
+      tls: "TLSv1.3",
+      store_and_forward: "off",
+    });
+    return relay;
+  }
+
+  get url(): string {
+    return `wss://${this.host}:${this.port}`;
+  }
+
+  health(tlsVersion: string | null = null): RelayHealth {
+    return {
+      status: this.closing ? "degraded" : "ok",
+      relay_id: this.relay_id,
+      uptime_s: Math.max(0, Math.floor((this.clock() - this.startedAt) / 1000)),
+      nodes: this.registry.size,
+      connections: this.connections.size,
+      revoked_nodes: this.state.snapshot.revoked_nodes.length,
+      revocation_generation: this.state.generation,
+      pairing_ttl_ms: this.limits.pairingTtlMs,
+      store_and_forward: "off",
+      tls_version: tlsVersion ?? this.anyTlsVersion(),
+      limits: this.limits,
+    };
+  }
+
+  private anyTlsVersion(): string | null {
+    for (const conn of this.connections.values()) return conn.tlsVersion;
+    return null;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Connection lifecycle                                             */
+  /* ---------------------------------------------------------------- */
+
+  private handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    if (this.closing) {
+      rejectUpgrade(socket, 503, "relay is shutting down");
+      return;
+    }
+    if (this.connections.size >= this.limits.maxConnections) {
+      this.log({ ts: isoNow(this.clock()), event: "relay.connection.rejected", code: "relay_connection_limit" });
+      rejectUpgrade(socket, 503, "connection limit reached");
+      return;
+    }
+    try {
+      const parsed = new URL(request.url ?? "/", `https://${request.headers.host ?? "localhost"}`);
+      if (parsed.pathname !== "/" && parsed.pathname !== "") {
+        rejectUpgrade(socket, 404, "not found");
+        return;
+      }
+    } catch {
+      rejectUpgrade(socket, 400, "bad request");
+      return;
+    }
+    this.wss.handleUpgrade(request, socket as unknown, head, (ws: WebSocket) => {
+      this.wss.emit("connection", ws, request);
+    });
+  }
+
+  private handleConnection(ws: WebSocket, request: IncomingMessage): void {
+    const now = this.clock();
+    const socket = request.socket as unknown as { getProtocol?: () => string; remoteAddress?: string };
+    const conn: Conn = {
+      id: crypto.randomBytes(8).toString("hex"),
+      ws,
+      remote: socket.remoteAddress ?? "unknown",
+      tlsVersion: typeof socket.getProtocol === "function" ? socket.getProtocol() : null,
+      challengeNonce: crypto.randomBytes(32).toString("base64url"),
+      challengeIssuedAt: now,
+      sessionId: `ses_${crypto.randomBytes(12).toString("base64url")}`,
+      nodeId: null,
+      workspaceId: null,
+      authenticatedAt: null,
+      lastSeenAt: now,
+      rateWindowStart: now,
+      rateCount: 0,
+      queueDepth: 0,
+      handshakeTimer: null,
+      closed: false,
+    };
+    this.connections.set(conn.id, conn);
+    this.log({ ts: isoNow(now), event: "relay.connection.opened", conn: conn.id, remote: conn.remote, tls: conn.tlsVersion });
+    conn.handshakeTimer = setTimeout(() => {
+      if (!conn.nodeId) this.closeWithError(conn, "relay.unauthenticated", "handshake timeout", 1008);
+    }, this.limits.handshakeTimeoutMs);
+    conn.handshakeTimer.unref?.();
+    const challengeIssuedAt = isoNow(now);
+    this.send(conn, {
+      type: "relay.challenge",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      relay_id: this.relay_id,
+      relay_public_key: this.public_key,
+      nonce: conn.challengeNonce,
+      issued_at: challengeIssuedAt,
+      signature: signPayload(relayChallengePayload({
+        relay_id: this.relay_id,
+        relay_public_key: this.public_key,
+        nonce: conn.challengeNonce!,
+        issued_at: challengeIssuedAt,
+      }), this.identity.privateKey),
+    });
+
+    ws.on("message", (data: Buffer | string) => this.handleData(conn, data));
+    ws.on("close", (code: number, reason: Buffer) => this.handleClose(conn, code, reason?.toString?.() ?? ""));
+    ws.on("error", (error: Error) => {
+      this.log({ ts: isoNow(this.clock()), event: "relay.connection.error", conn: conn.id, detail: error.message });
+    });
+  }
+
+  private handleClose(conn: Conn, code: number, reason: string): void {
+    if (conn.closed) return;
+    conn.closed = true;
+    if (conn.handshakeTimer) clearTimeout(conn.handshakeTimer);
+    this.connections.delete(conn.id);
+    if (conn.nodeId) {
+      const set = this.registry.get(conn.nodeId);
+      set?.delete(conn);
+      if (set && set.size === 0) this.registry.delete(conn.nodeId);
+    }
+    this.log({ ts: isoNow(this.clock()), event: "relay.connection.closed", conn: conn.id, code, reason, node_id: conn.nodeId });
+  }
+
+  private sweepIdle(): void {
+    const now = this.clock();
+    for (const conn of [...this.connections.values()]) {
+      if (now - conn.lastSeenAt > this.limits.idleTimeoutMs) {
+        this.closeWithError(conn, "relay.idle_timeout", "idle timeout", 1001);
+      }
+    }
+    for (const [key, seenAt] of this.seenHelloNonces) {
+      if (now - seenAt > HELLO_REPLAY_TTL_MS) this.seenHelloNonces.delete(key);
+    }
+    for (const [hash, pending] of this.pendingPairRequests) {
+      if (pending.expires_at <= now) this.pendingPairRequests.delete(hash);
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Inbound message handling                                         */
+  /* ---------------------------------------------------------------- */
+
+  private handleData(conn: Conn, data: Buffer | string): void {
+    const now = this.clock();
+    const text = typeof data === "string" ? data : data.toString("utf8");
+    if (Buffer.byteLength(text, "utf8") > this.limits.maxFrameBytes) {
+      this.closeWithError(conn, "relay.frame_too_large", `frame exceeds ${this.limits.maxFrameBytes} bytes`, 1009);
+      return;
+    }
+    conn.lastSeenAt = now;
+    // Token bucket per connection, fixed one-minute window.
+    if (now - conn.rateWindowStart >= 60_000) {
+      conn.rateWindowStart = now;
+      conn.rateCount = 0;
+    }
+    conn.rateCount += 1;
+    if (conn.rateCount > this.limits.maxMessagesPerMinute) {
+      this.closeWithError(conn, "relay.rate_limited", "per-connection message rate exceeded", 1008);
+      return;
+    }
+    let message: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) throw new Error("not an object");
+      message = parsed;
+    } catch {
+      this.sendError(conn, "relay.invalid_message", "frame is not a JSON object");
+      return;
+    }
+    const type = asString(message, "type");
+    if (!type) {
+      this.sendError(conn, "relay.invalid_message", "type is required");
+      return;
+    }
+    if (!conn.nodeId) {
+      this.handlePreAuth(conn, type, message);
+      return;
+    }
+    this.handleAuthenticated(conn, type, message);
+  }
+
+  private handlePreAuth(conn: Conn, type: string, message: Record<string, unknown>): void {
+    if (type === "node.hello") {
+      this.handleHello(conn, message);
+      return;
+    }
+    if (type === "relay.health") {
+      const health = this.health(conn.tlsVersion);
+      this.send(conn, {
+        type: "relay.health",
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        status: health.status,
+        relay_id: health.relay_id,
+        uptime_s: health.uptime_s,
+        nodes: health.nodes,
+        connections: health.connections,
+        revoked_nodes: health.revoked_nodes,
+        revocation_generation: health.revocation_generation,
+        pairing_ttl_ms: health.pairing_ttl_ms,
+        store_and_forward: "off",
+        tls_version: health.tls_version,
+        limits: health.limits,
+      });
+      return;
+    }
+    if (type === "ping") {
+      this.send(conn, { type: "pong", protocol_version: RELAY_PROTOCOL_VERSION, issued_at: isoNow(this.clock()) });
+      return;
+    }
+    this.closeWithError(conn, "relay.unauthenticated", `${type} requires an authenticated node`, 1008);
+  }
+
+  private handleHello(conn: Conn, message: Record<string, unknown>): void {
+    const now = this.clock();
+    if (message.protocol_version !== RELAY_PROTOCOL_VERSION) {
+      this.closeWithError(conn, "relay.version_unsupported", "relay protocol version unsupported", 1008);
+      return;
+    }
+    const nodeId = asString(message, "node_id");
+    const publicKey = asString(message, "public_key");
+    const nonce = message.nonce;
+    const relayNonce = asString(message, "relay_nonce");
+    const issuedAt = asString(message, "issued_at");
+    const signature = asString(message, "signature");
+    const workspaceId = message.workspace_id === null ? null : asString(message, "workspace_id");
+    const capabilities = message.capabilities;
+    if (!nodeId || !publicKey || !relayNonce || !issuedAt || !signature || !isNonce(nonce)) {
+      this.closeWithError(conn, "relay.invalid_message", "node.hello fields are missing or malformed", 1008);
+      return;
+    }
+    if (!Array.isArray(capabilities) || capabilities.some((item) => typeof item !== "string")) {
+      this.closeWithError(conn, "relay.invalid_message", "node.hello.capabilities is invalid", 1008);
+      return;
+    }
+    if (workspaceId !== null && !WORKSPACE_RE.test(workspaceId)) {
+      this.closeWithError(conn, "relay.invalid_message", "node.hello.workspace_id is invalid", 1008);
+      return;
+    }
+    if (!conn.challengeNonce || relayNonce !== conn.challengeNonce) {
+      this.closeWithError(conn, "relay.challenge_mismatch", "node.hello does not answer this connection's challenge", 1008);
+      return;
+    }
+    if (now - conn.challengeIssuedAt > this.limits.handshakeTimeoutMs + CLOCK_SKEW_MS) {
+      this.closeWithError(conn, "relay.challenge_replayed", "challenge is older than the handshake window", 1008);
+      return;
+    }
+    const issued = Date.parse(issuedAt);
+    if (!Number.isFinite(issued) || Math.abs(now - issued) > CLOCK_SKEW_MS) {
+      this.closeWithError(conn, "relay.timestamp_skew", "node.hello issued_at is outside the clock window", 1008);
+      return;
+    }
+    if (!NODE_ID_RE.test(nodeId)) {
+      this.closeWithError(conn, "relay.node_id_mismatch", "node_id is not usb-mesh-node:<base32>", 1008);
+      return;
+    }
+    let derived: { node_id: string };
+    try {
+      const raw = Buffer.from(publicKey, "base64url");
+      if (raw.length !== 32) throw new Error("public key is not 32 bytes");
+      derived = {
+        node_id: `usb-mesh-node:${this.base32OfSha256(raw)}`,
+      };
+    } catch {
+      this.closeWithError(conn, "relay.invalid_message", "node public key is invalid", 1008);
+      return;
+    }
+    if (derived.node_id !== nodeId) {
+      this.closeWithError(conn, "relay.node_id_mismatch", "node_id does not derive from the presented key", 1008);
+      return;
+    }
+    const payload = {
+      type: "node.hello",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      node_id: nodeId,
+      public_key: publicKey,
+      workspace_id: workspaceId,
+      nonce,
+      relay_nonce: relayNonce,
+      issued_at: issuedAt,
+      capabilities,
+    };
+    if (!verifyPayload(payload, signature, relayPublicKeyFromB64(publicKey))) {
+      this.closeWithError(conn, "relay.signature_invalid", "node.hello signature is invalid", 1008);
+      return;
+    }
+    const replayKey = `${nodeId}|${nonce}`;
+    if (this.seenHelloNonces.has(replayKey)) {
+      this.closeWithError(conn, "relay.challenge_replayed", "node.hello nonce was already used", 1008);
+      return;
+    }
+    if (this.seenHelloNonces.size >= HELLO_REPLAY_MAX) {
+      const oldest = this.seenHelloNonces.keys().next().value;
+      if (oldest !== undefined) this.seenHelloNonces.delete(oldest);
+    }
+    this.seenHelloNonces.set(replayKey, now);
+    conn.challengeNonce = null;
+    if (this.state.isRevoked(nodeId)) {
+      this.log({ ts: isoNow(now), event: "relay.node.refused", node_id: nodeId, code: "relay_revoked" });
+      this.closeWithError(conn, "relay.revoked", "this node is revoked", 1008);
+      return;
+    }
+    conn.nodeId = nodeId;
+    conn.workspaceId = workspaceId;
+    conn.authenticatedAt = now;
+    if (conn.handshakeTimer) {
+      clearTimeout(conn.handshakeTimer);
+      conn.handshakeTimer = null;
+    }
+    let set = this.registry.get(nodeId);
+    if (!set) {
+      set = new Set();
+      this.registry.set(nodeId, set);
+    }
+    set.add(conn);
+    const revocation = this.snapshot();
+    const readyIssuedAt = isoNow(now);
+    this.send(conn, {
+      type: "relay.ready",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      relay_id: this.relay_id,
+      session_id: conn.sessionId,
+      issued_at: readyIssuedAt,
+      revocation,
+      signature: signPayload(relayReadyPayload({
+        relay_id: this.relay_id,
+        session_id: conn.sessionId,
+        issued_at: readyIssuedAt,
+        revocation,
+      }), this.identity.privateKey),
+    });
+    this.log({
+      ts: isoNow(now),
+      event: "relay.node.authenticated",
+      node_id: nodeId,
+      workspace_id: workspaceId,
+      session: conn.sessionId,
+      tls: conn.tlsVersion,
+    });
+  }
+
+  private base32OfSha256(raw: Buffer): string {
+    const digest = crypto.createHash("sha256").update(raw).digest();
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let bits = 0;
+    let value = 0;
+    let out = "";
+    for (const byte of digest) {
+      value = (value << 8) | byte;
+      bits += 8;
+      while (bits >= 5) {
+        out += alphabet[(value >>> (bits - 5)) & 31];
+        bits -= 5;
+      }
+    }
+    if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+    return out;
+  }
+
+  private handleAuthenticated(conn: Conn, type: string, message: Record<string, unknown>): void {
+    const now = this.clock();
+    switch (type) {
+      case "ping":
+        this.send(conn, { type: "pong", protocol_version: RELAY_PROTOCOL_VERSION, issued_at: isoNow(now) });
+        return;
+      case "relay.health": {
+        const health = this.health(conn.tlsVersion);
+        this.send(conn, {
+          type: "relay.health",
+          protocol_version: RELAY_PROTOCOL_VERSION,
+          ...health,
+        });
+        return;
+      }
+      case "pair.request":
+        this.handlePairRequest(conn, message, now);
+        return;
+      case "pair.approve":
+        this.handlePairApprove(conn, message, now);
+        return;
+      case "pair.deny":
+        this.forwardToNode(conn, message, asString(message, "requester_node_id"));
+        return;
+      case "federation.revoke":
+        this.handleRevoke(conn, message, now);
+        return;
+      case "federation.unpair":
+        this.handleUnpair(conn, message, now);
+        return;
+      default:
+        this.sendError(conn, "relay.invalid_message", `unexpected message type ${type}`);
+    }
+  }
+
+  private handlePairRequest(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "pair.request protocol version unsupported");
+      return;
+    }
+    const workspaceId = asString(message, "workspace_id");
+    const requester = asString(message, "requester_node_id");
+    const target = asString(message, "target_node_id");
+    const tokenHash = asString(message, "token_hash");
+    const requestNonce = message.nonce;
+    const expiresAt = asString(message, "expires_at");
+    const issuedAt = asString(message, "issued_at");
+    if (!workspaceId || !WORKSPACE_RE.test(workspaceId) || !requester || !target
+      || !NODE_ID_RE.test(requester) || !NODE_ID_RE.test(target) || requester === target
+      || !tokenHash || !TOKEN_HASH_RE.test(tokenHash) || !isNonce(requestNonce)
+      || !expiresAt || !issuedAt || !asString(message, "requester_public_key") || !asString(message, "signature")) {
+      this.sendError(conn, "relay.invalid_message", "pair.request fields are invalid");
+      return;
+    }
+    if (requester !== conn.nodeId) {
+      this.sendError(conn, "relay.not_addressed", "pair.request requester must be the authenticated node");
+      return;
+    }
+    const expires = Date.parse(expiresAt);
+    const issued = Date.parse(issuedAt);
+    if (!Number.isFinite(expires) || !Number.isFinite(issued)) {
+      this.sendError(conn, "relay.invalid_message", "pair.request timestamps are invalid");
+      return;
+    }
+    if (expires <= now) {
+      this.sendError(conn, "relay.pairing_expired", "pairing request already expired");
+      return;
+    }
+    if (expires - now > this.limits.pairingTtlMs + CLOCK_SKEW_MS) {
+      this.sendError(conn, "relay.invalid_message", "pairing request TTL exceeds the relay pairing TTL");
+      return;
+    }
+    if (Math.abs(now - issued) > CLOCK_SKEW_MS) {
+      this.sendError(conn, "relay.timestamp_skew", "pairing request is outside the clock window");
+      return;
+    }
+    if (this.pendingPairRequests.size >= MAX_PENDING_PAIR_REQUESTS && !this.pendingPairRequests.has(tokenHash)) {
+      this.sendError(conn, "relay.rate_limited", "too many pending pairing requests");
+      return;
+    }
+    const pending: PendingPairRequest = {
+      requester_node_id: requester,
+      target_node_id: target,
+      request_nonce: requestNonce,
+      workspace_id: workspaceId,
+      token_hash: tokenHash,
+      expires_at: expires,
+      created_at: now,
+    };
+    this.pendingPairRequests.set(tokenHash, pending);
+    const targets = this.registry.get(target);
+    if (!targets || targets.size === 0) {
+      this.sendError(conn, "relay.peer_unavailable", "target node is not connected (7.1 has no store-and-forward)");
+      return;
+    }
+    for (const targetConn of [...targets]) this.send(targetConn, message);
+    this.send(conn, {
+      type: "pair.forwarded",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      for_type: "pair.request",
+      token_hash: tokenHash,
+      request_nonce: requestNonce,
+    });
+    this.log({ ts: isoNow(now), event: "relay.pair.request.forwarded", requester, target });
+  }
+
+  private handlePairApprove(conn: Conn, message: Record<string, unknown>, now: number): void {
+    if (message.protocol_version !== FEDERATION_PROTOCOL_VERSION) {
+      this.sendError(conn, "relay.version_unsupported", "pair.approve protocol version unsupported");
+      return;
+    }
+    const workspaceId = asString(message, "workspace_id");
+    const requester = asString(message, "requester_node_id");
+    const target = asString(message, "target_node_id");
+    const tokenHash = asString(message, "token_hash");
+    const requestNonce = asString(message, "request_nonce");
+    if (!workspaceId || !requester || !target || !tokenHash || !requestNonce
+      || !NODE_ID_RE.test(requester) || !NODE_ID_RE.test(target) || !TOKEN_HASH_RE.test(tokenHash)
+      || !asString(message, "signature")) {
+      this.sendError(conn, "relay.invalid_message", "pair.approve fields are invalid");
+      return;
+    }
+    if (target !== conn.nodeId) {
+      this.sendError(conn, "relay.not_addressed", "pair.approve must be sent by the target node");
+      return;
+    }
+    const pending = this.pendingPairRequests.get(tokenHash);
+    if (!pending) {
+      this.sendError(conn, "relay.pairing_expired", "no pending pairing request for this token");
+      return;
+    }
+    if (pending.requester_node_id !== requester || pending.target_node_id !== target
+      || pending.request_nonce !== requestNonce || pending.workspace_id !== workspaceId) {
+      this.sendError(conn, "relay.not_addressed", "pair.approve does not match the pending request binding");
+      return;
+    }
+    const requesters = this.registry.get(requester);
+    if (!requesters || requesters.size === 0) {
+      this.sendError(conn, "relay.peer_unavailable", "requesting node is not connected; approval was not consumed");
+      return;
+    }
+    for (const requesterConn of [...requesters]) this.send(requesterConn, message);
+    this.pendingPairRequests.delete(tokenHash);
+    this.send(conn, {
+      type: "pair.forwarded",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      for_type: "pair.approve",
+      token_hash: tokenHash,
+      request_nonce: requestNonce,
+    });
+    this.log({ ts: isoNow(now), event: "relay.pair.approve.forwarded", requester, target });
+  }
+
+  private handleRevoke(conn: Conn, message: Record<string, unknown>, now: number): void {
+    const revocation = message.revocation;
+    if (!isRecord(revocation)) {
+      this.sendError(conn, "relay.invalid_message", "federation.revoke.revocation is missing");
+      return;
+    }
+    const revoked = asString(revocation, "revoked_node_id");
+    const by = asString(revocation, "by_node_id");
+    const workspaceId = asString(revocation, "workspace_id");
+    const generation = revocation.generation;
+    if (!revoked || !NODE_ID_RE.test(revoked) || !by || by !== conn.nodeId
+      || !workspaceId || !WORKSPACE_RE.test(workspaceId)
+      || !Number.isInteger(generation) || (generation as number) <= 0
+      || !asString(message, "signature")) {
+      this.sendError(conn, "relay.invalid_message", "federation.revoke fields are invalid or not signed by the sender");
+      return;
+    }
+    if (revoked === by) {
+      this.sendError(conn, "relay.invalid_message", "a node cannot revoke itself through the relay");
+      return;
+    }
+    const byPublicKey = asString(revocation, "by_public_key");
+    if (!byPublicKey) {
+      this.sendError(conn, "relay.invalid_message", "federation.revoke has no signer key");
+      return;
+    }
+    try {
+      if (nodeIdFromPublicKeyB64(byPublicKey) !== by) {
+        this.sendError(conn, "relay.not_addressed", "federation.revoke signer key does not match by_node_id");
+        return;
+      }
+      const payload = {
+        type: "federation.revoke",
+        protocol_version: FEDERATION_PROTOCOL_VERSION,
+        revocation,
+      };
+      if (!verifyPayload(payload, asString(message, "signature")!, relayPublicKeyFromB64(byPublicKey))) {
+        this.sendError(conn, "relay.signature_invalid", "federation.revoke signature is invalid");
+        return;
+      }
+    } catch {
+      this.sendError(conn, "relay.invalid_message", "federation.revoke signer key is invalid");
+      return;
+    }
+    const changed = this.state.revoke(revoked);
+    const snapshot = this.snapshot();
+    for (const conn2 of [...this.connections.values()]) {
+      if (conn2.nodeId) this.send(conn2, message);
+    }
+    this.broadcastSnapshot(snapshot, conn.id);
+    this.send(conn, {
+      type: "federation.revoke_ack",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      revoked_node_id: revoked,
+      generation: this.state.generation,
+      revocation: snapshot,
+    });
+    this.log({
+      ts: isoNow(now),
+      event: "relay.revoked",
+      revoked_node_id: revoked,
+      by_node_id: by,
+      changed,
+      generation: this.state.generation,
+      digest: snapshot.digest,
+    });
+    const victims = this.registry.get(revoked);
+    if (victims && victims.size > 0) {
+      // Announce first, then terminate immediately; the revoked node learns it
+      // is revoked, and every other peer sees the signed revocation.
+      setTimeout(() => {
+        for (const victim of [...victims]) {
+          this.closeWithError(victim, "relay.revoked", "revoked by operator", 1008);
+        }
+      }, 25);
+    }
+  }
+
+  private handleUnpair(conn: Conn, message: Record<string, unknown>, now: number): void {
+    const by = asString(message, "by_node_id");
+    const target = asString(message, "target_node_id");
+    if (!by || by !== conn.nodeId || !target || !NODE_ID_RE.test(target)
+      || !asString(message, "signature") || !asString(message, "workspace_id")) {
+      this.sendError(conn, "relay.invalid_message", "federation.unpair fields are invalid");
+      return;
+    }
+    this.forwardToNode(conn, message, target);
+    this.send(conn, {
+      type: "federation.unpair_ack",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      target_node_id: target,
+    });
+    this.log({ ts: isoNow(now), event: "relay.unpaired", by_node_id: by, target_node_id: target });
+  }
+
+  private forwardToNode(conn: Conn, message: Record<string, unknown>, targetNodeId: string | null): void {
+    if (!targetNodeId) {
+      this.sendError(conn, "relay.not_addressed", "target node is required");
+      return;
+    }
+    const targets = this.registry.get(targetNodeId);
+    if (!targets || targets.size === 0) {
+      this.sendError(conn, "relay.peer_unavailable", "target node is not connected");
+      return;
+    }
+    for (const target of [...targets]) this.send(target, message);
+  }
+
+  private snapshot(): RelayRevocationSnapshot {
+    const now = this.clock();
+    const issuedAt = isoNow(now);
+    const generation = this.state.generation;
+    const digest = revocationDigest(this.state.snapshot.revoked_nodes);
+    const signature = signPayload(relaySnapshotPayload({
+      relay_id: this.relay_id,
+      generation,
+      digest,
+      issued_at: issuedAt,
+    }), this.identity.privateKey);
+    return { relay_id: this.relay_id, generation, digest, issued_at: issuedAt, signature };
+  }
+
+  private broadcastSnapshot(snapshot: RelayRevocationSnapshot, exceptConnId?: string): void {
+    for (const conn of [...this.connections.values()]) {
+      if (!conn.nodeId || conn.id === exceptConnId) continue;
+      this.send(conn, {
+        type: "relay.revocation",
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        relay_id: this.relay_id,
+        revocation: snapshot,
+        signature: signPayload({
+          type: "relay.revocation",
+          protocol_version: RELAY_PROTOCOL_VERSION,
+          relay_id: this.relay_id,
+          revocation: snapshot,
+        }, this.identity.privateKey),
+      });
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Low-level send / close                                           */
+  /* ---------------------------------------------------------------- */
+
+  private send(conn: Conn, payload: Record<string, unknown>): boolean {
+    if (conn.closed || conn.ws.readyState !== WebSocket.OPEN) return false;
+    const text = JSON.stringify(payload);
+    if (Buffer.byteLength(text, "utf8") > this.limits.maxFrameBytes) {
+      this.closeWithError(conn, "relay.frame_too_large", "outbound frame exceeds the configured limit", 1009);
+      return false;
+    }
+    if (conn.queueDepth >= this.limits.queueLimit) {
+      this.closeWithError(conn, "relay.rate_limited", "outbound queue is full", 1013);
+      return false;
+    }
+    conn.queueDepth += 1;
+    conn.ws.send(text, (error?: Error) => {
+      conn.queueDepth = Math.max(0, conn.queueDepth - 1);
+      if (error) {
+        this.log({ ts: isoNow(this.clock()), event: "relay.send.error", conn: conn.id, detail: error.message });
+      }
+    });
+    return true;
+  }
+
+  private sendError(conn: Conn, code: string, detail: string): void {
+    this.send(conn, {
+      type: "relay.error",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      code,
+      detail,
+    });
+  }
+
+  private closeWithError(conn: Conn, code: string, detail: string, closeCode: number): void {
+    this.sendError(conn, code, detail);
+    if (conn.handshakeTimer) {
+      clearTimeout(conn.handshakeTimer);
+      conn.handshakeTimer = null;
+    }
+    try {
+      conn.ws.close(closeCode, code);
+    } catch {
+      conn.ws.terminate();
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closing) return;
+    this.closing = true;
+    clearInterval(this.idleTimer);
+    for (const conn of [...this.connections.values()]) {
+      try {
+        conn.ws.close(1001, "relay shutting down");
+      } catch {
+        conn.ws.terminate();
+      }
+    }
+    await new Promise<void>((resolve) => {
+      this.wss.close(() => resolve());
+      setTimeout(resolve, 2_000).unref?.();
+    });
+    await new Promise<void>((resolve) => {
+      this.server.close(() => resolve());
+      setTimeout(resolve, 2_000).unref?.();
+    });
+    this.log({ ts: isoNow(this.clock()), event: "relay.closed", relay_id: this.relay_id });
+  }
+}
+
+function rejectUpgrade(socket: Duplex, status: number, message: string): void {
+  try {
+    socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    /* socket already gone */
+  }
+  socket.destroy();
+}
+
+function handleHttp(request: IncomingMessage, response: ServerResponse, health: () => RelayHealth): void {
+  const url = request.url ?? "/";
+  if (request.method === "GET" && (url === "/health" || url.startsWith("/health?"))) {
+    const body = JSON.stringify(health());
+    response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    response.end(body);
+    return;
+  }
+  response.writeHead(426, { "content-type": "application/json" });
+  response.end(JSON.stringify({ error: "websocket_required", protocol_version: RELAY_PROTOCOL_VERSION }));
+}

@@ -14,6 +14,14 @@ declare module "ws" {
   export interface WebSocketOptions {
     headers?: Record<string, string>;
     handshakeTimeout?: number;
+    ca?: string | Buffer | Array<string | Buffer>;
+    cert?: string | Buffer;
+    key?: string | Buffer;
+    rejectUnauthorized?: boolean;
+    minVersion?: string;
+    maxVersion?: string;
+    servername?: string;
+    perMessageDeflate?: boolean;
   }
 
   export default class WebSocket extends EventEmitter {

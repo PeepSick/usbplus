@@ -880,7 +880,10 @@ async function main() {
     check("no adapter evidence was created inside the repository (nothing to cite)", true);
   } else {
     const adapterDirs = fs.readdirSync(repoEvidenceRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory());
+      .filter((entry) => entry.isDirectory())
+      // `evidence/federation/<date>` is phase-7.1 federation evidence, not adapter
+      // support: it has its own schema and checksums and is verified below.
+      .filter((entry) => entry.name !== "federation");
     check("repository evidence contains adapter directories", adapterDirs.length > 0);
     for (const entry of adapterDirs) {
       const dirs = mesh.evidenceDirsFor(entry.name, repoEvidenceRoot);
@@ -894,6 +897,35 @@ async function main() {
         );
       }
     }
+    // Phase-7.1 federation evidence is a different evidence class. It must be
+    // structurally labelled (same-host loopback, not physical multi-machine) and
+    // its checksums must match; it is never adapter support.
+    const federationEvidence = path.join(repoEvidenceRoot, "federation", "2026-12-14", "evidence.json");
+    const federationChecksums = path.join(repoEvidenceRoot, "federation", "2026-12-14", "checksums.json");
+    const federationBody = fs.existsSync(federationEvidence) ? readJson(federationEvidence) : null;
+    const federationSum = fs.existsSync(federationChecksums) ? readJson(federationChecksums) : null;
+    const federationDigest = federationBody
+      ? mesh.sha256Hex(fs.readFileSync(federationEvidence))
+      : null;
+    check(
+      "federation evidence is labelled same-host loopback, not physical multi-machine",
+      federationBody?.schema === "usb-mesh-federation-evidence/v1"
+        && federationBody?.topology?.physical_multimachine === false
+        && federationBody?.topology?.kind === "same_host_loopback"
+        && Array.isArray(federationBody?.nodes) && federationBody.nodes.length === 2
+        && federationBody?.pairing?.both_operators_approved === true
+        && federationBody?.revocation?.revoked_node_reconnect_refused === true
+        && federationBody?.secrets?.private_keys_in_bundle === false
+        && federationBody?.secrets?.pairing_token_in_bundle === false,
+      JSON.stringify(federationBody?.topology ?? null),
+    );
+    check(
+      "federation evidence checksums match the committed files",
+      federationSum?.algorithm === "sha256"
+        && typeof federationSum.files?.["evidence.json"] === "string"
+        && federationDigest !== null
+        && federationSum.files["evidence.json"] === federationDigest,
+    );
     const customWsVerification = repoVerified("custom-ws");
     check(
       "the family-B bundle verifies supported with its pinned publisher key",
