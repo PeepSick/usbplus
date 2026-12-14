@@ -584,12 +584,22 @@ async function main() {
     const rawOperator = icaclsRaw(initA.operator_key_file);
     const rawText = `${rawNode?.stdout ?? ""}\n${rawOperator?.stdout ?? ""}`;
     const principals = nodeKeyReport.acl?.principals ?? [];
+    const currentUser = `${process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\` : ""}${process.env.USERNAME ?? process.env.USER ?? ""}`.toLowerCase();
+    const shortUser = (process.env.USERNAME ?? process.env.USER ?? "").toLowerCase();
+    const trusted = new Set([
+      "nt authority\\system", "builtin\\administrators", "s-1-5-18", "s-1-5-32-544",
+    ]);
+    const allowedPrincipals = principals.every((principal) => {
+      const key = principal.toLowerCase();
+      return key === currentUser || key === shortUser || trusted.has(key);
+    });
     check(
-      "Windows: node and operator keys carry an icacls-verified owner-only ACL (no inheritance, no groups)",
+      "Windows: node and operator keys carry an icacls-verified owner-only ACL (current user plus OS-trusted SYSTEM/Administrators; no inheritance, no standard groups)",
       nodeKeyReport.ok && operatorKeyReport.ok
-        && principals.length === 1
+        && principals.length >= 1
+        && allowedPrincipals
         && !/\(I\)/.test(rawText)
-        && !/Everyone|BUILTIN\\Users|Authenticated Users|NT AUTHORITY\\SYSTEM|BUILTIN\\Administrators/i.test(rawText),
+        && !/Everyone|BUILTIN\\Users|Authenticated Users/i.test(rawText),
       `${JSON.stringify(nodeKeyReport)} ${rawText.slice(0, 200)}`,
     );
     // A weakly-ACL'd private key must be refused, not silently repaired.

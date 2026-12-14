@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Phase 7.1 — federation relay, node identity, operator pairing and revocation.
+ * Phase 7.1 â€” federation relay, node identity, operator pairing and revocation.
  *
  * Offline, loopback-only, 3-OS safe. It starts a real self-hosted relay child
  * process (TLS 1.3) and two/three real `usb mesh federation` node daemons, then
@@ -58,7 +58,7 @@ function check(name, ok, detail = "") {
     console.log(`ok   ${name}`);
   } else {
     failures.push(name);
-    console.log(`FAIL ${name}${detail ? ` — ${detail}` : ""}`);
+    console.log(`FAIL ${name}${detail ? ` â€” ${detail}` : ""}`);
   }
 }
 
@@ -1069,7 +1069,14 @@ async function main() {
   // --- 9. raw relay attack surface -------------------------------------
   const identityA = mesh.loadNodeIdentity(nodeA);
   const identityC = mesh.loadNodeIdentity(nodeC);
-  const rawSpoof = await RawClient.connect(relay3.url);
+  // Dedicated relay for raw handshake probes: no live node daemons reconnecting
+  // on the same identity while we exercise rejected handshakes.
+  const rawRelay = await startRelay({
+    stateDir: path.join(sandbox, "relay-raw"),
+    maxConnections: 32,
+    structuredLogs: true,
+  });
+  const rawSpoof = await RawClient.connect(rawRelay.url);
   const spoofChallenge = await rawSpoof.next((message) => message.type === "relay.challenge");
   rawSpoof.send(buildHello(identityC, spoofChallenge, {
     node_id: identityA.node_id,
@@ -1083,12 +1090,12 @@ async function main() {
   );
   rawSpoof.close();
 
-  const rawReplay1 = await RawClient.connect(relay3.url);
+  const rawReplay1 = await RawClient.connect(rawRelay.url);
   const challenge1 = await rawReplay1.next((message) => message.type === "relay.challenge");
   const hello1 = buildHello(identityA, challenge1);
   rawReplay1.send(hello1);
   await rawReplay1.next((message) => message.type === "relay.ready");
-  const rawReplay2 = await RawClient.connect(relay3.url);
+  const rawReplay2 = await RawClient.connect(rawRelay.url);
   const challenge2 = await rawReplay2.next((message) => message.type === "relay.challenge");
   rawReplay2.send(hello1);
   const replayError = await rawReplay2.next((message) => message.type === "relay.error");
@@ -1100,7 +1107,7 @@ async function main() {
   rawReplay1.close();
   rawReplay2.close();
 
-  const rawTamper = await RawClient.connect(relay3.url);
+  const rawTamper = await RawClient.connect(rawRelay.url);
   const tamperChallenge = await rawTamper.next((message) => message.type === "relay.challenge");
   const tamperedHello = buildHello(identityA, tamperChallenge);
   tamperedHello.signature = `${tamperedHello.signature.slice(0, -2)}AA`;
@@ -1113,7 +1120,7 @@ async function main() {
   );
   rawTamper.close();
 
-  const rawOld = await RawClient.connect(relay3.url);
+  const rawOld = await RawClient.connect(rawRelay.url);
   const oldChallenge = await rawOld.next((message) => message.type === "relay.challenge");
   rawOld.send(buildHello(identityA, oldChallenge, {
     issued_at: new Date(Date.now() - 10 * 60_000).toISOString(),
@@ -1364,7 +1371,7 @@ main()
       if (child.exitCode === null) child.kill("SIGKILL");
     }
     console.log("");
-    console.log("USB Agent Mesh — phase 7.1 federation (relay + node identity + pairing + revocation)");
+    console.log("USB Agent Mesh â€” phase 7.1 federation (relay + node identity + pairing + revocation)");
     console.log(`  checks   ${checkCount}`);
     console.log(`  failed   ${failures.length}`);
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);
