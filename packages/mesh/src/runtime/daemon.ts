@@ -2458,7 +2458,18 @@ export class MeshDaemon implements DaemonHandle {
     const page = this.store.replay(cursor);
     connection.cursor = page.cursor;
     this.sendFrame(connection, { frame: "subscribed", cursor });
+    const state = this.store.state();
     for (const event of page.items) {
+      // Replay must not undo recipient isolation: the live push path filters by
+      // `isInboxItem`, so a resumed socket may only see message events whose
+      // record is visible to this session's agent. Other event kinds are
+      // workspace-level coordination facts and stay unfiltered.
+      if (event.type.startsWith("message.")) {
+        const record = state.messages[event.entity_id ?? ""];
+        if (record === undefined || !isVisibleTo(record, connection.session.agent_id, state.channels)) {
+          continue;
+        }
+      }
       this.sendFrame(connection, { frame: "event", event });
     }
   }
@@ -2613,11 +2624,19 @@ export class MeshDaemon implements DaemonHandle {
     if (!BROADCAST_EVENT_TYPES.has(event.type)) return;
     const category = eventCategory(event.type);
     const frame = JSON.stringify({ frame: "event", event });
+    const state = event.type.startsWith("message.") ? this.store.state() : null;
     for (const connection of this.connections.values()) {
       if (!connection.hello) continue;
       if (connection.ws.readyState !== WebSocket.OPEN) continue;
       if (connection.subscriptions.size > 0) {
         if (!connection.subscriptions.has(category) && !connection.subscriptions.has("EVENT")) continue;
+      }
+      // Recipient isolation holds for event broadcasts too: a client that
+      // subscribes to MESSAGE must not learn about another agent's DIRECT
+      // traffic. The live `message` push path is already filtered by inbox.
+      if (state !== null) {
+        const record = state.messages[event.entity_id ?? ""];
+        if (record === undefined || !isVisibleTo(record, connection.session.agent_id, state.channels)) continue;
       }
       try {
         connection.ws.send(frame);

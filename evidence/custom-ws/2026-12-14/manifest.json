@@ -1,0 +1,82 @@
+{
+  "schema": "usb-mesh-adapter/v1",
+  "adapter_id": "custom-ws",
+  "adapter_version": "0.4.0",
+  "supported_agents": [
+    "custom-ws"
+  ],
+  "supported_protocol_versions": [
+    "usb-mesh-protocol/v1"
+  ],
+  "capabilities": {
+    "presence": {
+      "state": "degraded",
+      "reason": "heartbeat every 15 s only while the adapter process lives; a dead process is detected at the presence TTL",
+      "evidence": "runtime:custom-ws/0.4.0 ws-session 2026-12-14"
+    },
+    "messaging.direct": {
+      "state": "degraded",
+      "reason": "real server push observed, but at-least-once delivery and a bounded queue can drop the oldest message on overflow (no exactly-once claim)",
+      "evidence": "runtime:custom-ws/0.4.0 ws-session 2026-12-14"
+    },
+    "messaging.team": {
+      "state": "degraded",
+      "reason": "same push transport as DIRECT; TEAM traffic was not exercised in the runtime bundle"
+    },
+    "events.publish": {
+      "state": "degraded",
+      "reason": "REPORT/ALERT can be sent over the same socket; not exercised in the runtime bundle"
+    },
+    "events.subscribe": {
+      "state": "supported",
+      "evidence": "runtime:custom-ws/0.4.0 ws-session 2026-12-14"
+    },
+    "resources.lock": {
+      "state": "degraded",
+      "reason": "advisory to non-mesh tooling; the bundle observed a WRITE lock and an explicit release",
+      "evidence": "runtime:custom-ws/0.4.0 ws-session 2026-12-14"
+    },
+    "tasks.claim": {
+      "state": "unsupported",
+      "reason": "not implemented by the family-B adapter"
+    },
+    "tasks.report": {
+      "state": "unsupported",
+      "reason": "not implemented by the family-B adapter"
+    },
+    "tasks.handoff": {
+      "state": "unsupported",
+      "reason": "not implemented by the family-B adapter"
+    },
+    "observation.file_write": {
+      "state": "unsupported",
+      "reason": "no write interception (D6)"
+    },
+    "observation.process": {
+      "state": "unsupported",
+      "reason": "no process observation surface"
+    },
+    "identity.attestation": {
+      "state": "unsupported",
+      "reason": "no process attestation (ADR-0005)"
+    }
+  },
+  "required_permissions": {
+    "filesystem": "none",
+    "network": false,
+    "execute": false,
+    "remediation": false,
+    "mesh": [
+      "register",
+      "heartbeat",
+      "message:direct",
+      "resource:lock",
+      "task:read",
+      "mcp:tools"
+    ]
+  },
+  "entrypoint": "usb mesh adapter run custom-ws",
+  "integrity_hash": "5df23554fb634f70162a68695c2c9fd77031399b55f57cd4f74e8e4fa8a61ad2",
+  "publisher_identity": "ed25519:LHDESFEVLG43M5AMQDGOGOGPTBN2ACCILQ657XJRFXRPDNVNWGCQ",
+  "signature": "F-kzP50zBTjvYnNhExLUBVFU2Y0KVrU1vmdTTxkn_ZzETh2JOsOiHnnLmibnBeL82OTFmtMDa1Aay1SqtUHPCw"
+}

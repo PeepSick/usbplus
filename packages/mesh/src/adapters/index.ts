@@ -7,3 +7,4 @@ export * from "./types.js";
 export * from "./manifest.js";
 export * from "./registry.js";
 export * from "./negotiate.js";
+export * from "./sdk/index.js";

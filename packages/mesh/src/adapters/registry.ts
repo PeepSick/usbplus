@@ -26,7 +26,6 @@ import {
   EVIDENCE_REQUIRED_FILES,
   EVIDENCE_REQUIRED_OPERATIONS,
   EVIDENCE_SCHEMA,
-  type AdapterFamily,
   type AdapterManifestV1,
   type AdapterMatrixRow,
   type CapabilityDeclaration,
@@ -54,8 +53,9 @@ function view(
   state: CapabilityView["state"],
   reason: string | null,
   evidence: string | null = null,
+  verification: CapabilityView["verification"] = "UNVERIFIED",
 ): CapabilityView {
-  return { capability, state, reason, evidence, verification: "UNVERIFIED" };
+  return { capability, state, reason, evidence, verification };
 }
 
 /**
@@ -118,29 +118,6 @@ function unsupportedCapabilities(reason: string): Record<CapabilityId, Capabilit
   return entries;
 }
 
-/** Design-ceiling rows (family B/C/D): shipped contract, no real-runtime bundle. */
-function unverifiedCeilingCapabilities(family: AdapterFamily): Record<CapabilityId, CapabilityView> {
-  const reason = family === "B"
-    ? "design ceiling only: no real-runtime evidence bundle (evidence_pending)"
-    : family === "C"
-      ? "poll-only by construction; no real-runtime evidence bundle (evidence_pending)"
-      : "one-shot CLI surface; no long-lived presence; evidence_pending";
-  return {
-    presence: view("presence", "degraded", `${reason}; liveness only while a command runs`),
-    "messaging.direct": view("messaging.direct", "degraded", `${reason}; one round trip per command`),
-    "messaging.team": view("messaging.team", "degraded", reason),
-    "events.publish": view("events.publish", "degraded", reason),
-    "events.subscribe": view("events.subscribe", "unsupported", "no push without a live socket"),
-    "resources.lock": view("resources.lock", "degraded", `${reason}; advisory to non-mesh tooling`),
-    "tasks.claim": view("tasks.claim", "degraded", reason),
-    "tasks.report": view("tasks.report", "degraded", reason),
-    "tasks.handoff": view("tasks.handoff", "degraded", `${reason}; ownership only`),
-    "observation.file_write": view("observation.file_write", "unsupported", "no write interception (D6)"),
-    "observation.process": view("observation.process", "unsupported", "no process observation surface"),
-    "identity.attestation": view("identity.attestation", "unsupported", "no process attestation (ADR-0005)"),
-  };
-}
-
 const EVIDENCE_PENDING = "evidence_pending";
 
 /**
@@ -197,15 +174,75 @@ function cliOneShotCapabilities(): Record<CapabilityId, CapabilityView> {
 }
 
 /**
+ * Family-B (WebSocket push) capability cells. The real bundle at
+ * `evidence/custom-ws/2026-12-14/` observed registration, heartbeat, a pushed
+ * DIRECT message with an ACK, a cursor resume, and a WRITE lock + release. Only
+ * `events.subscribe` is promoted to `supported`: it is the one capability the
+ * push transport actually proves. Direct messaging stays `degraded` because
+ * delivery is at-least-once and the adapter's bounded queue may drop the oldest
+ * message under overflow; presence stays `degraded` because it dies with the
+ * adapter process; locks stay advisory.
+ */
+function wsPushCapabilities(): Record<CapabilityId, CapabilityView> {
+  const runtimeEvidence = "runtime:custom-ws/0.4.0 ws-session 2026-12-14";
+  return {
+    presence: view(
+      "presence",
+      "degraded",
+      "heartbeat every 15 s only while the adapter process lives; a dead process is detected at the presence TTL",
+      runtimeEvidence,
+    ),
+    "messaging.direct": view(
+      "messaging.direct",
+      "degraded",
+      "real server push observed, but at-least-once delivery and a bounded queue can drop the oldest message on overflow (no exactly-once claim)",
+      runtimeEvidence,
+    ),
+    "messaging.team": view(
+      "messaging.team",
+      "degraded",
+      "same push transport as DIRECT; TEAM traffic was not exercised in the runtime bundle",
+    ),
+    "events.publish": view(
+      "events.publish",
+      "degraded",
+      "REPORT/ALERT can be sent over the same socket; not exercised in the runtime bundle",
+    ),
+    "events.subscribe": view(
+      "events.subscribe",
+      "supported",
+      null,
+      runtimeEvidence,
+      "RUNTIME_OBSERVED",
+    ),
+    "resources.lock": view(
+      "resources.lock",
+      "degraded",
+      "advisory to non-mesh tooling; the bundle observed a WRITE lock and an explicit release",
+      runtimeEvidence,
+    ),
+    "tasks.claim": view("tasks.claim", "unsupported", "not implemented by the family-B adapter"),
+    "tasks.report": view("tasks.report", "unsupported", "not implemented by the family-B adapter"),
+    "tasks.handoff": view("tasks.handoff", "unsupported", "not implemented by the family-B adapter"),
+    "observation.file_write": view("observation.file_write", "unsupported", "no write interception (D6)"),
+    "observation.process": view("observation.process", "unsupported", "no process observation surface"),
+    "identity.attestation": view("identity.attestation", "unsupported", "no process attestation (ADR-0005)"),
+  };
+}
+
+/**
  * The repository's declared matrix. Phase 6 ran real, authenticated sessions on
  * this host: Claude Code 2.1.330, Codex 0.171.0 and OpenCode 2.1.4 each produced
  * a signed, runtime-observed bundle under `evidence/<adapter>/2026-12-14/`
- * (register, heartbeat, DIRECT round trip with ACK, WRITE lock + release), and
- * the shipped one-shot CLI produced `evidence/usb-mesh-cli/2026-12-14/` the same
- * way (separate processes, a daemon restart, lock-expiry reclaim). The capability
- * cells stay `degraded`: a runtime-observed pull/one-shot surface is still not
- * parity, and evidence confirms the limitation rather than erasing it. No cell
- * is promoted to `supported` here; `resolveMatrix()` remains the guard.
+ * (register, heartbeat, DIRECT round trip with ACK, WRITE lock + release), the
+ * shipped one-shot CLI produced `evidence/usb-mesh-cli/2026-12-14/` the same
+ * way (separate processes, a daemon restart, lock-expiry reclaim), and the
+ * family-B WebSocket adapter produced `evidence/custom-ws/2026-12-14/` with a
+ * real pushed message + ACK and a cursor resume. Family A/D cells stay
+ * `degraded`: a runtime-observed pull/one-shot surface is still not parity.
+ * The family-B row promotes `events.subscribe` only, because real server push
+ * was observed; every other cell names its limitation. `resolveMatrix()` stays
+ * the guard and downgrades any supported cell without a verified bundle.
  */
 export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
   {
@@ -328,17 +365,17 @@ export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
     notes: "Family C is degraded by construction; a harness is not evidence.",
   },
   {
-    adapter_id: "custom-cli",
+    adapter_id: "custom-ws",
     doc_label: "Custom CLI agents (family B)",
     display_name: "Custom CLI agents (family B)",
     family: "B",
-    supported_agents: ["custom-cli"],
-    integration_surface: "@peepsick/usb-mesh/adapter over WebSocket — the push-capable family",
-    capabilities: unverifiedCeilingCapabilities("B"),
+    supported_agents: ["custom-ws"],
+    integration_surface: "@peepsick/usb-mesh adapter SDK (TransportAdapter + AdapterCore) over the daemon WebSocket — the push-capable family",
+    capabilities: wsPushCapabilities(),
     trust_ceiling: "VERIFIED",
-    verification_status: "design_ceiling; real-runtime unverified: evidence_pending",
-    evidence_pending: `${EVIDENCE_PENDING}: no real-runtime bundle for the socket family`,
-    notes: "The design ceiling is push delivery; until a real bundle exists it stays degraded.",
+    verification_status: "runtime_observed: evidence/custom-ws/2026-12-14 (real mesh-ws-adapter.mjs process, @peepsick/usb-mesh 0.4.0; register, heartbeat, pushed DIRECT + ACK, cursor resume, WRITE lock + release)",
+    evidence_pending: null,
+    notes: "Real family-B process against an isolated daemon: Ed25519 HTTP registration, hello/subscribe/resume, a pushed DIRECT message ACKed by the adapter, a drop/reconnect that resumed from the cursor with duplicate suppression, and a WRITE lock taken and released over the session. Only events.subscribe is supported (the push transport proves it); direct messaging stays degraded because the adapter's bounded queue can drop the oldest message and delivery is at-least-once.",
   },
   {
     adapter_id: "usb-mesh-cli",

@@ -1,0 +1,8 @@
+{
+  "schema": "usb-mesh-publisher-pin/v1",
+  "note": "Public pin for the temporary key that signed this bundle; the private half was never written to the repository.",
+  "key_id": "ed25519:LHDESFEVLG43M5AMQDGOGOGPTBN2ACCILQ657XJRFXRPDNVNWGCQ",
+  "public_key": "rgUcXRLKqNiXb-gO4jxjzTG-D30tXLMroa2PL_BDHiU",
+  "adapter_id": "custom-ws",
+  "recorded_at": "2026-12-14T01:08:40.516Z"
+}
