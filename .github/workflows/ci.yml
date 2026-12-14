@@ -233,6 +233,16 @@ jobs:
         # test key. Sandboxed HOME, no browser, no network, three OSes.
         run: node scripts/check-mesh-6d.mjs
 
+      - name: Agent Mesh family B - WebSocket push adapter behaviour (phase 6b, offline)
+        # The real mesh-ws-adapter.mjs process against a real isolated daemon:
+        # registration + subscribe + a pushed DIRECT message + ACK, ordering
+        # inside one scope, duplicate suppression and cursor reconnect with no
+        # loss, bounded-queue overflow with explicit drop policy/counters,
+        # session expiry -> re-register -> resume, and adversarial cases
+        # (unauthorized subscription, identity spoofing, foreign ACK, cross-agent
+        # DIRECT isolation). Sandboxed HOME, no browser, no network, three OSes.
+        run: node scripts/check-mesh-6b.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

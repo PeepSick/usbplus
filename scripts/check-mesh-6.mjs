@@ -198,6 +198,26 @@ async function main() {
   const publisher = mesh.generateIdentity();
   const signer = { key_id: publisher.key_id, privateKey: publisher.privateKey };
   const trustedPublishers = new Map([[publisher.key_id, publisher.public_key]]);
+  // The repository's family-B bundle pins its public publisher key next to the
+  // evidence (publisher-key.json); the private half is never in the repo.
+  const repoEvidenceRoot = path.join(root, "evidence");
+  const repoPublisherPin = (() => {
+    try {
+      const pin = readJson(path.join(repoEvidenceRoot, "custom-ws", "2026-12-14", "publisher-key.json"));
+      return pin && typeof pin.key_id === "string" && typeof pin.public_key === "string"
+        ? new Map([[pin.key_id, pin.public_key]])
+        : new Map();
+    } catch {
+      return new Map();
+    }
+  })();
+  const allTrustedPublishers = new Map([...trustedPublishers, ...repoPublisherPin]);
+  const repoVerified = (adapterId) => {
+    const dirs = mesh.evidenceDirsFor(adapterId, repoEvidenceRoot);
+    return dirs.length === 0
+      ? { state: "unsupported", reason: "evidence_missing" }
+      : mesh.verifyEvidence(adapterId, dirs[0], { trustedPublishers: allTrustedPublishers });
+  };
   const ARTIFACTS = [{ path: "adapter/index.mjs", sha256: sha256("fixture adapter source") }];
   const integrity = mesh.computeArtifactIntegrityHash(ARTIFACTS);
   const PERMISSIONS = {
@@ -256,11 +276,17 @@ async function main() {
 
   // 1. Registry / matrix honesty state --------------------------------------
   check("code matrix has one row per documented adapter", mesh.ADAPTER_MATRIX.length === 11, `got ${mesh.ADAPTER_MATRIX.length}`);
+  const supportedCells = mesh.ADAPTER_MATRIX.flatMap((row) =>
+    mesh.supportedCapabilities(row).map((capability) => ({ row, capability })));
   check(
-    "no code-matrix row declares a capability supported at rest (cell promotions are review-gated)",
-    mesh.ADAPTER_MATRIX.every((row) => mesh.supportedCapabilities(row).length === 0),
+    "every supported matrix cell is backed by a verified in-repo runtime_observed bundle",
+    supportedCells.every(({ row }) => repoVerified(row.adapter_id).state === "supported"),
+    JSON.stringify(supportedCells.map(({ row, capability }) => `${row.adapter_id}/${capability.capability}`)),
   );
-  const resolved = mesh.resolveMatrix({ evidenceRoot });
+  const resolved = mesh.resolveMatrix({
+    evidenceRoot: repoEvidenceRoot,
+    trustedPublishers: allTrustedPublishers,
+  });
   check(
     "resolveMatrix reports no unbacked supported claims",
     resolved.violations.length === 0,
@@ -633,9 +659,7 @@ async function main() {
   const unbackedDocClaims = docClaims.filter((row) => {
     const adapter = mesh.ADAPTER_MATRIX.find((entry) => entry.doc_label === row.label);
     if (!adapter) return true;
-    const dirs = mesh.evidenceDirsFor(adapter.adapter_id, evidenceRoot);
-    if (dirs.length === 0) return true;
-    return mesh.verifyEvidence(adapter.adapter_id, dirs[0], { trustedPublishers }).state !== "supported";
+    return repoVerified(adapter.adapter_id).state !== "supported";
   });
   check(
     "no doc row claims supported without a matching evidence bundle",
@@ -643,12 +667,7 @@ async function main() {
     JSON.stringify(unbackedDocClaims.map((row) => row.label)),
   );
 
-  const codeViolations = mesh.findUnbackedSupportedClaims(mesh.ADAPTER_MATRIX, (adapterId) => {
-    const dirs = mesh.evidenceDirsFor(adapterId, evidenceRoot);
-    return dirs.length === 0
-      ? { state: "unsupported", reason: "evidence_missing" }
-      : mesh.verifyEvidence(adapterId, dirs[0], { trustedPublishers });
-  });
+  const codeViolations = mesh.findUnbackedSupportedClaims(mesh.ADAPTER_MATRIX, (adapterId) => repoVerified(adapterId));
   check(
     "no code-matrix row claims supported without a matching evidence bundle",
     codeViolations.length === 0,
@@ -679,15 +698,22 @@ async function main() {
   );
 
   // 7. CLI `adapters` verbs ------------------------------------------------
-  const list = cliRun(["adapters", "list", "--json"]);
+  const repoPinEntry = [...repoPublisherPin.entries()][0] ?? null;
+  const listArgs = ["adapters", "list", "--json"];
+  if (repoPinEntry) listArgs.push("--publisher-key", `${repoPinEntry[0]}=${repoPinEntry[1]}`);
+  const list = cliRun(listArgs);
   const listBody = list.status === 0 ? JSON.parse(list.stdout) : null;
+  const customWsRow = listBody?.adapters?.find((row) => row.adapter_id === "custom-ws");
+  const totalSupportedCells = (listBody?.adapters ?? []).reduce((sum, row) => sum + row.counts.supported, 0);
   check(
-    "adapters list --json reports the honest matrix with zero supported cells",
+    "adapters list --json reports the honest matrix: one supported cell, fully backed",
     listBody !== null
       && listBody.adapter_count === 11
       && listBody.unbacked_supported_claims.length === 0
-      && listBody.adapters.every((row) => row.counts.supported === 0),
-    `${list.status} ${list.stderr}`,
+      && totalSupportedCells === 1
+      && customWsRow?.capabilities?.["events.subscribe"]?.state === "supported"
+      && customWsRow?.counts?.supported === 1,
+    `${list.status} ${totalSupportedCells} ${JSON.stringify(customWsRow?.counts)} ${list.stderr}`,
   );
 
   const show = cliRun(["adapters", "show", "claude-code", "--json"]);
@@ -817,9 +843,9 @@ async function main() {
   const identityFile = path.join(sandbox, "identity.json");
   fs.writeFileSync(identityFile, `${JSON.stringify(mesh.identityToFile(publisher), null, 2)}\n`, { mode: 0o600 });
   const signedCliDir = path.join(sandbox, "cli-signed", "2026-12-14");
-  writeBundle(signedCliDir, "custom-cli");
+  writeBundle(signedCliDir, "custom-ws");
   const signedCliRecord = cliRun([
-    "adapters", "record", "--agent", "custom-cli", "--evidence", signedCliDir, "--key", identityFile, "--json",
+    "adapters", "record", "--agent", "custom-ws", "--evidence", signedCliDir, "--key", identityFile, "--json",
   ]);
   const signedCliBody = signedCliRecord.status === 0 ? JSON.parse(signedCliRecord.stdout) : null;
   check(
@@ -828,7 +854,7 @@ async function main() {
     `${signedCliRecord.status} ${signedCliRecord.stderr}`,
   );
   const signedCliVerify = cliRun([
-    "adapters", "verify", "custom-cli", "--evidence", signedCliDir,
+    "adapters", "verify", "custom-ws", "--evidence", signedCliDir,
     "--publisher-key", `${publisher.key_id}=${publisher.public_key}`, "--allow-degraded", "--json",
   ]);
   const signedCliBodyVerify = signedCliVerify.status === 0 ? JSON.parse(signedCliVerify.stdout) : null;
@@ -842,10 +868,9 @@ async function main() {
 
   // 10. In-repo evidence, if present, is a real runtime-observed bundle.
   // The original phase-6 suite asserted `evidence/` was empty (no session had
-  // been run). Real family-A bundles now exist; keep the honesty bar by
+  // been run). Real family-A/B/D bundles now exist; keep the honesty bar by
   // requiring every in-repo bundle to be structurally complete and labelled
   // runtime_observed. Fixture/simulated bundles are never accepted here.
-  const repoEvidenceRoot = path.join(root, "evidence");
   if (!fs.existsSync(repoEvidenceRoot)) {
     check("no adapter evidence was created inside the repository (nothing to cite)", true);
   } else {
@@ -864,6 +889,13 @@ async function main() {
         );
       }
     }
+    const customWsVerification = repoVerified("custom-ws");
+    check(
+      "the family-B bundle verifies supported with its pinned publisher key",
+      customWsVerification.state === "supported"
+        && customWsVerification.reason === "evidence_complete_signed_runtime_observed",
+      JSON.stringify(customWsVerification),
+    );
   }
 
   console.log("");
@@ -873,12 +905,12 @@ async function main() {
   if (failures.length > 0) {
     console.log(`  failed checks: ${failures.join("; ")}`);
   }
-  console.log("  matrix     no capability cell claims supported; four runtime bundles");
+  console.log("  matrix     one supported cell (custom-ws/events.subscribe) backed by a");
+  console.log("             real family-B push bundle; four other runtime bundles");
   console.log("             (Claude Code, Codex, OpenCode and the one-shot CLI) verify");
   console.log("             with a pinned publisher key and their cells stay degraded.");
-  console.log("             Families B and C still have no real-runtime bundle; fixture");
-  console.log("             bundles above are labelled fixture and are never evidence of");
-  console.log("             agent support.");
+  console.log("             Family C still has no real-runtime bundle; fixture bundles");
+  console.log("             above are labelled fixture and are never evidence of support.");
   process.exitCode = failures.length === 0 ? 0 : 1;
 }
 

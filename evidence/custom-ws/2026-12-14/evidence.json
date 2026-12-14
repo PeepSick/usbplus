@@ -1,0 +1,37 @@
+{
+  "schema": "usb-mesh-evidence/v1",
+  "adapter_id": "custom-ws",
+  "evidence_class": "runtime_observed",
+  "session_id": "ses_01M9S1GECVGEP5ZXSG2CHR4X1J",
+  "agent_id": "usb-mesh:6AHLENF2KBR2CK5ZKGZ3VWHJGLL7RQL4VPCI2LBPX6POG6ZVMOJQ",
+  "agent_version": "custom-ws adapter process (@peepsick/usb-mesh 0.4.0)",
+  "adapter_version": "0.4.0",
+  "protocol_version": "usb-mesh-protocol/v1",
+  "os": "Windows_NT 10.0.26300 (x64)",
+  "node": "v24.15.0",
+  "recorded_at": "2026-12-14T01:08:40.516Z",
+  "operations": {
+    "registration": {
+      "verified_at": "2026-12-14T01:08:39.959Z",
+      "detail": "HTTP POST /mesh/v1/agents/register with an Ed25519 proof; adapter agent usb-mesh:6AHLENF2KBR2CK5ZKGZ3VWHJGLL7RQL4VPCI2LBPX6POG6ZVMOJQ registered in workspace ws_01M9S1GE4R33PQTTQASMTZKKDM, session ses_01M9S1GECVGEP5ZXSG2CHR4X1J (daemon events seq 2,4)"
+    },
+    "heartbeat": {
+      "verified_at": "2026-12-14T01:08:39.980Z",
+      "detail": "WebSocket heartbeat PRESENCE{HEARTBEAT,ONLINE} over the session socket; presence lease recorded (daemon event seq 6)"
+    },
+    "message_round_trip": {
+      "verified_at": "2026-12-14T01:08:40.076Z",
+      "detail": "real pushed DIRECT message msg_01M9S1GEG7KG7BFSR1BQ7XS5C0 delivered over the WebSocket (push frame), ACKed by the adapter; adapter reply msg_01M9S1GEJDF16ZNBS11PXXGJ7D signed and ACKed by the peer (events seq 12,13,14,16)",
+      "message_id": "msg_01M9S1GEG7KG7BFSR1BQ7XS5C0",
+      "reply_message_id": "msg_01M9S1GEJDF16ZNBS11PXXGJ7D"
+    },
+    "task_or_lock": {
+      "verified_at": "2026-12-14T01:08:40.159Z",
+      "detail": "WRITE lock lck_01M9S1GEJZ1Y2SCF9CSWMB3QSQ on file:src/family-b-evidence.txt granted to the adapter over HTTP with its session, then explicitly released (events seq 18,19)",
+      "lock_id": "lck_01M9S1GEJZ1Y2SCF9CSWMB3QSQ"
+    }
+  },
+  "event_log_excerpt": "events.jsonl",
+  "audit_chain_segment": "audit.jsonl",
+  "notes": "Real family-B run: the shipped mesh-ws-adapter.mjs process (agent usb-mesh:6AHLENF2KBR2CK5ZKGZ3VWHJGLL7RQL4VPCI2LBPX6POG6ZVMOJQ) against an isolated daemon on loopback port 52030, with a second real mesh client as the peer. Covers registration, heartbeat, a pushed DIRECT message + ACK, a signed reply ACKed by the peer, and a WRITE lock + release. The adapter's SDK (TransportAdapter/AdapterCore) is also exercised by scripts/check-mesh-6b.mjs, but the SDK's in-memory transport is contract-only and is never cited as evidence. Publisher key is a temporary key generated for this run; only its public half is stored (publisher-key.json)."
+}

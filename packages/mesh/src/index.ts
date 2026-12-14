@@ -9,9 +9,12 @@
  * phase-4 orchestration (task registry with a dependency DAG, handoff,
  * append-only decisions and operator-managed Councils) and the phase-6 adapter
  * ecosystem (capability contract, signed `usb-mesh-adapter/v1` manifests,
- * negotiation, honest matrix and evidence verification). The Command Center UI
- * lives in the app. Nothing here claims vendor agent support: no evidence
- * bundle exists, so the matrix reports `degraded`/`unsupported` only.
+ * negotiation, honest matrix and evidence verification), and the phase-6 family-B
+ * transport-independent adapter SDK (`TransportAdapter` + `AdapterCore`) used by
+ * the real WebSocket push adapter. The Command Center UI lives in the app. No
+ * vendor agent support is claimed beyond a verified runtime-observed bundle: the
+ * family-B `events.subscribe` cell is the only `supported` capability, and every
+ * other cell names its limitation.
  */
 export * from "./protocol/index.js";
 export * from "./identity/index.js";

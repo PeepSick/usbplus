@@ -275,7 +275,7 @@ one arm and `public/usb` is re-synced (C6); the UI ships inert.
 | 3 — Resources & conflicts | resources, READ/WRITE/SHARED/EXCLUSIVE locks, leases + fencing, port/process claims, conflict detection | A second write-lock request is refused and the first owner is visible; stale-epoch writes refused; a stale lock is never double-granted | `scripts/check-mesh-resources.mjs` |
 | 4 — Tasks & decisions | task registry, assignment, dependency DAG, handoff, decision registry | Three agents coordinate over dependent tasks; a decision is append-only versioned | `scripts/check-mesh-tasks.mjs` |
 | 5 — Command Center UI | `/mesh` routes + `/api/mesh/*`, operator token, SSE, supervisor panel | Offline state with no daemon; no simulated agents in any fixture; token never in the browser bundle; removability test passes | `scripts/check-mesh-ui.mjs` |
-| 6 — Adapter ecosystem | adapters for the four families, real evidence records, capability matrix updated | Four agent families connected and communicating in real runtimes, or explicitly `unsupported` with a reason; no mock cited as support | `scripts/check-mesh-adapters.mjs` |
+| 6 — Adapter ecosystem | adapters for the four families, real evidence records, capability matrix updated | Four agent families connected and communicating in real runtimes, or explicitly `unsupported` with a reason; no mock cited as support | `scripts/check-mesh-6.mjs`, `scripts/check-mesh-6b.mjs`, `scripts/check-mesh-6d.mjs` |
 | 7 — Distributed & hardening | remote agents, multi-workspace, recovery/performance/security audit | **Deferred in v1** — designed for, not shipped | — |
 
 Suites join the `cli` job (3 OS) or `build` (UI) and never touch the network (C4, D10); adapter

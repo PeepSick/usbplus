@@ -29,7 +29,12 @@ const USAGE = `usage: usb mesh <command> [options]
                           create the workspace state dir, operator token and
                           local agent identity
   up      [--workspace ws_...] [--root DIR] [--port N]
+          [--session-ttl-ms N] [--heartbeat-ttl-ms N] [--heartbeat-sweep-ms N]
                           run the local daemon in the foreground (127.0.0.1 only)
+  ws-adapter --agent <id> [--root DIR] [--control] [--json]
+                          run the long-lived WebSocket push adapter (family B):
+                          register, hello, subscribe/resume, heartbeat, ACK,
+                          bounded queue, reconnect after drop/expiry
   status  [--workspace ws_...] [--root DIR] [--json]
                           read daemon status (operator token required)
   agents  [--workspace ws_...] [--root DIR] [--json]
@@ -48,7 +53,7 @@ const USAGE = `usage: usb mesh <command> [options]
   bind    --agent <claude-code|codex|cursor|vscode|gemini|opencode>
           [--project DIR] [--server usb-mesh] [--dry-run] [--json]
                           write the project-scope MCP config for that agent
-  adapters list [--json] [--evidence-root DIR]
+  adapters list [--json] [--evidence-root DIR] [--publisher-key ID=KEY]
                           honest capability matrix (no evidence -> no support)
   adapters show <adapter-id> [--json]
                           one row with every capability state, reason, evidence
@@ -194,6 +199,21 @@ function parseArgs(argv) {
     "--publisher-key",
     "--not-before",
     "--expires-at",
+    "--session-ttl-ms",
+    "--heartbeat-ttl-ms",
+    "--heartbeat-sweep-ms",
+    "--queue-max",
+    "--overflow",
+    "--heartbeat-ms",
+    "--session-check-ms",
+    "--backoff-base-ms",
+    "--backoff-max-ms",
+    "--handler-delay-ms",
+    "--exit-after-ms",
+    "--log-file",
+    "--subscribe",
+    "--identity",
+    "--daemon-url",
   ]);
   const multiFlags = new Set(["--alternative"]);
   const booleanFlags = new Set([
@@ -294,10 +314,16 @@ async function commandInit(flags) {
 async function commandUp(flags) {
   const { runtime } = await loadRuntime();
   if (flags.port !== undefined && !/^\d+$/.test(flags.port)) fail("--port must be a number");
+  for (const flag of ["session-ttl-ms", "heartbeat-ttl-ms", "heartbeat-sweep-ms"]) {
+    if (flags[flag] !== undefined && !/^\d+$/.test(flags[flag])) fail(`--${flag} must be a number`);
+  }
   const daemon = await runtime.startDaemon({
     stateRoot: flags.root,
     workspaceId: flags.workspace,
     port: flags.port === undefined ? 0 : Number(flags.port),
+    ...(flags["session-ttl-ms"] !== undefined ? { sessionTtlMs: Number(flags["session-ttl-ms"]) } : {}),
+    ...(flags["heartbeat-ttl-ms"] !== undefined ? { heartbeatTtlMs: Number(flags["heartbeat-ttl-ms"]) } : {}),
+    ...(flags["heartbeat-sweep-ms"] !== undefined ? { heartbeatSweepMs: Number(flags["heartbeat-sweep-ms"]) } : {}),
   });
   process.stdout.write(
     `usb mesh daemon listening on ${daemon.host}:${daemon.port} (workspace ${daemon.workspaceId})\n`,
@@ -1157,7 +1183,12 @@ async function commandAdapters(flags) {
   const evidenceRoot = resolveEvidenceRoot(flags);
 
   if (action === "list") {
-    const resolution = runtime.resolveMatrix({ evidenceRoot });
+    // Optional publisher pin: without it a `supported` cell is downgraded to
+    // `degraded: publisher_not_trusted`, which is the honest default.
+    const resolution = runtime.resolveMatrix({
+      evidenceRoot,
+      trustedPublishers: parsePublisherKeys(flags["publisher-key"]),
+    });
     if (flags.json) {
       print({
         schema: "usb-mesh-adapters/v1",
@@ -1371,6 +1402,14 @@ async function commandMcp(flags) {
 }
 
 async function main() {
+  // `ws-adapter` is its own long-lived entrypoint; delegate raw argv so it can
+  // keep its own flag vocabulary without duplicating the parser here.
+  if (process.argv[2] === "ws-adapter") {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const adapterModule = await import(pathToFileURL(path.join(here, "mesh-ws-adapter.mjs")).href);
+    await adapterModule.runWsAdapter(process.argv.slice(3));
+    return;
+  }
   let parsed;
   try {
     parsed = parseArgs(process.argv.slice(2));

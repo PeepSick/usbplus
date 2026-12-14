@@ -247,36 +247,52 @@ for a family whose `evidence/` directory is missing or incomplete. `scripts/chec
 family-D behaviour only: separate one-shot processes and their exit codes, identity continuity
 across processes, daemon restart, lock reclaim after the holder process dies (no double grant),
 and evidence-bundle verify with a test key; sandboxed HOME, offline, three OSes.
+`scripts/check-mesh-6b.mjs` — family-B behaviour: the real `mesh-ws-adapter.mjs` process against a
+real daemon (register, subscribe, pushed DIRECT message + ACK, scope ordering, duplicate
+suppression, cursor reconnect with no loss, bounded-queue overflow with an explicit drop policy and
+counters, session expiry → re-register → resume), plus adversarial unauthorized subscription,
+identity spoofing, foreign-message ACK and cross-agent DIRECT isolation (live and on resume); the
+SDK-core in-memory section is labelled contract-only and is never cited as evidence.
 
 **Depends on:** phases 1–5. **Risk:** high (false capability claims are the easiest failure to
 ship). **Rollback:** remove a family's adapter; the capability row becomes `unsupported`.
 
-**Status (2026-12-14): implemented, gate not met — stated honestly.**
+**Status (2026-12-14): implemented, gate not met — 3 of 4 families are real (A, B, D), C is pending.**
 `packages/mesh/src/adapters/{types,manifest,registry,negotiate}.ts` implements the three-state
 capability contract with reason + evidence, the `usb-mesh-adapter/v1` signed manifest (canonical
 serialization, Ed25519 over the pinned publisher key, artifact integrity, not-before/expiry,
 closed capability and permission vocabularies), handshake negotiation against the daemon/MCP
 surface (unknown capability refused, unsupported never granted), the honest matrix and the
 evidence-bundle verifier (`manifest.json`, `checksums.json`, `evidence.json`, event-log excerpt,
-audit-chain segment, registration + heartbeat + message round trip + task/lock operation). The
-`usb mesh adapters list|show|verify|bind|record` CLI is additive and offline; the binding writer
-now accepts `--mesh-agent` and stays idempotent and foreign-entry-refusing. Evidence:
-`node scripts/check-mesh-6.mjs` (contract/negotiation/verifier checks with fixture-labelled bundles,
-no vendor support claimed), `node scripts/check-mesh-6d.mjs` (family-D behaviour: one-shot exit
-codes, identity continuity across processes, daemon restart, no double-grant and lease-expiry reclaim
-after the holder process dies, bundle verify with a test key) and the `cli` CI job on three OSes.
-**The PRD gate is not met — 2 of the 4 families have a real bundle.** Claude Code 2.1.330,
-Codex CLI 0.171.0 and OpenCode 2.1.4 ran authenticated sessions and the shipped one-shot CLI ran
-against a real isolated daemon; all four produced signed `runtime_observed` bundles under
-`evidence/<adapter>/2026-12-14/` (register, heartbeat, DIRECT round trip + ACK, WRITE lock). Their
-capability rows stay `degraded` (pull or one-shot, never parity) and no cell claims `supported`.
-Family D stays one-shot: no push, no subscription and one registration per command against the
-daemon's 10-per-minute per-agent budget; those limits are recorded, not hidden.
+audit-chain segment, registration + heartbeat + message round trip + task/lock operation).
+`packages/mesh/src/adapters/sdk/` adds the transport-independent `TransportAdapter` contract and
+`AdapterCore` (identity/session lifecycle, subscribe/resume with a cursor, ACK with a recipient
+guard, per-scope `scope_seq` ordering, `message_id` duplicate suppression, bounded queue with an
+explicit overflow policy and counters, exponential-backoff reconnect, session-expiry detection and
+capability negotiation); `packages/mesh/bin/mesh-ws-adapter.mjs` is the real family-B process and
+`usb mesh ws-adapter` delegates to it. The `usb mesh adapters list|show|verify|bind|record` CLI is
+additive and offline (list/verify accept `--publisher-key`; without a pin a `supported` cell is
+honestly downgraded to `publisher_not_trusted`). The binding writer now accepts `--mesh-agent` and
+stays idempotent and foreign-entry-refusing. Evidence: `node scripts/check-mesh-6.mjs`
+(contract/negotiation/verifier checks with fixture-labelled bundles, plus the one backed
+`custom-ws` `events.subscribe` cell), `node scripts/check-mesh-6d.mjs` (family-D behaviour) and
+`node scripts/check-mesh-6b.mjs` (family-B behaviour and adversarial cases) in the `cli` CI job on
+three OSes.
+**The PRD gate is not met — 3 of the 4 families have a real bundle.** Claude Code 2.1.330,
+Codex CLI 0.171.0 and OpenCode 2.1.4 ran authenticated sessions, the shipped one-shot CLI ran
+against a real isolated daemon, and `mesh-ws-adapter.mjs` ran as a real long-lived WebSocket
+adapter process; all five produced signed `runtime_observed` bundles under
+`evidence/<adapter>/2026-12-14/` (register, heartbeat, DIRECT round trip + ACK, WRITE lock). The
+family-A and family-D capability rows stay `degraded` (pull or one-shot, never parity). The
+family-B row promotes exactly one cell — `events.subscribe` — because real server push was observed;
+direct messaging stays `degraded` (at-least-once, bounded queue) and every other cell names its
+reason. Family D stays one-shot: no push, no subscription and one registration per command against
+the daemon's 10-per-minute per-agent budget; those limits are recorded, not hidden.
 Gemini CLI and Cursor are `unsupported` (`agent_not_installed`), Copilot has no writer for the agent,
-Aider has no MCP client, Continue has no writer/fixture. Families **B (socket) and C (MCP-polling)**
-still have no real bundle, so the gate is not met and the plan is not amended to make it pass.
-Deliberately deferred: family B/C real runs and their evidence capture, a shipped process-adapter
-connector (family B), and publishing the `/adapter` + `/testing` subpaths.
+Aider has no MCP client, Continue has no writer/fixture. Family **C (MCP-polling)** still has no real
+bundle, so the gate is not met and the plan is not amended to make it pass.
+Deliberately deferred: family C real runs and their evidence capture, and publishing the
+`/adapter` + `/testing` subpath exports (the SDK ships from the package index for now).
 
 ## Phase 7 — Distributed mesh (deferred, not in v1)
 
