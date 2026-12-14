@@ -1,11 +1,10 @@
 /**
- * Phase 7.1 federation (node side): node identity, relay client, operator
- * pairing, revocation and health.
+ * Federation (node side): 7.1 node identity, relay client, operator pairing,
+ * revocation and health; 7.2 signed batches, replicated events, receipts and
+ * E2E DIRECT/TEAM/BROADCAST content.
  *
- * Deliberately absent: batch replication (7.2), E2E DIRECT content (7.2/7.4) and
- * cross-node locks/tasks (7.3). Federation is off until
- * `usb mesh federation init`; the local daemon never imports this module at
- * startup, so local-only mode has no federation sockets or keys.
+ * Deliberately absent: cross-node locks/tasks (7.3). Federation is off until
+ * `usb mesh federation init`; local-only mode has no federation sockets or keys.
  */
 export * from "./protocol.js";
 export * from "./paths.js";
@@ -34,4 +33,8 @@ export * from "./state.js";
 export * from "./pairing.js";
 export * from "./revocation.js";
 export * from "./client.js";
+export * from "./batch.js";
+export * from "./e2e.js";
+export * from "./replication.js";
+export * from "./replication-runtime.js";
 export * from "./node.js";

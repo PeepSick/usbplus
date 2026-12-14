@@ -26,6 +26,31 @@ export interface RelayRefusalRecord {
   by_node_id: string | null;
 }
 
+/** Pairing membership learned from a complete, matching operator-signed pair. */
+export interface RelayPairingRecord {
+  workspace_id: string;
+  node_a: string;
+  node_b: string;
+  created_at: string;
+}
+
+/**
+ * One store-and-forward batch for an offline recipient. The batch is the
+ * node-signed envelope, opaque ciphertext/metadata to the relay; the relay only
+ * routes it and never rewrites it. Bounded by TTL, per-origin and total caps.
+ */
+export interface RelayQueuedBatch {
+  recipient_node_id: string;
+  workspace_id: string;
+  origin_node_id: string;
+  batch_id: string;
+  origin_seq: number;
+  batch: Record<string, unknown>;
+  bytes: number;
+  queued_at: string;
+  expires_at: string;
+}
+
 export interface RelayState {
   schema: typeof RELAY_STATE_SCHEMA;
   relay_id: string;
@@ -37,6 +62,9 @@ export interface RelayState {
   operator_keys: Record<string, RelayOperatorKeyRecord[]>;
   /** Bounded audit of refused membership actions (no key material). */
   refusals: RelayRefusalRecord[];
+  /** Phase 7.2: completed pairings and durable store-and-forward queue. */
+  pairings: RelayPairingRecord[];
+  queue: RelayQueuedBatch[];
   created_at: string;
   updated_at: string;
 }
@@ -70,6 +98,8 @@ export class RelayStateStore {
         revocation_high_water: parsed.revocation_high_water ?? {},
         operator_keys: parsed.operator_keys ?? {},
         refusals: Array.isArray(parsed.refusals) ? parsed.refusals.slice(-MAX_REFUSALS) : [],
+        pairings: Array.isArray(parsed.pairings) ? parsed.pairings : [],
+        queue: Array.isArray(parsed.queue) ? parsed.queue : [],
         created_at: parsed.created_at ?? new Date().toISOString(),
         updated_at: parsed.updated_at ?? new Date().toISOString(),
       };
@@ -83,6 +113,8 @@ export class RelayStateStore {
       revocation_high_water: {},
       operator_keys: {},
       refusals: [],
+      pairings: [],
+      queue: [],
       created_at: now,
       updated_at: now,
     };
@@ -189,5 +221,39 @@ export class RelayStateStore {
     this.state.revocation_generation += 1;
     this.persist(this.state);
     return this.state.revocation_generation;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Phase 7.2: pairings + durable store-and-forward queue               */
+  /* ------------------------------------------------------------------ */
+
+  recordPairing(workspaceId: string, nodeA: string, nodeB: string): boolean {
+    const [a, b] = [nodeA, nodeB].sort();
+    if (this.state.pairings.some((entry) => entry.workspace_id === workspaceId && entry.node_a === a && entry.node_b === b)) {
+      return false;
+    }
+    this.state.pairings.push({ workspace_id: workspaceId, node_a: a, node_b: b, created_at: new Date().toISOString() });
+    this.persist(this.state);
+    return true;
+  }
+
+  isPaired(workspaceId: string, nodeA: string, nodeB: string): boolean {
+    const [a, b] = [nodeA, nodeB].sort();
+    return this.state.pairings.some((entry) => entry.workspace_id === workspaceId && entry.node_a === a && entry.node_b === b)
+      && !this.isRevoked(a)
+      && !this.isRevoked(b);
+  }
+
+  pairingsFor(nodeId: string): RelayPairingRecord[] {
+    return this.state.pairings.filter((entry) => entry.node_a === nodeId || entry.node_b === nodeId);
+  }
+
+  get queue(): RelayQueuedBatch[] {
+    return this.state.queue;
+  }
+
+  saveQueue(queue: RelayQueuedBatch[]): void {
+    this.state.queue = queue;
+    this.persist(this.state);
   }
 }

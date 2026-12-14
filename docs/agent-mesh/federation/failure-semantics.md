@@ -103,7 +103,7 @@ state (node DEGRADED, gap, conflict, lock fail-closed, revocation). The UI never
 
 ## 9. Hardening failure semantics (7.1-hardening, appended)
 
-These are additive to 7.1; 7.2/7.3 behavior is still unimplemented.
+These were additive to 7.1; 7.2 batch behavior is appended below; 7.3 lock/task behavior remains unimplemented.
 
 | Failure | Node behavior | Relay behavior |
 |---|---|---|
@@ -121,3 +121,25 @@ These are additive to 7.1; 7.2/7.3 behavior is still unimplemented.
 Fail-closed rule of thumb: a missing, malformed, stale, rolled-back or unpinned operator
 statement never becomes "trusted"; it becomes a refusal that is visible locally (status/log)
 and, for relay actions, durably recorded.
+
+## 10. Phase 7.2 failure semantics (appended 2026-12-14)
+
+7.2 implements the row-level batch behaviour for replicated events; the cross-node lock/task
+rows remain specification because 7.3 is not started.
+
+| Failure | Node / relay behavior |
+|---|---|
+| Relay unreachable | local Store and daemon continue; outbound signed batches are persisted in a bounded queue (default 128) and no new batch is accepted while full (`federation_queue_full`); retry uses the same batch id/seq |
+| Relay drops mid-batch | sender resends the same signed batch; receiver dedupes batch id and event ids, so no duplicate apply |
+| Relay stores while peer offline | bounded durable queue (TTL 24 h default, total/per-origin/byte caps); on reconnect the relay flushes the queue; expiry surfaces as `federation_sequence_gap` and no jump |
+| Missing batch | held, gap reported; replay of missing batches drains held batches in origin order; beyond the gap bound needs operator resync |
+| Duplicate/reordered delivery | exact duplicate batch id/seq is idempotent; a different batch at an old seq is `federation_replay`; events dedupe by event id |
+| Crash mid-apply/cursor | cursor/chain + pending events commit in one atomic rename; restart replays pending idempotently - no loss and no duplicate apply |
+| Receipt forged/mismatched | refused as `federation_receipt_invalid`; relay receipt is never accepted as destination delivery |
+| Encrypted content cannot decrypt | whole batch refused with `federation_decrypt_failed`; no partial apply |
+| Relay captures traffic | sees routing metadata and E2E ciphertext only; never DIRECT plaintext or an unwrapped content key |
+| Revoked node | relay drops its queued batches and routes nothing new to it; local authorization/recipient selection stop and reconnect fails `federation_revoked` |
+| Relay upgraded without pairing records | store-and-forward routing is refused until operators re-pair through the upgraded relay |
+
+Guarantees remain per-origin ordering and at-least-once delivery; global ordering and
+exactly-once are not claimed. 7.3 lock/task failure semantics remain unimplemented.

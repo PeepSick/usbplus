@@ -926,6 +926,42 @@ async function main() {
         && federationDigest !== null
         && federationSum.files["evidence.json"] === federationDigest,
     );
+    // Phase-7.2 federation evidence (replicated events + E2E DIRECT). Same
+    // honesty bar: labelled same-host loopback, destination receipts distinct
+    // from relay receipts, no plaintext/keys in the bundle, checksums match.
+    const federation72Dir = path.join(repoEvidenceRoot, "federation", "2026-12-14-7.2");
+    const federation72Evidence = path.join(federation72Dir, "evidence.json");
+    const federation72Checksums = path.join(federation72Dir, "checksums.json");
+    const federation72Body = fs.existsSync(federation72Evidence) ? readJson(federation72Evidence) : null;
+    const federation72Sum = fs.existsSync(federation72Checksums) ? readJson(federation72Checksums) : null;
+    const federation72Text = federation72Body ? fs.readFileSync(federation72Evidence, "utf8") : "";
+    check(
+      "phase-7.2 federation evidence: same-host loopback, chained batches, distinct receipts, E2E capture without plaintext",
+      federation72Body?.schema === "usb-mesh-federation-7.2-evidence/v1"
+        && federation72Body?.topology?.physical_multimachine === false
+        && federation72Body?.topology?.kind === "same_host_loopback"
+        && federation72Body?.replication?.chain_prev_hash_matches === true
+        && federation72Body?.replication?.destination?.no_duplicate_event_ids === true
+        && federation72Body?.replication?.receipts?.relay_receipt_kind === "relay"
+        && federation72Body?.replication?.receipts?.destination_receipt_kind === "destination"
+        && federation72Body?.replication?.receipts?.all_sent_have_destination_receipt === true
+        && federation72Body?.e2e?.plaintext_absent_in_relay_queue === true
+        && federation72Body?.e2e?.plaintext_absent_in_relay_logs === true
+        && federation72Body?.e2e?.recipient_decrypted_captured_envelope === true
+        && federation72Body?.secrets?.private_keys_in_bundle === false
+        && federation72Body?.secrets?.tokens_in_bundle === false
+        && federation72Body?.secrets?.pairing_codes_in_bundle === false
+        && federation72Body?.not_started?.phase_7_3_distributed_locks_tasks === true
+        && !federation72Text.includes("PRIVATE KEY")
+        && !federation72Text.includes("EVIDENCE-E2E-PLAINTEXT"),
+      JSON.stringify(federation72Body?.topology ?? null),
+    );
+    check(
+      "phase-7.2 federation evidence checksums match the committed files",
+      federation72Sum?.algorithm === "sha256"
+        && federation72Sum.files?.["evidence.json"] === mesh.sha256Hex(fs.readFileSync(federation72Evidence))
+        && federation72Sum.files?.["README.md"] === mesh.sha256Hex(fs.readFileSync(path.join(federation72Dir, "README.md"))),
+    );
     const customWsVerification = repoVerified("custom-ws");
     check(
       "the family-B bundle verifies supported with its pinned publisher key",

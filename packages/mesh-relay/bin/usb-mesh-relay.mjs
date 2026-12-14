@@ -33,11 +33,17 @@ const USAGE = `usage: usb-mesh-relay --tls-cert FILE --tls-key FILE --state DIR 
   --max-messages-per-minute N   per-connection rate limit (default 240)
   --idle-timeout-ms N           idle socket timeout (default 90000)
   --queue-limit N               bounded outbound queue (default 64)
+  --batch-ttl-ms N              store-and-forward batch TTL (default 86400000)
+  --max-queue-batches N         total queued batches (default 512)
+  --max-queue-batches-per-origin N  queued batches per origin (default 64)
+  --max-queue-bytes N           total queued batch bytes (default 33554432)
   --json                        emit one JSON startup object
   --help                        this text
 
-Store-and-forward event replication is OFF in 7.1: the relay routes only
-pairing/revocation/health control frames between authenticated nodes.
+Phase 7.2: store-and-forward event replication is ON. The relay routes signed
+batches only between paired nodes, queues bounded/expiring batches for offline
+recipients, and issues a RELAY receipt (acceptance/storage only, never delivery
+or destination persistence). It cannot read E2E DIRECT content.
 `;
 
 function parse(argv) {
@@ -46,6 +52,8 @@ function parse(argv) {
     "--port", "--host", "--tls-cert", "--tls-key", "--tls-client-ca", "--state",
     "--pairing-ttl-ms", "--max-frame-bytes", "--max-connections",
     "--max-messages-per-minute", "--idle-timeout-ms", "--queue-limit",
+    "--batch-ttl-ms", "--max-queue-batches", "--max-queue-batches-per-origin",
+    "--max-queue-bytes",
   ]);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -111,6 +119,10 @@ async function main() {
       maxMessagesPerMinute: numberFlag(flags["max-messages-per-minute"], "--max-messages-per-minute"),
       idleTimeoutMs: numberFlag(flags["idle-timeout-ms"], "--idle-timeout-ms"),
       queueLimit: numberFlag(flags["queue-limit"], "--queue-limit"),
+      batchTtlMs: numberFlag(flags["batch-ttl-ms"], "--batch-ttl-ms"),
+      maxQueueBatches: numberFlag(flags["max-queue-batches"], "--max-queue-batches"),
+      maxQueueBatchesPerOrigin: numberFlag(flags["max-queue-batches-per-origin"], "--max-queue-batches-per-origin"),
+      maxQueueBytes: numberFlag(flags["max-queue-bytes"], "--max-queue-bytes"),
       log: flags.json ? () => undefined : (entry) => process.stdout.write(`${JSON.stringify(entry)}\n`),
     });
   } catch (error) {
@@ -124,14 +136,14 @@ async function main() {
     port: relay.port,
     host: relay.host,
     tls: "TLSv1.3",
-    store_and_forward: "off",
+    store_and_forward: "on",
     protocol_version: relayModule.RELAY_PROTOCOL_VERSION,
     pairing_ttl_ms: relay.limits.pairingTtlMs,
   };
   if (flags.json) process.stdout.write(`${JSON.stringify(payload)}\n`);
   else {
     process.stdout.write(
-      `usb-mesh-relay listening on ${relay.url} relay_id=${relay.relay_id} tls=TLSv1.3 store-and-forward=off\n`,
+      `usb-mesh-relay listening on ${relay.url} relay_id=${relay.relay_id} tls=TLSv1.3 store-and-forward=on\n`,
     );
   }
   const shutdown = async () => {

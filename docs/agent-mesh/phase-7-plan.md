@@ -131,3 +131,14 @@ UI: /mesh/settings adds nodes/peers; Command Center shows origin node per agent/
 Approve or reject option **A (relay hub)** and the phase boundaries above. Until then, no
 Phase 7 code, dependency, or CI job is added; the local First-Center remains the shipped
 product.
+
+## Implementation status (appended 2026-12-14)
+
+Phase 7.1 and 7.2 from the delivery table above are implemented. **7.3 (cross-node
+tasks/locks with fencing + conflicts) is not started.** 7.4 hardening is not started; the
+7.2 E2E/rate-limit/store-and-forward work landed early as part of the 7.2 scope. The 7.2
+acceptance gate is met on loopback with at-least-once/idempotent semantics: the plan's
+"exactly once" wording is intentionally not claimed - the implementation provides
+per-origin ordering and idempotent event-id application, with no global order and no
+exactly-once guarantee. See `docs/agent-mesh/federation/README.md` and
+`evidence/federation/2026-12-14-7.2/`.

@@ -1,0 +1,122 @@
+{
+  "schema": "usb-mesh-federation-7.2-evidence/v1",
+  "phase": "7.2",
+  "generated_at": "2026-12-14T16:38:48.830Z",
+  "topology": {
+    "kind": "same_host_loopback",
+    "physical_multimachine": false,
+    "label": "same-host loopback: real relay process + two real node daemon processes, NOT physical multi-machine validation",
+    "transport": "wss:// loopback, TLS 1.3",
+    "relay_protocol": "usb-mesh-relay/v1",
+    "federation_protocol": "usb-mesh-federation/v1",
+    "batch_schema": "usb-mesh-federation-batch/v1"
+  },
+  "environment": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.15.0",
+    "relay_version": "0.1.0",
+    "mesh_version": "0.4.0"
+  },
+  "nodes": [
+    {
+      "role": "origin",
+      "node_id": "usb-mesh-node:ZF37G2VO5NZGT4AK2JBCI3K364LNA5RGT7FVQDDVMQJD5R4HQJXQ",
+      "paired": true,
+      "e2e_agent_id": "usb-mesh:D3N4CGGGXNAXJ7VREFZVQPMPZBFK374N54RYPO4LZ6HBMTHYDQJQ"
+    },
+    {
+      "role": "destination",
+      "node_id": "usb-mesh-node:JZOIYKHASN53II5AB3R37EVM2IJIYLBHRPLRWKQ4HHYKZDBCS3LA",
+      "paired": true,
+      "e2e_agent_id": "usb-mesh:YHSQBUIDYWZVNVRFDP7LWIGC26QZN3LGPRKXFXNGKAYY7XUO3EOQ"
+    }
+  ],
+  "replication": {
+    "origin_seq_chain": [
+      {
+        "origin_seq": 1,
+        "batch_id": "fb_01M9TPQHAQYWC0GW8A090VT5BJ",
+        "prev_batch_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "origin_seq": 2,
+        "batch_id": "fb_01M9TPQHFM6TY654EAV7FMQ0TK",
+        "prev_batch_hash": "sha256:77bd70339365f2afd5185258404681f59d6731932e1cd00505a7f7d2fb7ddd0e"
+      }
+    ],
+    "chain_prev_hash_matches": true,
+    "bounded_batch": {
+      "max_events": 256,
+      "max_bytes": 1048576
+    },
+    "relay_store_and_forward": {
+      "relay_queue_held_batches_before_reconnect": true,
+      "relay_receipt_is_not_delivery": true
+    },
+    "destination": {
+      "events_applied": 3,
+      "event_ids": [
+        "evt_01M9TPQH66BN8Y5T409YKKX4J5",
+        "evt_01M9TPQHD4ETCKWCCCRH3V398F",
+        "evt_01M9TPQJJ2WF3F3RK0CMXD0JJR"
+      ],
+      "cursor_after_restart_before_third": {
+        "last_seq": 2,
+        "pending_events": 0
+      },
+      "cursor_final": {
+        "last_seq": 3,
+        "held": 0,
+        "pending_events": 0
+      },
+      "no_duplicate_event_ids": true
+    },
+    "receipts": {
+      "relay_receipts_seen": 3,
+      "destination_receipts_seen": 3,
+      "relay_receipt_kind": "relay",
+      "destination_receipt_kind": "destination",
+      "destination_receipt_fields": {
+        "batch_id": "fb_01M9TPQHAQYWC0GW8A090VT5BJ",
+        "origin_node_id": "usb-mesh-node:ZF37G2VO5NZGT4AK2JBCI3K364LNA5RGT7FVQDDVMQJD5R4HQJXQ",
+        "origin_seq": 1,
+        "applied_seq": 1
+      },
+      "all_sent_have_destination_receipt": true,
+      "relay_receipt_statuses": [
+        "stored",
+        "stored",
+        "forwarded"
+      ]
+    },
+    "guarantees": {
+      "ordering": "per-origin only; no global order",
+      "delivery": "at-least-once; idempotent event_id apply; no exactly-once claim"
+    }
+  },
+  "e2e": {
+    "schema": "usb-mesh-federation-e2e/v1",
+    "mode": "DIRECT",
+    "content_alg": "AES-256-GCM",
+    "ciphertext_bytes": 42,
+    "recipient_wraps": 1,
+    "sender_agent_id": "usb-mesh:D3N4CGGGXNAXJ7VREFZVQPMPZBFK374N54RYPO4LZ6HBMTHYDQJQ",
+    "recipient_agent_id": "usb-mesh:YHSQBUIDYWZVNVRFDP7LWIGC26QZN3LGPRKXFXNGKAYY7XUO3EOQ",
+    "sender_key_record_signed": true,
+    "plaintext_absent_in_relay_queue": true,
+    "plaintext_absent_in_relay_logs": true,
+    "recipient_decrypted_captured_envelope": true,
+    "relay_saw_only_routing_metadata_and_ciphertext": true,
+    "signed_batch_carried_ciphertext": true
+  },
+  "secrets": {
+    "private_keys_in_bundle": false,
+    "tokens_in_bundle": false,
+    "pairing_codes_in_bundle": false,
+    "direct_plaintext_in_bundle": false
+  },
+  "not_started": {
+    "phase_7_3_distributed_locks_tasks": true
+  }
+}

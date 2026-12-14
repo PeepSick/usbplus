@@ -1147,7 +1147,7 @@ function writeEvidence() {
       relay_protocol_version: relayModule.RELAY_PROTOCOL_VERSION,
       event_replication_7_2: false,
       cross_node_locks_tasks_7_3: false,
-      note: "additive hardening on top of merged 7.1; 7.2/7.3 not started",
+      note: "additive hardening on top of merged 7.1; 7.2 implemented separately; 7.3 not started",
     },
     operator: facts.operator,
     revocation: facts.revocation,
@@ -1229,6 +1229,6 @@ main()
     console.log(`  failed   ${failures.length}`);
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);
     console.log("  note     real relay + real node daemons on loopback; same host, NOT physical multi-machine.");
-    console.log("           7.2/7.3 not started.");
+    console.log("           7.2 implemented separately; 7.3 not started.");
     process.exitCode = failures.length === 0 ? 0 : 1;
   });

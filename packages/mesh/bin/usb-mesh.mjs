@@ -161,7 +161,8 @@ const USAGE = `usage: usb mesh <command> [options]
                           authenticated relay health (liveness/readiness only)
   federation up [--root DIR] [--reconnect-base-ms N] [--reconnect-max-ms N]
           [--exit-after-ms N] [--json]
-                          run the federation node daemon (relay link only; local
+                          run the federation node daemon (relay link + 7.2 event
+                          replication when a local workspace store exists; local
                           mesh daemons and agents are unaffected by its state)
 
   --relay URL             relay WSS endpoint (wss:// only)
@@ -185,10 +186,12 @@ vendors installed on this host were not authenticated, so those rows are
 degraded with reason evidence_pending. The CLI never needs a browser or the
 network.
 
-Phase 7.1: federation is off by default and needs a self-hosted usb-mesh-relay
+Phase 7.1/7.2: federation is off by default and needs a self-hosted usb-mesh-relay
 (WSS/TLS 1.3). Pairing and revocation are local operator actions; the relay is
-only transport. Event replication (7.2) and cross-node locks/tasks (7.3) are not
-implemented and no command here claims them.
+only transport. Event replication, receipts, durable cursors and E2E DIRECT
+content are implemented in 7.2 (automatically active in federation up when a
+local workspace store exists). Cross-node locks/tasks (7.3) are not implemented
+and no command here claims them.
 `;
 
 const EXIT_USAGE = 2;

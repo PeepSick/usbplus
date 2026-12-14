@@ -92,7 +92,7 @@ Implemented in 7.1: §1 node lifecycle (except `ROTATING`, which is not implemen
 handshake (token + operator approval on both nodes, then the relay-key-proof handshake), and
 the revocation/freshness rules that gate those transitions. §3 (batch receive), §4
 (cross-node lock) and §5 (partition/merge of batches/tasks/locks) are **not implemented**;
-7.2 and 7.3 are not started.
+7.2 is appended below; 7.3 remains not started.
 
 | Spec transition | 7.1 implementation |
 |---|---|
@@ -116,3 +116,20 @@ Additional 7.1 rules enforced by tests:
 - Revocation is not key deletion: the revoked node id stays in the set so replayed messages from
   that identity stay rejected.
 
+
+## 8. Implementation notes - phase 7.2 (appended 2026-12-14)
+
+7.2 implements the batch-receive state machine in section 3 for replicated events:
+`NO_PEER -> TRUSTED_PEER -> IN_SYNC <-> GAP` and `REVOKED`. The cursor, chain hash, seen
+event ids and held gap batches persist under `<state>/federation/replication/origins/`.
+A gap is held and reported (`federation_sequence_gap`), drained in origin order once the
+missing batch arrives, or surfaced to the operator for explicit resync when it exceeds the
+bound. No state silently jumps the sequence. Duplicate/reordered delivery is idempotent by
+event id; an exact duplicate batch is not re-applied.
+
+Section 5's batch partition/heal behaviour is implemented at the replication level: local
+events continue while the relay is down, outbound is queue-bounded, and missing batches on
+heal are recovered by cursor/gap handling. Cross-node **lock/task** conflict merging and
+fencing (section 4 and the lock/task parts of section 5) are **not implemented** - phase 7.3
+is not started. Receipts are split: relay receipt = accepted/stored/forwarded; destination
+receipt = durably applied by the destination.

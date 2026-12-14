@@ -1376,6 +1376,6 @@ main()
     console.log(`  failed   ${failures.length}`);
     if (failures.length > 0) console.log(`  failed checks: ${failures.join("; ")}`);
     console.log("  note     two/three real node daemons + a real self-hosted relay on loopback;");
-    console.log("           same host, NOT physical multi-machine validation. 7.2/7.3 not implemented.");
+    console.log("           same host, NOT physical multi-machine validation. 7.2 implemented separately; 7.3 not started.");
     process.exitCode = failures.length === 0 ? 0 : 1;
   });
