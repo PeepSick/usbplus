@@ -198,18 +198,23 @@ async function main() {
   const publisher = mesh.generateIdentity();
   const signer = { key_id: publisher.key_id, privateKey: publisher.privateKey };
   const trustedPublishers = new Map([[publisher.key_id, publisher.public_key]]);
-  // The repository's family-B bundle pins its public publisher key next to the
-  // evidence (publisher-key.json); the private half is never in the repo.
+  // The repository's family-B (WebSocket push) and family-C (HTTP poll) bundles
+  // pin their public publisher key next to the evidence (publisher-key.json); the
+  // private half is never in the repo.
   const repoEvidenceRoot = path.join(root, "evidence");
   const repoPublisherPin = (() => {
-    try {
-      const pin = readJson(path.join(repoEvidenceRoot, "custom-ws", "2026-12-14", "publisher-key.json"));
-      return pin && typeof pin.key_id === "string" && typeof pin.public_key === "string"
-        ? new Map([[pin.key_id, pin.public_key]])
-        : new Map();
-    } catch {
-      return new Map();
+    const pins = new Map();
+    for (const adapterId of ["custom-ws", "custom-mcp"]) {
+      try {
+        const pin = readJson(path.join(repoEvidenceRoot, adapterId, "2026-12-14", "publisher-key.json"));
+        if (pin && typeof pin.key_id === "string" && typeof pin.public_key === "string") {
+          pins.set(pin.key_id, pin.public_key);
+        }
+      } catch {
+        // A missing pin just means that bundle cannot verify here.
+      }
     }
+    return pins;
   })();
   const allTrustedPublishers = new Map([...trustedPublishers, ...repoPublisherPin]);
   const repoVerified = (adapterId) => {
@@ -896,6 +901,25 @@ async function main() {
         && customWsVerification.reason === "evidence_complete_signed_runtime_observed",
       JSON.stringify(customWsVerification),
     );
+    const customMcpVerification = repoVerified("custom-mcp");
+    check(
+      "the family-C bundle verifies supported with its pinned publisher key",
+      customMcpVerification.state === "supported"
+        && customMcpVerification.reason === "evidence_complete_signed_runtime_observed",
+      JSON.stringify(customMcpVerification),
+    );
+    const familyCRow = mesh.adapterRow("custom-mcp");
+    check(
+      "family C stays honest: runtime_observed, no promoted cell, events.subscribe unsupported",
+      familyCRow?.family === "C"
+        && /\bruntime_observed\b/.test(familyCRow.verification_status)
+        && familyCRow.evidence_pending === null
+        && mesh.supportedCapabilities(familyCRow).length === 0
+        && familyCRow.capabilities["events.subscribe"].state === "unsupported"
+        && familyCRow.capabilities["messaging.direct"].state === "degraded"
+        && /\bpoll\b/i.test(familyCRow.capabilities["messaging.direct"].reason ?? ""),
+      JSON.stringify(familyCRow?.capabilities?.["events.subscribe"]),
+    );
   }
 
   console.log("");
@@ -906,11 +930,13 @@ async function main() {
     console.log(`  failed checks: ${failures.join("; ")}`);
   }
   console.log("  matrix     one supported cell (custom-ws/events.subscribe) backed by a");
-  console.log("             real family-B push bundle; four other runtime bundles");
-  console.log("             (Claude Code, Codex, OpenCode and the one-shot CLI) verify");
-  console.log("             with a pinned publisher key and their cells stay degraded.");
-  console.log("             Family C still has no real-runtime bundle; fixture bundles");
-  console.log("             above are labelled fixture and are never evidence of support.");
+  console.log("             real family-B push bundle; five other runtime bundles");
+  console.log("             (Claude Code, Codex, OpenCode, the one-shot CLI and the");
+  console.log("             family-C poll adapter) verify with a pinned publisher key and");
+  console.log("             their cells stay degraded/unsupported — latency, at-least-once");
+  console.log("             and no push are limits, so families A+B+C+D = 4/4 is not");
+  console.log("             capability parity. Fixture bundles above are labelled fixture");
+  console.log("             and are never evidence of support.");
   process.exitCode = failures.length === 0 ? 0 : 1;
 }
 

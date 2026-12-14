@@ -118,8 +118,6 @@ function unsupportedCapabilities(reason: string): Record<CapabilityId, Capabilit
   return entries;
 }
 
-const EVIDENCE_PENDING = "evidence_pending";
-
 /**
  * Family-D (one-shot CLI) capability cells. The real runtime bundle at
  * `evidence/usb-mesh-cli/2026-12-14/` observed registration, presence, one
@@ -231,14 +229,76 @@ function wsPushCapabilities(): Record<CapabilityId, CapabilityView> {
 }
 
 /**
+ * Family-C (HTTP poll-only) capability cells. The real bundle at
+ * `evidence/custom-mcp/2026-12-14/` observed registration, a heartbeat, a DIRECT
+ * message delivered by polling (`delivery=replay`) and ACKed over HTTP, the
+ * adapter's signed reply ACKed by the peer, a cursor resume across a process
+ * restart, and a WRITE lock + release.
+ *
+ * **Nothing is promoted.** Polling proves the pull path; it cannot make a
+ * capability `supported`, because the contract of every live cell includes being
+ * *live*. `events.subscribe` stays `unsupported` (there is no server push to
+ * subscribe to) and every other cell stays `degraded` with the measured limit:
+ * latency is at least one poll interval, delivery is at-least-once, presence
+ * dies with the process and locks are advisory. That is also why families A+B+C+D
+ * reaching 4/4 is *not* capability parity.
+ */
+function pollOnlyCapabilities(): Record<CapabilityId, CapabilityView> {
+  const runtimeEvidence = "runtime:custom-mcp/0.4.0 poll-session 2026-12-14";
+  return {
+    presence: view(
+      "presence",
+      "degraded",
+      "HTTP heartbeat every 15 s only while the adapter process lives; a dead process is detected at the presence TTL",
+      runtimeEvidence,
+    ),
+    "messaging.direct": view(
+      "messaging.direct",
+      "degraded",
+      "pull delivery: GET /mesh/v1/messages?box=inbox plus an HTTP ACK; latency is at least one poll interval (the bundle records the measured distribution: ~0.1-0.2 s at a 300 ms interval) and delivery is at-least-once (an unacknowledged item is redelivered)",
+      runtimeEvidence,
+    ),
+    "messaging.team": view(
+      "messaging.team",
+      "degraded",
+      "same inbox poll as DIRECT; TEAM traffic was not exercised in the runtime bundle",
+    ),
+    "events.publish": view(
+      "events.publish",
+      "degraded",
+      "REPORT/ALERT can be sent over POST /mesh/v1/messages; not exercised in the runtime bundle",
+    ),
+    "events.subscribe": view(
+      "events.subscribe",
+      "unsupported",
+      "poll-only transport: the daemon cannot push a frame to this adapter, so there is no subscription cursor to keep live",
+    ),
+    "resources.lock": view(
+      "resources.lock",
+      "degraded",
+      "advisory to non-mesh tooling; the bundle observed a WRITE lock and an explicit release over the adapter's HTTP session",
+      runtimeEvidence,
+    ),
+    "tasks.claim": view("tasks.claim", "unsupported", "not implemented by the family-C poll adapter"),
+    "tasks.report": view("tasks.report", "unsupported", "not implemented by the family-C poll adapter"),
+    "tasks.handoff": view("tasks.handoff", "unsupported", "not implemented by the family-C poll adapter"),
+    "observation.file_write": view("observation.file_write", "unsupported", "no write interception (D6)"),
+    "observation.process": view("observation.process", "unsupported", "no process observation surface"),
+    "identity.attestation": view("identity.attestation", "unsupported", "no process attestation (ADR-0005)"),
+  };
+}
+
+/**
  * The repository's declared matrix. Phase 6 ran real, authenticated sessions on
  * this host: Claude Code 2.1.330, Codex 0.171.0 and OpenCode 2.1.4 each produced
  * a signed, runtime-observed bundle under `evidence/<adapter>/2026-12-14/`
  * (register, heartbeat, DIRECT round trip with ACK, WRITE lock + release), the
  * shipped one-shot CLI produced `evidence/usb-mesh-cli/2026-12-14/` the same
- * way (separate processes, a daemon restart, lock-expiry reclaim), and the
+ * way (separate processes, a daemon restart, lock-expiry reclaim), the
  * family-B WebSocket adapter produced `evidence/custom-ws/2026-12-14/` with a
- * real pushed message + ACK and a cursor resume. Family A/D cells stay
+ * real pushed message + ACK and a cursor resume, and the family-C HTTP poll
+ * adapter produced `evidence/custom-mcp/2026-12-14/` with a polled message +
+ * ACK, pagination/cursor resume and a WRITE lock. Family A/C/D cells stay
  * `degraded`: a runtime-observed pull/one-shot surface is still not parity.
  * The family-B row promotes `events.subscribe` only, because real server push
  * was observed; every other cell names its limitation. `resolveMatrix()` stays
@@ -357,12 +417,12 @@ export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
     display_name: "Custom MCP agents",
     family: "C",
     supported_agents: ["custom-mcp"],
-    integration_surface: "the mesh MCP surface itself (mesh_* tools)",
-    capabilities: mcpSurfaceCapabilities("poll-only by construction"),
+    integration_surface: "HTTP poll-only adapter process (`mesh-poll-adapter.mjs`: GET /mesh/v1/messages?box=inbox&cursor=, HTTP ACK, heartbeat) over the same `AdapterCore` as family B",
+    capabilities: pollOnlyCapabilities(),
     trust_ceiling: "RESTRICTED",
-    verification_status: "harness_covered; real-runtime unverified: evidence_pending",
-    evidence_pending: `${EVIDENCE_PENDING}: harness/contract coverage only, no real-runtime bundle`,
-    notes: "Family C is degraded by construction; a harness is not evidence.",
+    verification_status: "runtime_observed: evidence/custom-mcp/2026-12-14 (real mesh-poll-adapter.mjs process, @peepsick/usb-mesh 0.4.0; register, heartbeat, polled DIRECT + ACK, pagination/cursor resume, WRITE lock + release)",
+    evidence_pending: null,
+    notes: "Real family-C process against an isolated daemon: Ed25519 HTTP registration, inbox polling with an opaque cursor (multi-page catch-up), a DIRECT message delivered as replay and ACKed over HTTP, a signed reply ACKed by a second real client, a cursor that survived a process restart, and a WRITE lock taken and released. No cell is promoted: polling proves the pull path, not parity — `events.subscribe` stays unsupported (no server push exists to subscribe to) and messaging stays degraded (latency >= one poll interval, at-least-once).",
   },
   {
     adapter_id: "custom-ws",
