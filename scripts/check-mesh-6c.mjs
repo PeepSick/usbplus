@@ -926,14 +926,26 @@ async function main() {
       && statusC.metrics.session_expiries >= 1,
     JSON.stringify({ expired: Boolean(expired), session: statusC.session, metrics: statusC.metrics }),
   );
-  const expiredSessionEvent = events().find((event) => event.type === "session.closed"
-    && event.payload?.session_id === readyC.session_id);
+  // The daemon records `session.closed(expired)` on its own schedule; the adapter
+  // can observe the 401 and re-register before that event is flushed. Wait for
+  // the recorded events instead of racing them (the assertion is unchanged).
+  const expiredSessionEvent = await waitUntil(
+    () => events().find((event) => event.type === "session.closed"
+      && event.payload?.session_id === readyC.session_id),
+    10_000,
+    "daemon recorded expired session",
+  ).catch(() => null);
+  const openedSessionEvent = await waitUntil(
+    () => events().find((event) => event.type === "session.opened"
+      && event.payload?.session_id === statusC.session.session_id),
+    10_000,
+    "daemon recorded new session",
+  ).catch(() => null);
   check(
     "the daemon recorded the expired session as closed (expired) and the new session.opened",
     Boolean(expiredSessionEvent)
       && expiredSessionEvent.payload?.close_reason === "expired"
-      && events().some((event) => event.type === "session.opened"
-        && event.payload?.session_id === statusC.session.session_id),
+      && Boolean(openedSessionEvent),
     JSON.stringify(expiredSessionEvent?.payload ?? null),
   );
   const afterExpiry = await sendWithFreshPeer(
