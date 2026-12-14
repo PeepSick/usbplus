@@ -154,7 +154,7 @@ the federation protocol/state-machine/failure/threat/compatibility/adversarial d
 Acceptance evidence: `scripts/check-federation-7.3.mjs` (61 checks at 7.3 time,
 now 76 after 7.4.1/7.4.2 additions; same-host loopback),
 `packages/mesh/tests/adversarial/federation-coordination.test.ts` (13 tests at 7.3
-time; the adversarial runner now requires 16 suites with 0 skips), and the evidence bundle under
+time; the adversarial runner now requires 17 suites with 0 skips), and the evidence bundle under
 `evidence/federation/2026-12-14-7.3/`. Distributed locks are explicitly advisory until a
 real resource adapter enforces the fence.
 
@@ -174,3 +174,9 @@ Corrupt-state reset paths now fail closed (16th adversarial suite); the audit
 records remaining blockers (node-key rotation, coordination metadata
 confidentiality, ENOSPC/soak, physical multi-machine evidence). No final release
 approval.
+### Phase 7.4.4 status (appended 2026-12-14)
+
+Multi-machine qualification preparation is implemented as a stacked independent
+PR: runbook, host/scenario evidence schema, validator and NOT_RUN marker. Real
+qualification is not run and cannot pass without independent Windows/macOS/Linux
+host access; no paid infrastructure. The multi-machine gate remains NOT_RUN.

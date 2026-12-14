@@ -192,3 +192,12 @@ risks. 7.4 is not started.
   high-water, checkpoint, replication origin/outbound, E2E trust pins and nonce
   registry all fail closed (`federation_state_corrupt`); missing state still
   initializes. This closes the reset-to-genesis class found by the 7.4.3 audit.
+## Phase 7.4.4 adversarial coverage (appended 2026-12-14)
+
+- 17th suite `federation-qualification`: accepts only a complete independent-host
+  fixture in explicit test mode; rejects loopback, container-single-host, fixture
+  evidence in normal mode, fewer than three/distinct hosts, missing OS coverage,
+  loopback/plaintext relay, missing/FAIL/not-runtime-observed scenarios, missing
+  evidence refs and secret-containing bundles.
+- 7.4.4 is preparation only: the physical multi-machine gate is NOT_RUN and no
+  real evidence bundle exists yet.
