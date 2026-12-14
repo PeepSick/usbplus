@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement).** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit).** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1 and 7.4.2 appended).** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1, 7.4.2 and 7.4.3 appended).** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -238,3 +238,16 @@ rejected at the real mutation, with a per-resource lock serializing fence-check
 and write. Filesystem resources remain advisory; symlink/hardlink/case/8.3/
 mount-bind cases are assessed and documented, not claimed as enforced. See
 [phase-7.4-resource-enforcement.md](phase-7.4-resource-enforcement.md).
+## 7.4 hardening — 7.4.3 security audit and durability (appended 2026-12-14)
+
+The 7.0-7.4.2 security audit re-checked privilege separation, key lifecycle,
+replay/rollback/forgery, workspace isolation, relay/compromised-node boundaries,
+metadata confidentiality, bounded state and chaos/durability. It found and fixed
+corrupt-state reset paths (authority ledger, client high-water, replication
+cursors/outbound, E2E trust/nonce) that now fail closed with
+`federation_state_corrupt`. Open blockers: node key rotation unimplemented,
+coordination metadata readable by the relay, no ENOSPC/long-soak run, and no
+physical multi-machine evidence. See
+[phase-7.4-security-audit.md](phase-7.4-security-audit.md) and
+[phase-7.4-flaky-tests.md](phase-7.4-flaky-tests.md). Final federation release is
+not approved.

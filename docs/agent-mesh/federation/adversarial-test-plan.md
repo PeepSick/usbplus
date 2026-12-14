@@ -186,3 +186,9 @@ risks. 7.4 is not started.
 - `check-federation-7.3.mjs` now loads an operator enforcement registry into the
   real authority daemon and proves enforced grant + real mutation + higher fence
   + stale-token refusal over the real relay path (76 checks total).
+## Phase 7.4.3 adversarial coverage (appended 2026-12-14)
+
+- 16th suite `federation-state-integrity`: corrupt authority ledger, client
+  high-water, checkpoint, replication origin/outbound, E2E trust pins and nonce
+  registry all fail closed (`federation_state_corrupt`); missing state still
+  initializes. This closes the reset-to-genesis class found by the 7.4.3 audit.

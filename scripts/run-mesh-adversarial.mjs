@@ -11,10 +11,10 @@
  *
  * Verdict rules (never relaxed to make CI green):
  *   - FAIL       any failed test or any critical failure;
- *   - INCOMPLETE no results, any of the fifteen suites missing/empty, or any
+ *   - INCOMPLETE no results, any of the sixteen suites missing/empty, or any
  *                skipped test;
  *   - PASS       only when failed = 0, skipped = 0, no critical failures, all
- *                fifteen suites present with at least one test each.
+ *                sixteen suites present with at least one test each.
  * Exit code is non-zero for everything except PASS. INCOMPLETE is never printed
  * or recorded as PASS.
  *
@@ -59,6 +59,9 @@ const REQUIRED_SUITES = [
   // Phase 7.4.2: advisory/enforced grant distinction, operator enforcement
   // registry, signed fence tokens, reference fenced KV adapter and TOCTOU.
   "federation-enforcement",
+  // Phase 7.4.3: corrupt/truncated authority/cursor/trust/nonce state must
+  // fail closed instead of resetting fences, cursors or trust to genesis.
+  "federation-state-integrity",
 ];
 
 const FALLBACK_PROTOCOL_VERSION = "usb-mesh-protocol/v1";

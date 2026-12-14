@@ -228,6 +228,21 @@ function originIdFromFile(file: string): string | null {
   return parsed?.origin_node_id ?? null;
 }
 
+/** Existing but corrupt replication state must fail closed, never reset to genesis. */
+function readReplicationState<T>(file: string, label: string): T | null {
+  if (!fs.existsSync(file)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new FederationError("federation_state_corrupt", `${label} exists but is not valid JSON`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new FederationError("federation_state_corrupt", `${label} is not a JSON object`);
+  }
+  return parsed as T;
+}
+
 export class FederationReplicationEngine {
   readonly stateRoot: string;
   readonly workspaceId: string;
@@ -262,8 +277,11 @@ export class FederationReplicationEngine {
   }
 
   private loadOutbound(): OutboundFile {
-    const parsed = readJsonFile<OutboundFile>(this.outboundPath());
-    if (parsed && parsed.schema === REPLICATION_OUTBOUND_SCHEMA) {
+    const parsed = readReplicationState<OutboundFile>(this.outboundPath(), "outbound replication state");
+    if (parsed) {
+      if (parsed.schema !== REPLICATION_OUTBOUND_SCHEMA) {
+        throw new FederationError("federation_state_corrupt", "outbound replication state schema is invalid");
+      }
       if (parsed.workspace_id !== this.workspaceId || parsed.origin_node_id !== this.identity.node_id) {
         throw new FederationError("federation_workspace_mismatch", "outbound replication state belongs to another node/workspace");
       }
@@ -512,8 +530,11 @@ export class FederationReplicationEngine {
   }
 
   private loadOrigin(originNodeId: string): OriginFile {
-    const parsed = readJsonFile<OriginFile>(this.originPath(originNodeId));
-    if (parsed && parsed.schema === REPLICATION_ORIGIN_SCHEMA) {
+    const parsed = readReplicationState<OriginFile>(this.originPath(originNodeId), "origin replication state");
+    if (parsed) {
+      if (parsed.schema !== REPLICATION_ORIGIN_SCHEMA) {
+        throw new FederationError("federation_state_corrupt", "origin replication state schema is invalid");
+      }
       if (parsed.workspace_id !== this.workspaceId || parsed.origin_node_id !== originNodeId) {
         throw new FederationError("federation_workspace_mismatch", "origin replication state belongs to another workspace");
       }
@@ -589,8 +610,11 @@ export class FederationReplicationEngine {
     }
     const out: Array<{ origin_node_id: string; last_seq: number; gap: boolean; held: number }> = [];
     for (const file of files) {
-      const parsed = readJsonFile<OriginFile>(path.join(dir, file));
+      const parsed = readReplicationState<OriginFile>(path.join(dir, file), "origin cursor state");
       if (!parsed) continue;
+      if (parsed.schema !== REPLICATION_ORIGIN_SCHEMA) {
+        throw new FederationError("federation_state_corrupt", "origin cursor schema is invalid");
+      }
       out.push({ origin_node_id: parsed.origin_node_id, last_seq: parsed.last_seq, gap: parsed.gap !== null, held: parsed.held.length });
     }
     return out;
@@ -902,8 +926,12 @@ export class FederationReplicationEngine {
     let origins = 0;
     let events = 0;
     for (const file of files) {
-      const origin = readJsonFile<OriginFile>(path.join(dir, file));
-      if (!origin || origin.pending_events.length === 0) continue;
+      const origin = readReplicationState<OriginFile>(path.join(dir, file), "origin pending state");
+      if (!origin) continue;
+      if (origin.schema !== REPLICATION_ORIGIN_SCHEMA) {
+        throw new FederationError("federation_state_corrupt", "origin pending state schema is invalid");
+      }
+      if (origin.pending_events.length === 0) continue;
       origins += 1;
       events += origin.pending_events.length;
       this.applyPending(origin);
