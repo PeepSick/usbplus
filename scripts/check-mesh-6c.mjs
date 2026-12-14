@@ -419,7 +419,13 @@ async function main() {
       && firstReceived.recipient_agent_id === readyA.agent_id,
     JSON.stringify(firstReceived),
   );
-  const firstPage = adapterLog(adapterA, "poll.page", (line) => (line.items ?? 0) > 0);
+  // The page log and the delivered frame can arrive on different pipes; wait
+  // for the recorded page instead of assuming they are already ordered.
+  const firstPage = await waitUntil(
+    () => adapterLog(adapterA, "poll.page", (line) => (line.items ?? 0) > 0),
+    10_000,
+    "poll.page log with items",
+  ).catch(() => null);
   check(
     "the page carried a real `has_more`/cursor contract (poll.page logged with the cursor)",
     Boolean(firstPage) && typeof firstPage.cursor === "string" && firstPage.cursor.length > 0
