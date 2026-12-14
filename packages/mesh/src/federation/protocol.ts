@@ -146,6 +146,7 @@ export type FederationErrorCode =
   | "federation_enforcement_registry_invalid"
   | "federation_enforcement_unavailable"
   | "federation_state_corrupt"
+  | "federation_qualification_not_passed"
   | "federation_lock_authority_required"
   | "federation_lock_conflict"
   | "federation_lock_denied"

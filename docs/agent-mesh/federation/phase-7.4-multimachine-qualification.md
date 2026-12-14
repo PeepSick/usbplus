@@ -1,0 +1,168 @@
+# Phase 7.4.4 — real multi-machine qualification runbook
+
+Status: **prepared, NOT RUN.** No physical/independent-host evidence exists.
+The multi-machine gate is **NOT_RUN** and must not be shown as PASS until a
+bundle produced on three independent hosts validates via
+`validateFederationQualification`.
+
+Same-host loopback (`check-federation-7.2.mjs` / `7.3`) and CI are **not**
+physical multi-machine evidence. Containers on one host are a separate class
+and also are not physical/independent-host evidence.
+
+## 1. Required topology
+
+| Role | Minimum | Notes |
+|---|---|---|
+| Node host A | Windows (physical or independent VM/host) | Windows 10/11 or Server; distinct host fingerprint |
+| Node host B | macOS (physical or independent VM/host) | distinct host fingerprint |
+| Node host C | Linux (physical or independent VM/host) | distinct host fingerprint; may host the relay only if clearly documented |
+| Relay host | separate self-hosted WSS relay or a documented fourth host | TLS 1.3 certificate; relay key pinned by all nodes |
+| Network | non-loopback address per node; relay reachable over WSS | no hosted paid service required |
+
+At least three distinct `host_fingerprint` values and three distinct
+`node_id`/node-key fingerprints are required. `classification` must be
+`independent_hosts` or `physical_multi_machine`; `same_host_loopback` and
+`container_single_host` never pass.
+
+Host fingerprint examples (record only, no secrets):
+
+- Windows: `MachineGuid` (or equivalent stable machine identity)
+- macOS: `IOPlatformUUID` / `ioreg` hardware UUID
+- Linux: `/etc/machine-id` (or host-specific equivalent)
+
+Never include private keys, tokens, pairing codes, or operator scopes in the
+evidence bundle.
+
+## 2. Scenario matrix (all required)
+
+| ID | Scenario | Required observation |
+|---|---|---|
+| `identity-pairing-revocation` | Each Windows/macOS/Linux node initializes, pairs to the workspace authority, and an operator revocation is observed | node ids/fingerprints, pairing records, revocation state, live connection termination |
+| `direct-e2e` | A DIRECT message from one host to another over WSS | relay capture contains ciphertext/no plaintext; intended recipient decrypts; wrong recipient/key fails |
+| `replicated-events-receipts` | Events replicated between hosts with destination receipts | origin sequence/chain, destination receipt vs relay receipt distinction, no duplicate event ids |
+| `concurrent-lock` | Two hosts concurrently acquire the same canonical WRITE lock | one winner, one `federation_lock_conflict`, winner named, fence monotonic |
+| `distributed-task` | Task assign → claim → acknowledge/progress → complete across hosts | attempt id/claim fence, states, local execution policy, no duplicate completion |
+| `partition-reconnect-revocation` | Asymmetric partition then reconnect; operator revoke of a holder | lease expiry/new higher fence, stale renew refusal, reconnect sync, revoked node gets no content and loses lease |
+| `restart-continuity` | Restart node, relay and authority | node identity, cursor, receipt chain, fence/epoch continuity across restarts |
+| `authority-bootstrap-checkpoint` | Fresh client bootstraps with an operator-signed checkpoint | no checkpoint -> `federation_authority_bootstrap_required`; valid checkpoint -> pinned high-water |
+
+Each scenario result must include `status: "PASS"`, `runtime_observed: true`, an
+`observed_at` timestamp, a summary, and non-empty `evidence_refs` with hashes or
+artifact paths. A skipped/FAIL/NOT_RUN scenario makes the gate NOT_RUN.
+
+## 3. Execution outline
+
+The operator runs the normal node/relay commands on each host:
+
+```bash
+# On the relay host
+node packages/mesh-relay/bin/usb-mesh-relay.mjs \
+  --port 8787 --host <non-loopback-ip> \
+  --tls-cert relay.crt.pem --tls-key relay.key.pem --state ./relay-state
+
+# On each node host (replace ids/paths)
+usb-mesh federation init --root <state> --workspace ws_... \
+  --relay wss://<relay-host>:8787 --relay-key usb-mesh-relay:...
+usb-mesh federation operator-init --root <state>
+usb-mesh federation pair --root <state> --workspace ws_... --peer <authority-node-id>
+usb-mesh federation up --root <state> --tls-ca <relay-ca.pem>
+```
+
+Pairing/approval, authority designation, checkpoint distribution and the
+workspace operator actions follow the 7.1/7.3/7.4.1 procedures. Use one
+designated authority node (for example the Linux host) and copy the signed
+designation/checkpoint to the other hosts. Keep operator keys off shared media
+and never put them in evidence.
+
+Run the scenario commands from the existing federation checks (or a per-host
+driver derived from them) and collect:
+
+- node status/runtime snapshots (ids, states, no keys/tokens);
+- relay structured logs (routing metadata only) and queue/revocation state;
+- destination/relay receipt records and hashes;
+- authority ledger snapshot/fence/epoch and checkpoint hash;
+- E2E ciphertext capture and local decrypt proof;
+- host attestations with the fields in section 4.
+
+If a scenario needs a destructive action, use a disposable workspace/state
+root. Do not reuse production operator/node keys for qualification.
+
+## 4. Evidence bundle format
+
+```json
+{
+  "schema": "usb-mesh-federation-qualification/v1",
+  "generated_at": "2026-...Z",
+  "evidence_kind": "runtime_observed",
+  "fixture": false,
+  "classification": "independent_hosts",
+  "hosts": [
+    {
+      "host_id": "win-node-1",
+      "host_fingerprint": "<stable machine id>",
+      "os": "windows",
+      "os_version": "...",
+      "arch": "x64",
+      "non_loopback_address": "192.0.2.10",
+      "node_id": "usb-mesh-node:...",
+      "node_key_fingerprint": "<fingerprint>"
+    }
+  ],
+  "relay": {
+    "relay_url": "wss://relay.example.test:8787",
+    "relay_host_id": "relay-host-1",
+    "relay_host_fingerprint": "<stable machine id>"
+  },
+  "scenarios": [
+    {
+      "id": "identity-pairing-revocation",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-...Z",
+      "summary": "what was observed (no secrets)",
+      "evidence_refs": ["artifacts/<hash-or-path>"]
+    }
+  ],
+  "secrets": {
+    "private_keys_in_bundle": false,
+    "tokens_in_bundle": false,
+    "pairing_codes_in_bundle": false
+  },
+  "collected_by": "operator/host label"
+}
+```
+
+Validate with:
+
+```js
+const { validateFederationQualification } = await import("./packages/mesh/dist/index.js");
+// `evidence` must be the real collected bundle; allowFixture is for tests only.
+const result = validateFederationQualification(evidence);
+```
+
+The validator returns PASS only when:
+
+- classification is `independent_hosts` or `physical_multi_machine`;
+- at least three distinct host fingerprints/node ids, with Windows/Linux/macOS;
+- every node address and the relay URL are non-loopback and the relay URL is wss://;
+- every required scenario is PASS, runtime-observed and has evidence refs;
+- all secret flags are false and provenance fields exist;
+- the bundle is not marked fixture (fixture acceptance exists only for unit tests).
+
+## 5. Current status
+
+**NOT RUN.** The available local machine is a single Windows host; there is no
+independent macOS host, Linux host or second physical host available without
+user-provided access/provisioning. No multi-machine gate is claimed.
+
+To proceed, the operator must provide/authorize at least:
+
+- one independent Windows node host (in addition to or instead of the local host);
+- one macOS node host;
+- one Linux node host (preferably the authority and/or relay host);
+- SSH/remote-command access or a documented manual run procedure for each;
+- no paid infrastructure unless separately approved.
+
+After real runs, place the validated bundle under
+`evidence/federation/<date>-7.4-multimachine/` with checksums and a README
+stating OS/version/topology. Do not copy fixture data into that directory.
