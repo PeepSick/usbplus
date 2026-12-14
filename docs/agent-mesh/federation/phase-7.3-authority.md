@@ -86,10 +86,14 @@ grant carries:
 - holder node/agent, mode, task id, expiry and status.
 
 `canonical_resource_id` comes from the phase-3 parser. `./`, duplicate
-separators and other relative aliases normalize to the same id; absolute paths,
-traversal and node-prefixed namespaces are refused. The lock namespace therefore
-cannot be doubled by addressing the same resource through an alias or a node
-prefix. A different workspace has its own authority ledger and fence space.
+separators and other *lexical* relative aliases normalize to the same id;
+absolute paths, traversal and node-prefixed namespaces are refused. The lock
+namespace therefore cannot be doubled by addressing the same resource through
+a lexical alias or a node prefix. A different workspace has its own authority
+ledger and fence space. The parser does **not** resolve symlinks, hardlinks,
+case-insensitive filesystem aliases, Windows 8.3 names or mount aliases; those
+physical aliases need a resource adapter / workspace identity registry, and are
+not claimed here (residual risk 10).
 
 ### 2.2 Authority state
 
@@ -326,6 +330,12 @@ than delivering a delayed grant later.
    exactly-once guarantee for arbitrary side effects.
 9. **Loopback evidence.** The evidence bundle is same-host loopback with a
    test-only self-signed TLS cert. It is not physical multi-machine evidence.
+10. **Lexical resource identity.** Aliases are normalized lexically (`./`,
+   duplicate separators, case-preserved paths). Symlinks, hardlinks, physical
+   case-insensitive aliases, Windows 8.3 names and mount aliases are not resolved
+   by the authority; they require a resource adapter or physical-identity
+   registry. The alias-collision tests cover the canonical parser, not physical
+   filesystem identity.
 
 ## 9. API and operational surface
 
