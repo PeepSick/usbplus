@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization; real multi-machine gate NOT RUN).** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate; real multi-machine gate NOT RUN, release gate BLOCKED).** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.5 appended).** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.6 appended).** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -272,3 +272,11 @@ security disclosure procedure. `scripts/check-federation-vectors.mjs` validates
 the committed vectors and schemas. No new language SDKs or feature expansion;
 final release remains unapproved and physical multi-machine qualification is
 still NOT_RUN.
+## 7.4 hardening — 7.4.6 release gate (appended 2026-12-14)
+
+Release-gate verification is added as a local runner and checklist. Current
+verdict is **BLOCKED** and final release is **NOT approved**: physical
+multi-machine evidence is NOT_RUN, node-key rotation is unimplemented,
+coordination metadata is relay-readable, and ENOSPC/soak validation is missing.
+A separate human release approval is always required. See
+[phase-7.4-release-gate.md](phase-7.4-release-gate.md).

@@ -187,3 +187,9 @@ versioned public spec, wire schemas, deterministic vectors and a vector checker,
 conformance, version compatibility, change/RFC process and security disclosure.
 No new SDK or feature expansion. Final release approval and physical
 multi-machine evidence remain outstanding.
+### Phase 7.4.6 status (appended 2026-12-14)
+
+Release-gate verification script/checklist added; current verdict BLOCKED.
+Physical multi-machine evidence NOT_RUN, node-key rotation unimplemented,
+coordination metadata relay-readable and ENOSPC/soak absent. Final release still
+requires separate approval; Phase 8 not started.

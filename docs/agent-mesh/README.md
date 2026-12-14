@@ -26,7 +26,7 @@ gate from the product requirements.
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
 | [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
-| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
+| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
@@ -138,3 +138,10 @@ The public specification package lives in
 Schemas, language-independent vectors, conformance requirements, compatibility/
 RFC process and security disclosure. No new SDKs or feature expansion. Final
 federation release is not approved; physical multi-machine gate remains NOT_RUN.
+## Phase 7.4.6 — release gate (appended 2026-12-14)
+
+The local release-gate runner and checklist report **BLOCKED** and explicitly
+keep final release approval separate. Physical multi-machine evidence is still
+NOT_RUN; node-key rotation, coordination metadata confidentiality and
+ENOSPC/soak remain open. See
+[federation/phase-7.4-release-gate.md](federation/phase-7.4-release-gate.md).
