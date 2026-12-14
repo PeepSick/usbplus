@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `usb mesh init|up|status|agents|send|inbox|mcp|bind|adapters|task|decision|council`
+ * `usb mesh init|up|status|agents|send|heartbeat|inbox|mcp|bind|adapters|task|decision|council`
  * — phase 6 CLI.
  *
  * Delegated from `packages/cli/bin/usb.sh` (the sibling/env resolution pattern
@@ -38,6 +38,9 @@ const USAGE = `usage: usb mesh <command> [options]
           [--channel ch_...] [--task task_...] [--reply-to msg_...]
           [--workspace ws_...] [--root DIR] [--json]
                           send one signed envelope as the local CLI identity
+  heartbeat [--state ONLINE|IDLE|WORKING|...] [--workspace ws_...] [--root DIR] [--json]
+                          refresh this agent's presence lease for one command
+                          (family D: no background heartbeat exists)
   inbox   [--limit N] [--all] [--ack] [--workspace ws_...] [--root DIR] [--json]
                           read this agent's unacknowledged inbox (or history)
   mcp     --agent <agent-id> [--root DIR] [--workspace ws_...]
@@ -147,6 +150,7 @@ function parseArgs(argv) {
     "--to",
     "--text",
     "--type",
+    "--state",
     "--channel",
     "--task",
     "--reply-to",
@@ -451,6 +455,37 @@ async function withConnection(flags, fn) {
   }
 }
 
+const PRESENCE_STATES = new Set([
+  "ONLINE",
+  "IDLE",
+  "WORKING",
+  "WAITING",
+  "BLOCKED",
+  "DISCONNECTED",
+  "ERROR",
+  "STOPPED",
+]);
+
+/**
+ * One-shot presence refresh. Family D has no background process, so presence is
+ * only as fresh as the last command: this verb exists so a shell/CI agent can
+ * publish a lease explicitly instead of pretending the CLI is always online.
+ */
+async function commandHeartbeat(flags) {
+  const state = flags.state ?? "ONLINE";
+  if (!PRESENCE_STATES.has(state)) {
+    fail(`--state must be one of ${[...PRESENCE_STATES].join("|")}`);
+  }
+  await withConnection(flags, async ({ connection }) => {
+    const beat = await connection.heartbeat(state);
+    if (flags.json) {
+      print(beat, true);
+      return;
+    }
+    process.stdout.write(`heartbeat ${beat.state} lease=${beat.lease_expires_at} ttl=${beat.ttl_s}s\n`);
+  });
+}
+
 function leaseMsFromFlags(flags) {
   if (flags["lease-ms"] === undefined) return undefined;
   const value = Number(flags["lease-ms"]);
@@ -468,27 +503,36 @@ function conflictHolderNames(error) {
 }
 
 async function commandLock(flags) {
-  if (!flags.rest[0]) fail("lock needs a resource id, e.g. file:src/auth.ts or port:3000");
-  await withConnection(flags, async ({ connection }) => {
+  const resourceId = flags.rest[0];
+  if (!resourceId) fail("lock needs a resource id, e.g. file:src/auth.ts or port:3000");
+  // Close the socket before exiting: calling process.exit() from inside the
+  // connection callback can abort Node while libuv still owns the WS handle
+  // (observed on Windows). The conflict is reported after the release instead.
+  const conflictHolder = await withConnection(flags, async ({ connection }) => {
     try {
-      const grant = await connection.lock(flags.rest[0], {
+      const grant = await connection.lock(resourceId, {
         mode: flags.mode ?? "SHARED",
         leaseMs: leaseMsFromFlags(flags),
         reason: flags.reason,
       });
       if (flags.json) {
         print(grant, true);
-        return;
+        return null;
       }
       process.stdout.write(
         `locked ${grant.lock.resource_id} (${grant.lock.lock_mode}) fence=${grant.lock.fence} expires=${grant.lock.expires_at}\n`,
       );
+      return null;
     } catch (error) {
       const holder = conflictHolderNames(error);
-      if (holder.length > 0) fail(`${flags.rest[0]} is held by ${holder}`, 1);
+      if (holder.length > 0) return holder;
       throw error;
     }
   });
+  if (conflictHolder !== null) {
+    process.stderr.write(`usb mesh: ${resourceId} is held by ${conflictHolder}\n`);
+    process.exitCode = 1;
+  }
 }
 
 async function commandUnlock(flags) {
@@ -1361,6 +1405,9 @@ async function main() {
         return;
       case "send":
         await commandSend(parsed.flags);
+        return;
+      case "heartbeat":
+        await commandHeartbeat(parsed.flags);
         return;
       case "inbox":
         await commandInbox(parsed.flags);

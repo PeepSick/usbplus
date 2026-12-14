@@ -1,0 +1,79 @@
+{
+  "schema": "usb-mesh-adapter/v1",
+  "adapter_id": "usb-mesh-cli",
+  "adapter_version": "0.1.0",
+  "supported_agents": [
+    "usb-mesh-cli"
+  ],
+  "supported_protocol_versions": [
+    "usb-mesh-protocol/v1"
+  ],
+  "capabilities": {
+    "presence": {
+      "state": "degraded",
+      "reason": "one-shot commands only: presence is fresh only while `usb mesh heartbeat` or another command runs; no background heartbeat"
+    },
+    "messaging.direct": {
+      "state": "degraded",
+      "reason": "one signed message per command; no push or reconnect inside the agent, so the peer must poll `usb mesh inbox`"
+    },
+    "messaging.team": {
+      "state": "degraded",
+      "reason": "one signed message per command; no push or reconnect inside the agent"
+    },
+    "events.publish": {
+      "state": "degraded",
+      "reason": "REPORT/ALERT only via `usb mesh send --type`; no event stream"
+    },
+    "events.subscribe": {
+      "state": "unsupported",
+      "reason": "no long-lived socket in a one-shot process, so there is no push subscription"
+    },
+    "resources.lock": {
+      "state": "degraded",
+      "reason": "advisory to non-mesh tooling; a one-shot holder leaves the lease until it expires or is explicitly released"
+    },
+    "tasks.claim": {
+      "state": "degraded",
+      "reason": "explicit `usb mesh task` calls only"
+    },
+    "tasks.report": {
+      "state": "degraded",
+      "reason": "explicit `usb mesh task status` call only"
+    },
+    "tasks.handoff": {
+      "state": "degraded",
+      "reason": "ownership change plus a signed message; no context transfer by the CLI"
+    },
+    "observation.file_write": {
+      "state": "unsupported",
+      "reason": "no write interception (D6)"
+    },
+    "observation.process": {
+      "state": "unsupported",
+      "reason": "no process observation surface"
+    },
+    "identity.attestation": {
+      "state": "unsupported",
+      "reason": "no process attestation (ADR-0005)"
+    }
+  },
+  "required_permissions": {
+    "filesystem": "none",
+    "network": false,
+    "execute": false,
+    "remediation": false,
+    "mesh": [
+      "register",
+      "heartbeat",
+      "message:direct",
+      "resource:lock",
+      "task:read",
+      "mcp:tools"
+    ]
+  },
+  "entrypoint": "usb mesh adapter run usb-mesh-cli",
+  "integrity_hash": "c575bd4bdde5772c9343d673dd1eef24db08db53aeb4d7d0dc3adb34ffe198e2",
+  "publisher_identity": "ed25519:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A",
+  "signature": "LCbIRLd9fwhtUbOgzKY62lrXeW3gUAaZcFuKVZgT0M2n4oFgPsHCdFb82B_oarXHfZtg-NA5O8Rqsu9A451nAw"
+}

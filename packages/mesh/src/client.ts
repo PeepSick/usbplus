@@ -270,6 +270,7 @@ export class MeshClient {
   }> = [];
   private readonly pending = new Map<string, Pending>();
   private heartbeatWaiter: ((value: HeartbeatResponse) => void) | null = null;
+  private heartbeatReject: ((error: Error) => void) | null = null;
   private closed = false;
   private lastError: MeshErrorDetail | null = null;
   private cursorValue: string;
@@ -522,6 +523,14 @@ export class MeshClient {
       clearTimeout(waiter.timer);
       waiter.reject(error);
     }
+    // A refused heartbeat frame is an explicit error from the daemon, not a
+    // silent timeout: surface it on the waiting promise.
+    if (this.heartbeatReject !== null) {
+      const reject = this.heartbeatReject;
+      this.heartbeatReject = null;
+      this.heartbeatWaiter = null;
+      reject(error);
+    }
   }
 
   /** Presence heartbeat over the real WebSocket transport. */
@@ -529,11 +538,17 @@ export class MeshClient {
     if (this.closed) throw new Error("mesh client is closed");
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.heartbeatWaiter !== null) this.heartbeatWaiter = null;
+        this.heartbeatWaiter = null;
+        this.heartbeatReject = null;
         reject(new Error("mesh heartbeat timed out"));
       }, 5000);
+      this.heartbeatReject = (error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
       this.heartbeatWaiter = (value) => {
         clearTimeout(timer);
+        this.heartbeatReject = null;
         resolve(value);
       };
       this.socket.send(JSON.stringify({ frame: "heartbeat", presence_state: state }));

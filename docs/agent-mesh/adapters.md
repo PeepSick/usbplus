@@ -4,9 +4,10 @@ Status: **phase 6 implemented (2026-12-14).** The contract in §2–§5 is imple
 `packages/mesh/src/adapters/*` (capability types, signed `usb-mesh-adapter/v1` manifest,
 negotiation against the daemon/MCP surface, honest registry, evidence-bundle verifier), the
 `usb mesh adapters list|show|verify|bind|record` CLI, and `scripts/check-mesh-6.mjs`. **No matrix
-row claims `supported`:** the host has Claude Code 2.1.330, Codex CLI 0.171.0 and OpenCode 2.1.4
-installed, but no authenticated session was run and no evidence bundle was produced, so those rows are
-`degraded` with reason `evidence_pending`. "unsupported" remains a valid, documented result.
+row claims `supported`:** Claude Code 2.1.330, Codex CLI 0.171.0, OpenCode 2.1.4 and the shipped
+one-shot CLI each have a signed `runtime_observed` bundle, but their capability cells stay
+`degraded` because a pull/one-shot surface is not parity. "unsupported" remains a valid,
+documented result.
 Where this document and [design-brief.md](design-brief.md) disagree, the brief wins — including
 its terminology: **adapter means agent connector**, `DEFAULT_ADAPTERS` entries are install
 targets, mesh tools are `mesh_*`.
@@ -251,15 +252,19 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
   (`packages/cli/bin/usb-agent-bind.mjs`, six agents) versus which have none. Those bindings are
   untouched here (D11) — a mesh adapter is a second, separate artifact.
 - This is the **observed** state on the verification host, not a design ceiling. Every capability cell is
-  `degraded` (with its limitation) or `unsupported` (with the exact reason). Three family-A rows now carry a
-  signed `runtime_observed` bundle (`evidence/<adapter>/2026-12-14/`, verified by
-  `usb mesh adapters verify ... --publisher-key`), but their capability cells stay `degraded`: a real run
-  confirms the pull surface and its latency, it does not turn MCP polling into parity.
-- Real installations **and real sessions** observed on the host: **Claude Code 2.1.330**, **Codex CLI 0.171.0**,
-  **OpenCode 2.1.4**. Each ran a real authenticated session that registered, sent a heartbeat, completed one
-  DIRECT message round trip with an ACK, and took and released a single-holder WRITE lock. OpenCode needed
-  an explicitly selected NVIDIA model because the default OpenCode Go subscription is expired; that is recorded
-  in its bundle notes.
+  `degraded` (with its limitation) or `unsupported` (with the exact reason). Four rows now carry a
+  signed `runtime_observed` bundle (three family-A members at `evidence/<adapter>/2026-12-14/` and the
+  one-shot CLI at `evidence/usb-mesh-cli/2026-12-14/`, verified by
+  `usb mesh adapters verify <adapter> --publisher-key <key-id>=<base64url-public-key>`), but their
+  capability cells stay `degraded`: a real run confirms the pull/one-shot surface and its latency, it
+  does not turn it into parity.
+- Real installations, real sessions and the real one-shot CLI observed on the host: **Claude Code 2.1.330**,
+  **Codex CLI 0.171.0**, **OpenCode 2.1.4**, and **USB mesh CLI** (`@peepsick/usb-mesh` 0.4.0). Each family-A
+  run registered, sent a heartbeat, completed one DIRECT message round trip with an ACK, and took and released
+  a single-holder WRITE lock. OpenCode needed an explicitly selected NVIDIA model because the default OpenCode
+  Go subscription is expired; that is recorded in its bundle notes. The family-D run used separate CLI processes
+  against an isolated daemon, kept one identity across process *and* daemon restarts, and proved a dead
+  one-shot holder is not double-granted before its lease expires (details in §7).
 - Gemini CLI and Cursor are **not installed** on the host; GitHub Copilot has **no USB writer for
   the agent** (the editor MCP client is not the agent identity); Aider has **no MCP client surface
   USB targets**; Continue has **no USB writer and no fixture**. Those rows are `unsupported`.
@@ -270,6 +275,8 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
   process holding the key (ADR-0005).
 - `scripts/check-mesh-6.mjs` fails the build if a row below (or a row in the code matrix in
   `packages/mesh/src/adapters/registry.ts`) claims `supported` without a matching verified bundle.
+  `scripts/check-mesh-6d.mjs` adds the family-D behaviour tests (one-shot exit codes, identity
+  continuity, daemon restart, lock reclaim after holder death, bundle verify) on all three CI OSes.
 
 | Agent | Family | Integration mechanism available today | Presence | Direct messaging | Task claim/report | Resource locks | File-write interception | Process/port observation | Handoff | Trust level | Verification status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -283,7 +290,7 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 | **Continue** | D | upstream MCP support exists, but USB ships no writer and no fixture | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `UNTRUSTED` | unsupported: writer gap, not a protocol limit |
 | **Custom MCP agents** | C | the mesh MCP surface itself (`mesh_*` tools, D3) | `degraded` — poll-only by construction | `degraded` — pull | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` | `RESTRICTED` | harness covered; real-runtime unverified: `evidence_pending` |
 | **Custom CLI agents (family B)** | B | `@peepsick/usb-mesh/adapter` over WebSocket — the push-capable family | `degraded` — design ceiling only; a socket keeps presence while the process lives | `degraded` — design ceiling only; push not yet proven in a real run | `degraded` | `degraded` (advisory) | `unsupported` — no interception | `degraded` — only if the adapter owns the child process | `degraded` | `VERIFIED` ceiling after operator approval | design ceiling; real-runtime unverified: `evidence_pending` |
-| **USB mesh CLI (family D)** | D | `usb mesh send` / `inbox` / `lock` / `task` (one-shot commands, no background process) | `degraded` — liveness only while a command runs | `degraded` — one round trip per command | `degraded` | `degraded` (advisory) | `unsupported` | `unsupported` | `degraded` — ownership only | `RESTRICTED` | offline suite covered; real-runtime unverified: `evidence_pending` |
+| **USB mesh CLI (family D)** | D | `usb mesh send` / `heartbeat` / `inbox` / `lock` / `task` (one-shot commands, no background process) | `degraded` — fresh only while a command runs; no background heartbeat | `degraded` — one signed message per command; the peer must poll `usb mesh inbox` | `degraded` — explicit `usb mesh task` calls only | `degraded` (advisory) — a one-shot holder keeps the lease until expiry or explicit release | `unsupported` | `unsupported` | `degraded` — ownership only | `RESTRICTED` | runtime-observed bundle `evidence/usb-mesh-cli/2026-12-14` verifies with `--publisher-key` (one-shot CLI, `@peepsick/usb-mesh` 0.4.0: registration, heartbeat, DIRECT round trip + ACK, WRITE lock, no double-grant after holder exit, lease-expiry reclaim, explicit release; same identity across process and daemon restarts). Cells stay degraded: command-per-call has no push or subscription |
 
 - **MCP is a degraded mode, not parity.** A surface adapter pulls; delivery, ordering, ack and
   replay guarantees still hold, but the agent learns about them late.
@@ -296,17 +303,25 @@ Only step 4 produces `supported`; skipping it leaves `degraded`/`unsupported`, a
 
 Phase 6's gate is "four agent families connect and communicate in real runtimes" ([plan.md](plan.md)).
 
-**Phase-6 observation (2026-12-14):** the gate is **not met**, honestly, but family A is now real.
-Claude Code 2.1.330, Codex CLI 0.171.0 and OpenCode 2.1.4 each ran an authenticated session against a
-real local daemon (loopback port 47834, isolated state root) and produced a signed `runtime_observed`
-bundle at `evidence/<adapter>/2026-12-14/`. Each run performed `mesh_register`, `mesh_heartbeat`,
-one DIRECT message round trip with an ACK from a second real client, and a WRITE lock taken and
-released. `usb mesh adapters verify <adapter> --evidence evidence/<adapter>/2026-12-14
---publisher-key <key-id>=<base64url-public-key>` reports `supported` for all three bundles. That is
-**1 of the 4 families** the gate requires; families B, C and D still have no real-runtime bundle, so
+**Phase-6 observation (2026-12-14):** the gate is **not met**, honestly, but families A and D are
+now real. Claude Code 2.1.330, Codex CLI 0.171.0 and OpenCode 2.1.4 each ran an authenticated
+session against a real local daemon (loopback port 47834, isolated state root) and produced a signed
+`runtime_observed` bundle at `evidence/<adapter>/2026-12-14/`. Each run performed `mesh_register`,
+`mesh_heartbeat`, one DIRECT message round trip with an ACK from a second real client, and a WRITE
+lock taken and released. The shipped one-shot CLI produced `evidence/usb-mesh-cli/2026-12-14/` the
+same way from a different isolated daemon (ephemeral loopback ports): every operation was a separate
+`node packages/mesh/bin/usb-mesh.mjs` process that exited, the same `agent_id` was reused by every
+process and survived a daemon restart, one DIRECT message round trip completed with a peer ACK, and a
+WRITE lock taken by an exited one-shot holder was refused to a second process (no double grant) until
+the lease expired, then reclaimed with a higher fence and explicitly released.
+`usb mesh adapters verify <adapter> --evidence evidence/<adapter>/2026-12-14
+--publisher-key <key-id>=<base64url-public-key>` reports `supported` for all four bundles (without the
+pinned publisher key the verifier reports `degraded: publisher_not_trusted`, by design). That is
+**2 of the 4 families** the gate requires; families B and C still have no real-runtime bundle, so
 the gate is not met and the plan is amended, not the evidence. The adapter contract, negotiation,
 verification and CLI remain covered by `scripts/check-mesh-6.mjs`; its fixture-labelled bundles prove
-contract conformance and are never evidence of agent support.
+contract conformance and are never evidence of agent support. `scripts/check-mesh-6d.mjs` covers the
+family-D behaviour offline (sandboxed HOME, no network, three OSes).
 
 Recorded runs (bundle notes carry the exact ids):
 
@@ -322,6 +337,13 @@ Recorded runs (bundle notes carry the exact ids):
   `msg_01M9RYG4JAQBAWJ8KP4EBQ5S95`, reply `msg_01M9RYG5EJX2JVNFD0GJ3FJN9C`, lock
   `lck_01M9RYG5Q2EYD16AE75M3561JT`. Model `nvidia/nvidia/nemotron-3.5-lightning-30b-a3b`; the
   default OpenCode Go subscription is expired, so the run is recorded with that exact limitation.
+- USB mesh CLI (one-shot): first session `ses_01M9S05HYG5YJR47EB5SK9AV3N`, identity
+  `usb-mesh:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A`; message
+  `msg_01M9S05JF36WK60CGCV45PBM68`, reply `msg_01M9S05JM0422WHC1RJ6T98NPT`; the first one-shot WRITE
+  holder `lck_01M9S05NQFQ0YKPENRDZ8T2Q7D` expired unreleased (the double-grant attempt exited 1), the
+  reclaimed lock `lck_01M9S05Y56TR7SVRB8BN0YD7A3` (fence 2) was explicitly released; daemon restart on
+  the same state root kept the same identity. The peer is a second real Ed25519 mesh client, not a
+  fixture transport.
 
 | Family | Members | What proves it | Evidence recorded |
 |---|---|---|---|
@@ -347,6 +369,7 @@ prompt with no tool calls; proving any behaviour of a vendor's cloud-side agent 
 |---|---|---|
 | No file-write interception | the mesh never learns that an agent edited a locked file | conflict is caught only when another mesh client tries the lock; UI says "advisory" |
 | Locks are cooperative | non-mesh-aware tools (editors, `git`, test runners) ignore them | labelled `advisory`; `EXCLUSIVE` needs VERIFIED+ and stays advisory to third parties |
+| One-shot registration budget | every `usb mesh` command opens its own session, and the daemon allows `registration_per_minute: 10` per agent; a tight shell loop can be refused `429 registration_rate_limited` (observed while building the phase-6d suite) | the CLI prints the daemon error and exits 2; the evidence run and the suite keep each daemon window under budget (a restart resets the in-memory bucket) |
 | MCP polling tail, heartbeat while idle | an agent that is alive but has not called a tool for 45 s (3 missed heartbeats) reads `DISCONNECTED`; detection latency is one poll interval (default 5 s, minimum 2 s) | the roster keeps `DISCONNECTED` for a live process; the UI must not render a silent-but-live agent as stopped (wording owned by [ui.md](ui.md)) |
 | Local transport only | no multi-machine coordination in v1 (D8) | a remote attempt is refused at version/scope check |
 | No attestation of the agent process | `TRUSTED` is unreachable for agent identities | trust ceilings in §6 are explicit; `TRUSTED` is for operator-owned components |

@@ -144,13 +144,67 @@ function unverifiedCeilingCapabilities(family: AdapterFamily): Record<Capability
 const EVIDENCE_PENDING = "evidence_pending";
 
 /**
+ * Family-D (one-shot CLI) capability cells. The real runtime bundle at
+ * `evidence/usb-mesh-cli/2026-12-14/` observed registration, presence, one
+ * message round trip and a WRITE lock (including lease-expiry reclaim), but a
+ * one-shot process has no push, no subscription and no background heartbeat, so
+ * every cell stays `degraded`/`unsupported`: observation confirms the limits, it
+ * does not turn a command-per-call surface into parity.
+ */
+function cliOneShotCapabilities(): Record<CapabilityId, CapabilityView> {
+  return {
+    presence: view(
+      "presence",
+      "degraded",
+      "one-shot commands only: presence is fresh only while `usb mesh heartbeat` or another command runs; no background heartbeat",
+    ),
+    "messaging.direct": view(
+      "messaging.direct",
+      "degraded",
+      "one signed message per command; no push or reconnect inside the agent, so the peer must poll `usb mesh inbox`",
+    ),
+    "messaging.team": view(
+      "messaging.team",
+      "degraded",
+      "one signed message per command; no push or reconnect inside the agent",
+    ),
+    "events.publish": view(
+      "events.publish",
+      "degraded",
+      "REPORT/ALERT only via `usb mesh send --type`; no event stream",
+    ),
+    "events.subscribe": view(
+      "events.subscribe",
+      "unsupported",
+      "no long-lived socket in a one-shot process, so there is no push subscription",
+    ),
+    "resources.lock": view(
+      "resources.lock",
+      "degraded",
+      "advisory to non-mesh tooling; a one-shot holder leaves the lease until it expires or is explicitly released",
+    ),
+    "tasks.claim": view("tasks.claim", "degraded", "explicit `usb mesh task` calls only"),
+    "tasks.report": view("tasks.report", "degraded", "explicit `usb mesh task status` call only"),
+    "tasks.handoff": view(
+      "tasks.handoff",
+      "degraded",
+      "ownership change plus a signed message; no context transfer by the CLI",
+    ),
+    "observation.file_write": view("observation.file_write", "unsupported", "no write interception (D6)"),
+    "observation.process": view("observation.process", "unsupported", "no process observation surface"),
+    "identity.attestation": view("identity.attestation", "unsupported", "no process attestation (ADR-0005)"),
+  };
+}
+
+/**
  * The repository's declared matrix. Phase 6 ran real, authenticated sessions on
  * this host: Claude Code 2.1.330, Codex 0.171.0 and OpenCode 2.1.4 each produced
  * a signed, runtime-observed bundle under `evidence/<adapter>/2026-12-14/`
  * (register, heartbeat, DIRECT round trip with ACK, WRITE lock + release), and
- * `usb mesh adapters verify` reports `supported` for the bundle. The family-A
- * capability cells stay `degraded`: a runtime-observed pull surface is still a
- * pull surface, and evidence confirms the limitation rather than parity. No cell
+ * the shipped one-shot CLI produced `evidence/usb-mesh-cli/2026-12-14/` the same
+ * way (separate processes, a daemon restart, lock-expiry reclaim). The capability
+ * cells stay `degraded`: a runtime-observed pull/one-shot surface is still not
+ * parity, and evidence confirms the limitation rather than erasing it. No cell
  * is promoted to `supported` here; `resolveMatrix()` remains the guard.
  */
 export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
@@ -292,12 +346,12 @@ export const ADAPTER_MATRIX: readonly AdapterMatrixRow[] = [
     display_name: "USB mesh CLI (family D)",
     family: "D",
     supported_agents: ["usb-mesh-cli"],
-    integration_surface: "usb mesh send|inbox|lock|task (one-shot commands, no background process)",
-    capabilities: unverifiedCeilingCapabilities("D"),
+    integration_surface: "usb mesh send|heartbeat|inbox|lock|task (one-shot commands, no background process)",
+    capabilities: cliOneShotCapabilities(),
     trust_ceiling: "RESTRICTED",
-    verification_status: "offline_suite_covered; real-runtime unverified: evidence_pending",
-    evidence_pending: `${EVIDENCE_PENDING}: offline suite coverage only, no recorded evidence bundle`,
-    notes: "The shell is a real integration, but no bundle was recorded in this environment.",
+    verification_status: "runtime_observed: evidence/usb-mesh-cli/2026-12-14 (one-shot CLI, same identity across process restarts and a daemon restart)",
+    evidence_pending: null,
+    notes: "Real isolated daemon driven by separate `node packages/mesh/bin/usb-mesh.mjs` processes: heartbeat registered the CLI identity and reported presence, `send` delivered msg_01M9S05JF36WK60CGCV45PBM68 which the peer acked and answered with msg_01M9S05JM0422WHC1RJ6T98NPT, `inbox --ack` acked that reply, and a WRITE lock lck_01M9S05NQFQ0YKPENRDZ8T2Q7D was never double-granted after its one-shot holder exited; the expired lease was reclaimed as lck_01M9S05Y56TR7SVRB8BN0YD7A3 and released. The daemon was killed and restarted; the same agent id and identity file carried through. Capability cells stay degraded: a command-per-call surface has no push, no subscription and no background presence.",
   },
 ];
 
