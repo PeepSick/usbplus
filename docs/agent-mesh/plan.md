@@ -243,7 +243,10 @@ feature parity, execution or remediation authority.
 **Suite:** `scripts/check-mesh-6.mjs` — capability negotiation per family (supported / degraded /
 unsupported, never silent), manifest signature verification, unknown capability refused, manifest
 tampering refused, reconnect per family, and an assertion that no suite or doc claims `supported`
-for a family whose `evidence/` directory is missing or incomplete.
+for a family whose `evidence/` directory is missing or incomplete. `scripts/check-mesh-6d.mjs` —
+family-D behaviour only: separate one-shot processes and their exit codes, identity continuity
+across processes, daemon restart, lock reclaim after the holder process dies (no double grant),
+and evidence-bundle verify with a test key; sandboxed HOME, offline, three OSes.
 
 **Depends on:** phases 1–5. **Risk:** high (false capability claims are the easiest failure to
 ship). **Rollback:** remove a family's adapter; the capability row becomes `unsupported`.
@@ -258,16 +261,22 @@ evidence-bundle verifier (`manifest.json`, `checksums.json`, `evidence.json`, ev
 audit-chain segment, registration + heartbeat + message round trip + task/lock operation). The
 `usb mesh adapters list|show|verify|bind|record` CLI is additive and offline; the binding writer
 now accepts `--mesh-agent` and stays idempotent and foreign-entry-refusing. Evidence:
-`node scripts/check-mesh-6.mjs` (63 checks, fixture-labelled bundles only, no vendor support
-claimed) and the `cli` CI job on three OSes. **The PRD gate is not met:** Claude Code 2.1.330,
-Codex CLI 0.171.0 and OpenCode 2.1.4 are installed on the verification host but no authenticated
-session was run (no logins, no model turns, no browser), so no `evidence/<adapter>/<date>/` bundle
-exists. Claude/Codex/OpenCode are `degraded` with reason `evidence_pending`; Gemini CLI and
-Cursor are `unsupported` (`agent_not_installed`), Copilot has no writer for the agent, Aider has
-no MCP client, Continue has no writer/fixture. Families B/C/D have no real bundle either. The
-plan is not amended to make the gate pass. Deliberately deferred: authenticated vendor sessions
-and their evidence capture, a shipped process-adapter connector (family B), and publishing the
-`/adapter` + `/testing` subpaths.
+`node scripts/check-mesh-6.mjs` (contract/negotiation/verifier checks with fixture-labelled bundles,
+no vendor support claimed), `node scripts/check-mesh-6d.mjs` (family-D behaviour: one-shot exit
+codes, identity continuity across processes, daemon restart, no double-grant and lease-expiry reclaim
+after the holder process dies, bundle verify with a test key) and the `cli` CI job on three OSes.
+**The PRD gate is not met — 2 of the 4 families have a real bundle.** Claude Code 2.1.330,
+Codex CLI 0.171.0 and OpenCode 2.1.4 ran authenticated sessions and the shipped one-shot CLI ran
+against a real isolated daemon; all four produced signed `runtime_observed` bundles under
+`evidence/<adapter>/2026-12-14/` (register, heartbeat, DIRECT round trip + ACK, WRITE lock). Their
+capability rows stay `degraded` (pull or one-shot, never parity) and no cell claims `supported`.
+Family D stays one-shot: no push, no subscription and one registration per command against the
+daemon's 10-per-minute per-agent budget; those limits are recorded, not hidden.
+Gemini CLI and Cursor are `unsupported` (`agent_not_installed`), Copilot has no writer for the agent,
+Aider has no MCP client, Continue has no writer/fixture. Families **B (socket) and C (MCP-polling)**
+still have no real bundle, so the gate is not met and the plan is not amended to make it pass.
+Deliberately deferred: family B/C real runs and their evidence capture, a shipped process-adapter
+connector (family B), and publishing the `/adapter` + `/testing` subpaths.
 
 ## Phase 7 — Distributed mesh (deferred, not in v1)
 

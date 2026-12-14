@@ -1,0 +1,177 @@
+{
+  "schema": "usb-mesh-evidence/v1",
+  "adapter_id": "usb-mesh-cli",
+  "evidence_class": "runtime_observed",
+  "session_id": "ses_01M9S05HYG5YJR47EB5SK9AV3N",
+  "agent_id": "usb-mesh:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A",
+  "agent_version": "0.4.0 (@peepsick/usb-mesh one-shot CLI)",
+  "adapter_version": "0.1.0",
+  "protocol_version": "usb-mesh-protocol/v1",
+  "os": "Windows_NT 10.0.26300 (x64)",
+  "node": "v24.15.0",
+  "recorded_at": "2026-12-14T00:45:28.971Z",
+  "operations": {
+    "registration": {
+      "verified_at": "2026-12-14T00:45:14.569Z",
+      "detail": "usb mesh heartbeat registered the local CLI identity usb-mesh:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A over HTTP register + WebSocket hello in workspace ws_01M9S05HEKFPNRQTJXFF6FFE2W (daemon event seq 2); identity file C:\\Users\\bohem\\AppData\\Local\\Temp\\usb-mesh-cli-evidence-5Mm3Vf\\home\\.usb-mesh\\identity\\agent.json unchanged across every one-shot process"
+    },
+    "heartbeat": {
+      "verified_at": "2026-12-14T00:45:14.591Z",
+      "detail": "usb mesh heartbeat --state ONLINE returned state ONLINE, ttl 45s (daemon event seq 6); usb mesh agents observed usb-mesh:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A as ONLINE with last_heartbeat_at 2026-12-14T00:45:14.589Z, then ONLINE again after the daemon restart (seq 43)"
+    },
+    "message_round_trip": {
+      "verified_at": "2026-12-14T00:45:15.431Z",
+      "detail": "usb mesh send DIRECT to peer usb-mesh:Z633I7SHSFLATGFAA2DACEG3NJRCGAASJ3J52Z5RRA23ZXNAXA4Q with acknowledgement_required=true delivered msg_01M9S05JF36WK60CGCV45PBM68; the peer acked and replied msg_01M9S05JM0422WHC1RJ6T98NPT; usb mesh inbox --ack read the reply and acked it (daemon event seq 19)",
+      "message_id": "msg_01M9S05JF36WK60CGCV45PBM68",
+      "reply_message_id": "msg_01M9S05JM0422WHC1RJ6T98NPT"
+    },
+    "task_or_lock": {
+      "verified_at": "2026-12-14T00:45:27.078Z",
+      "detail": "usb mesh lock file:src/family-d-lock.txt mode WRITE granted lck_01M9S05NQFQ0YKPENRDZ8T2Q7D (fence 1) then the one-shot process exited; a second lock attempt was refused (exit 1, holder named) so the dead holder was never double-granted; after the lease expired usb mesh lock granted lck_01M9S05Y56TR7SVRB8BN0YD7A3 (fence 2) and usb mesh unlock released it (daemon events lock.expired seq 27, lock.granted seq 28, lock.released seq 30)",
+      "lock_id": "lck_01M9S05Y56TR7SVRB8BN0YD7A3"
+    }
+  },
+  "event_log_excerpt": "events.jsonl",
+  "audit_chain_segment": "audit.jsonl",
+  "command_log": [
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs init --json",
+      "exit_code": 0,
+      "pid": 45748,
+      "started_at": "2026-12-14T00:45:13.959Z",
+      "finished_at": "2026-12-14T00:45:14.083Z",
+      "label": "init"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs status --json",
+      "exit_code": 0,
+      "pid": 31436,
+      "started_at": "2026-12-14T00:45:14.212Z",
+      "finished_at": "2026-12-14T00:45:14.332Z",
+      "label": "status"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs agents --json",
+      "exit_code": 0,
+      "pid": 20696,
+      "started_at": "2026-12-14T00:45:14.332Z",
+      "finished_at": "2026-12-14T00:45:14.460Z",
+      "label": "agents-before"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs heartbeat --state ONLINE --json",
+      "exit_code": 0,
+      "pid": 44020,
+      "started_at": "2026-12-14T00:45:14.460Z",
+      "finished_at": "2026-12-14T00:45:14.601Z",
+      "label": "heartbeat"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs agents --json",
+      "exit_code": 0,
+      "pid": 9464,
+      "started_at": "2026-12-14T00:45:14.601Z",
+      "finished_at": "2026-12-14T00:45:14.719Z",
+      "label": "agents-after-heartbeat"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs send --to usb-mesh:Z633I7SHSFLATGFAA2DACEG3NJRCGAASJ3J52Z5RRA23ZXNAXA4Q --text family D one-shot round trip --ack --json",
+      "exit_code": 0,
+      "pid": 18028,
+      "started_at": "2026-12-14T00:45:14.956Z",
+      "finished_at": "2026-12-14T00:45:15.123Z",
+      "label": "send"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs inbox --ack --json",
+      "exit_code": 0,
+      "pid": 33532,
+      "started_at": "2026-12-14T00:45:15.284Z",
+      "finished_at": "2026-12-14T00:45:15.470Z",
+      "label": "inbox"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs lock file:src/family-d-lock.txt --mode WRITE --lease-ms 8000 --json",
+      "exit_code": 0,
+      "pid": 20136,
+      "started_at": "2026-12-14T00:45:18.289Z",
+      "finished_at": "2026-12-14T00:45:18.494Z",
+      "label": "lock-1"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs lock file:src/family-d-lock.txt --mode WRITE --lease-ms 5000",
+      "exit_code": 1,
+      "pid": 42008,
+      "started_at": "2026-12-14T00:45:18.494Z",
+      "finished_at": "2026-12-14T00:45:18.704Z",
+      "label": "lock-double-grant"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs lock file:src/family-d-lock.txt --mode WRITE --lease-ms 6000 --json",
+      "exit_code": 0,
+      "pid": 43964,
+      "started_at": "2026-12-14T00:45:26.947Z",
+      "finished_at": "2026-12-14T00:45:27.111Z",
+      "label": "lock-2"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs unlock file:src/family-d-lock.txt --lock-id lck_01M9S05Y56TR7SVRB8BN0YD7A3 --json",
+      "exit_code": 0,
+      "pid": 45484,
+      "started_at": "2026-12-14T00:45:27.111Z",
+      "finished_at": "2026-12-14T00:45:27.265Z",
+      "label": "unlock"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs resources --json",
+      "exit_code": 0,
+      "pid": 19732,
+      "started_at": "2026-12-14T00:45:27.265Z",
+      "finished_at": "2026-12-14T00:45:27.420Z",
+      "label": "resources-after"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs heartbeat --state ONLINE --json",
+      "exit_code": 0,
+      "pid": 16372,
+      "started_at": "2026-12-14T00:45:27.867Z",
+      "finished_at": "2026-12-14T00:45:28.016Z",
+      "label": "heartbeat-after-restart"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs workspace --json",
+      "exit_code": 0,
+      "pid": 31700,
+      "started_at": "2026-12-14T00:45:28.016Z",
+      "finished_at": "2026-12-14T00:45:28.198Z",
+      "label": "workspace-after-restart"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs agents --json",
+      "exit_code": 0,
+      "pid": 12256,
+      "started_at": "2026-12-14T00:45:28.198Z",
+      "finished_at": "2026-12-14T00:45:28.319Z",
+      "label": "agents-after-restart"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs lock file:src/family-d-restart.txt --mode WRITE --lease-ms 4000 --json",
+      "exit_code": 0,
+      "pid": 44828,
+      "started_at": "2026-12-14T00:45:28.319Z",
+      "finished_at": "2026-12-14T00:45:28.478Z",
+      "label": "lock-after-restart"
+    },
+    {
+      "command": "node packages/mesh/bin/usb-mesh.mjs unlock file:src/family-d-restart.txt --lock-id lck_01M9S05ZFXKFT0DQ1S8FQHN4MD --json",
+      "exit_code": 0,
+      "pid": 34928,
+      "started_at": "2026-12-14T00:45:28.478Z",
+      "finished_at": "2026-12-14T00:45:28.656Z",
+      "label": "unlock-after-restart"
+    }
+  ],
+  "notes": "Real isolated daemon (127.0.0.1 ports 52351 then 52412, state root under %TEMP%) driven only by one-shot `node packages/mesh/bin/usb-mesh.mjs` commands except the peer client, which is a second real Ed25519 mesh client (identity minted by the shipped mesh MCP identity loader). Every CLI command was a separate process (see command_log exit codes). Identity continuity: the same agent_id usb-mesh:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A appears in the pre-restart registration/presence, the message round trip, the WRITE locks, and after the daemon was killed and restarted; the identity file bytes did not change. Sessions for this agent: ses_01M9S05HYG5YJR47EB5SK9AV3N, ses_01M9S05JEHFXAD75BAMN5108MW, ses_01M9S05JREMZ3V8PFQZMSZHZPQ, ses_01M9S05NPTZS21Q9CRQP4EWBC8, ses_01M9S05NXFMHQAY069GVBBTKWW, ses_01M9S05Y4Q8YAAJ96ZWM15X13B, ses_01M9S05Y9H197V2ER7ZF3VP35Y, ses_01M9S05YECEC3SPWE2T0BVKXMN, ses_01M9S05Z1E3D47XCE1QKX1F153, ses_01M9S05Z6PKAYME0W5M87QS6JZ, ses_01M9S05ZFDRGSHY3KA5AT4NJ0T, ses_01M9S05ZMT4ZHG7ZH65QK7S6MF. Family-D limitations, not parity: no background process, no push or subscription (events.subscribe unsupported), presence is only as fresh as the last command, delivery needs a later inbox poll, and locks are advisory to non-mesh tooling. The peer received, acked and replied through the real WebSocket/HTTP transport; no fixture or mock transport is involved.",
+  "publisher_key_id": "ed25519:4PXF53VCOFTOT5KRVL6MGW52CGS56YRZMPDU422L2DGVLKZ24K5A",
+  "publisher_public_key": "XCQnzsUdcvi4h2dnQU0-dRgzaBRcoPPH3Btc3vmBIMI"
+}

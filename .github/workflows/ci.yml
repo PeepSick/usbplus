@@ -225,6 +225,14 @@ jobs:
         # launched; fixture bundles are labelled and never count as support.
         run: node scripts/check-mesh-6.mjs
 
+      - name: Agent Mesh family D - one-shot CLI behaviour (phase 6d, offline)
+        # Separate one-shot CLI processes against a real isolated daemon:
+        # documented exit codes, identity continuity across processes, daemon
+        # restart, no double-grant and lease-expiry reclaim after the holder
+        # dies (including SIGKILL), and evidence-bundle record/verify with a
+        # test key. Sandboxed HOME, no browser, no network, three OSes.
+        run: node scripts/check-mesh-6d.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

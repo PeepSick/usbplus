@@ -873,11 +873,12 @@ async function main() {
   if (failures.length > 0) {
     console.log(`  failed checks: ${failures.join("; ")}`);
   }
-  console.log("  matrix     no capability cell claims supported; three family-A runtime");
-  console.log("             bundles are verified by the CLI with --publisher-key and their");
-  console.log("             cells stay degraded (MCP is a pull surface). Families B/C/D");
-  console.log("             still have no real-runtime bundle; fixture bundles above are");
-  console.log("             labelled fixture and are never evidence of agent support.");
+  console.log("  matrix     no capability cell claims supported; four runtime bundles");
+  console.log("             (Claude Code, Codex, OpenCode and the one-shot CLI) verify");
+  console.log("             with a pinned publisher key and their cells stay degraded.");
+  console.log("             Families B and C still have no real-runtime bundle; fixture");
+  console.log("             bundles above are labelled fixture and are never evidence of");
+  console.log("             agent support.");
   process.exitCode = failures.length === 0 ? 0 : 1;
 }
 
