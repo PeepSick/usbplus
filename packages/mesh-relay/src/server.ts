@@ -1121,15 +1121,33 @@ export class MeshRelay {
   }
 
   private closeWithError(conn: Conn, code: string, detail: string, closeCode: number): void {
-    this.sendError(conn, code, detail);
     if (conn.handshakeTimer) {
       clearTimeout(conn.handshakeTimer);
       conn.handshakeTimer = null;
     }
+    // Send the error frame and close only after it has been flushed to the
+    // socket; closing immediately can drop the frame on some platforms, leaving
+    // the peer with an unexplained close instead of the refusal code.
+    const frame = JSON.stringify({
+      type: "relay.error",
+      protocol_version: RELAY_PROTOCOL_VERSION,
+      code,
+      detail,
+    });
     try {
-      conn.ws.close(closeCode, code);
+      conn.ws.send(frame, () => {
+        try {
+          conn.ws.close(closeCode, code);
+        } catch {
+          conn.ws.terminate();
+        }
+      });
     } catch {
-      conn.ws.terminate();
+      try {
+        conn.ws.terminate();
+      } catch {
+        /* already closed */
+      }
     }
   }
 
