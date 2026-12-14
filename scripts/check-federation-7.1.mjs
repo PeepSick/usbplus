@@ -1180,7 +1180,7 @@ async function main() {
     maxFrameBytes: 4096,
     maxConnections: 3,
     maxMessagesPerMinute: 1000,
-    idleTimeoutMs: 600,
+    idleTimeoutMs: 5000,
     structuredLogs: true,
   });
   const limitRoot = path.join(sandbox, "node-limits");

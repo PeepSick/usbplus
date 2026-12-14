@@ -106,13 +106,15 @@ const extensions = sequence(
 );
 
 const name = sequence(set(sequence(oid(CN_OID), utf8(COMMON_NAME))));
-const serial = crypto.randomBytes(16);
-serial[0] = (serial[0] & 0x7f) | 0x01;
+const serialBytes = crypto.randomBytes(8);
+serialBytes[0] = (serialBytes[0] & 0x7f) | 0x01;
 
 const algorithm = sequence(oid(ED25519_OID));
 const tbs = sequence(
   explicit(0, integer(2)),
-  integer(serial.readUIntBE(0, 6)),
+  // Use the random bytes directly as a positive DER INTEGER; converting them
+  // through a division/rounding helper would bias the value (CodeQL).
+  tlv(0x02, serialBytes),
   algorithm,
   name,
   sequence(generalizedTime(notBefore), generalizedTime(notAfter)),
