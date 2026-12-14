@@ -168,7 +168,7 @@ The authority model and its limitations are in
 | Malicious relay | cannot forge requests/responses, mutate signed results or mint operator scopes; may delay/drop frames, which fails closed |
 | Local bypass attempt | local daemon refuses local WRITE/EXCLUSIVE in a workspace with a valid designation; local READ/SHARED remains available |
 | Storage exhaustion | bounded lock/task/request/event/operator-nonce state; request/field limits; relay queue/frame/rate limits remain in force |
-| Real-resource safety | every lock is `advisory`; a non-cooperating writer is outside the mesh fence; only a real resource adapter enforcing the fence makes it a safety boundary |
+| Real-resource safety | default `advisory`; `enforced` only for operator-registered adapter-backed resources with a signed fence checked at mutation; filesystem/process resources stay advisory; a non-cooperating writer is outside the mesh fence |
 
 Guarantees remain explicit: single designated authority, durable monotonic fencing under
 the stated rollback limitation, signed request/response, idempotent retry and fail-closed
@@ -187,3 +187,19 @@ Byzantine consensus is claimed.
 | Explicit `authority clear --confirm` | designation, checkpoint and latch removed; local-only WRITE allowed after daemon restart; other nodes are not notified |
 | Full snapshot rollback + old valid checkpoint + fresh client | indistinguishable from a legitimate fresh bootstrap; documented external-state limitation |
 | Authority node self-bootstrap | seeds from its own durable ledger; no external checkpoint required |
+## 13. Phase 7.4.2 enforcement failure semantics (appended 2026-12-14)
+
+| Failure | Behavior |
+|---|---|
+| Enforced request for resource/adapter not in operator registry | `federation_fence_unenforceable`; no advisory fallback |
+| Enforcement registry invalid/unpinned | authority refuses enforced grants; advisory grants still follow their own labels |
+| Forged/tampered fence token or advisory token at enforced adapter | `federation_fence_unenforceable`; no mutation |
+| Stale signed fence token after a higher fence reached the adapter | `federation_fence_stale`; value/fence unchanged |
+| Concurrent mutations with fence N and N+1 | adapter lock serializes; final value is fence N+1; older token is rejected if it runs later |
+| Corrupt adapter fence/value state | fail closed (`federation_fence_unenforceable`) |
+| Stale/busy adapter lock | fail closed (`federation_enforcement_unavailable`); no auto-break |
+| Crash after fence persistence before value write | old token is already stale; stale lock must be cleared by operator |
+| Filesystem resource | always advisory; symlink/hardlink/case/8.3/mount-bind alias assessment reasons are explicit |
+| Non-cooperating writer | outside adapter/mesh fence; no general filesystem/process protection claim |
+
+No automatic failover, global ordering or exactly-once claim is added.

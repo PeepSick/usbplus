@@ -113,8 +113,8 @@ operator-supplied checkpoint is the trust anchor.
 - Replacing the authority node requires a fresh designation and a fresh
   operator checkpoint; a client will not silently switch authority namespaces.
 - **Explicit** local-only downgrade is `federation authority clear --confirm`.
-  It removes the designation, checkpoint and latch and prints that other
-  federated nodes are not notified. This is an operator policy action, not a
+  It removes the designation, checkpoint, latch and any local enforcement
+  registry and prints that other federated nodes are not notified. This is an operator policy action, not a
   remote or accidental bypass. Other nodes may still rely on cross-node locks;
   the operator must coordinate the downgrade (or revoke/unpair this node) before
   relying on local-only locking. A daemon must be restarted to observe the
@@ -199,8 +199,9 @@ reconstruct authority state.
   contiguous checkpoint chain, rollback and same-sequence fork rejection,
   designation epoch rollback, authority-change re-bootstrap, and local-authority
   seed from its own ledger.
-- `scripts/check-federation-7.3.mjs` (real relay + daemon + node clients)
-  additionally covers: no checkpoint -> fresh client refuses; operator
+- `scripts/check-federation-7.3.mjs` (76 checks after the 7.4.2 additions;
+  real relay + daemon + node clients) additionally covers: no checkpoint ->
+  fresh client refuses; operator
   checkpoint verifies on peer; corrupting `authority.json` does not re-enable
   local WRITE; deleting `authority.json` while the latch survives still refuses
   local WRITE; explicit `authority clear --confirm` restores local-only WRITE.

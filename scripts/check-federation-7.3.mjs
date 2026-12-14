@@ -17,8 +17,9 @@
  *     designation exists, so local-only mode cannot bypass the federated lock.
  *
  * Same-host loopback evidence is NOT physical multi-machine validation. There
- * is no automatic authority failover, no global exactly-once/ordering claim,
- * and every distributed lock is labelled `enforcement: "advisory"`.
+ * is no automatic authority failover, no global exactly-once/ordering claim.
+ * Locks default to `enforcement: "advisory"`; the operator-registered
+ * reference adapter is exercised for the explicit `enforced` path (7.4.2).
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -614,6 +615,39 @@ async function main() {
   check("peer verifies the operator-signed authority designation against its pinned operator key", verifiedB.ok === true
     && verifiedB.designation.authority_node_id === infoA.node_id);
 
+  // Phase 7.4.2: operator-registered enforced resource adapter. The registry
+  // is signed by the same operator as the designation and loaded by the
+  // authority daemon; the reference adapter mutates a real private KV file.
+  const authorityPublicKey = mesh.loadNodeIdentity(nodeA).public_key;
+  const enforcedResource = "custom:kv/reference";
+  const referenceAdapter = new mesh.FencedKvAdapter({
+    dataDir: path.join(sandbox, "kv-reference-adapter"),
+    workspaceId: WORKSPACE,
+    authorityNodeId: infoA.node_id,
+    authorityPublicKey,
+    lockTimeoutMs: 2_000,
+  });
+  const enforcementRequest = referenceAdapter.createEnforcementRequest(enforcedResource);
+  const enforcementCli = runCli([
+    "federation", "enforcement", "set", "--root", nodeA,
+    "--resource", enforcedResource,
+    "--adapter", referenceAdapter.adapterId,
+    "--contract", referenceAdapter.contractVersion,
+    "--identity", enforcementRequest.canonical_identity,
+    "--json",
+  ]);
+  const enforcementCliBody = enforcementCli.status === 0 ? JSON.parse(enforcementCli.stdout) : null;
+  const enforcementRegistry = mesh.readCoordinationEnforcementRegistryConfig(nodeA);
+  check("CLI signs an enforcement registry binding the reference adapter resource", enforcementCli.status === 0
+    && enforcementCliBody?.registered === true
+    && Array.isArray(enforcementCliBody?.entries)
+    && enforcementCliBody.entries.includes(enforcedResource)
+    && mesh.verifyCoordinationEnforcementRegistry(enforcementRegistry, {
+      expectedWorkspaceId: WORKSPACE,
+      expectedAuthorityNodeId: infoA.node_id,
+      isOperatorAuthorized: (publicKey) => publicKey === operatorA.public_key,
+    }).ok === true);
+
   const authorityChild = startChild([
     cli, "federation", "up", "--root", nodeA,
     "--tls-ca", certPath, "--reconnect-base-ms", "150", "--reconnect-max-ms", "800", "--json",
@@ -679,6 +713,69 @@ async function main() {
     authorizeLocalAgent: () => ({ ok: true }),
   });
   artifacts.coordinators.push(coordinatorB, coordinatorC);
+
+  // End-to-end enforced grant through the real relay + authority daemon,
+  // followed by a real reference-adapter mutation and stale-token refusal.
+  const enforced = await coordinatorB.acquireLock({
+    resource: enforcedResource,
+    mode: "WRITE",
+    agentId: "agent-b",
+    leaseMs: 30_000,
+    enforcement: enforcementRequest,
+  });
+  check("the real authority daemon issues an enforced grant from the operator registry", enforced.lock.enforcement === "enforced"
+    && enforced.lock.enforcement_adapter_id === referenceAdapter.adapterId
+    && enforced.lock.enforcement_identity === enforcementRequest.canonical_identity
+    && typeof enforced.lock.token_signature === "string"
+    && enforced.lock.fence === 1);
+  const firstMutation = await referenceAdapter.mutate({
+    token: enforced.lock,
+    operation: { kind: "write", value: { writer: "fence-1", note: "reference adapter evidence" } },
+  });
+  const firstValue = await referenceAdapter.readValue(enforcedResource);
+  check("the reference adapter accepts the signed current fence and performs the real mutation", firstMutation.ok === true
+    && firstMutation.fence === 1 && firstValue?.fence === 1
+    && firstValue?.value?.writer === "fence-1");
+  await coordinatorB.releaseLock({ resource: enforcedResource, lockId: enforced.lock.lock_id, agentId: "agent-b" });
+  const enforcedNext = await coordinatorB.acquireLock({
+    resource: enforcedResource,
+    mode: "WRITE",
+    agentId: "agent-b",
+    leaseMs: 30_000,
+    enforcement: enforcementRequest,
+  });
+  check("re-acquiring the enforced resource produces a higher fence and a new signed token", enforcedNext.lock.fence === 2
+    && enforcedNext.lock.token_signature !== enforced.lock.token_signature);
+  const secondMutation = await referenceAdapter.mutate({
+    token: enforcedNext.lock,
+    operation: { kind: "write", value: { writer: "fence-2" } },
+  });
+  check("the new holder's signed fence performs the next real mutation", secondMutation.ok === true
+    && secondMutation.fence === 2);
+  const staleMutation = await referenceAdapter.mutate({
+    token: enforced.lock,
+    operation: { kind: "write", value: { writer: "stale-fence-1" } },
+  }).then(() => null).catch((error) => error);
+  const afterStale = await referenceAdapter.readValue(enforcedResource);
+  check("the reference adapter rejects the stale fencing token on the real mutation and leaves the value unchanged", staleMutation instanceof mesh.FederationError
+    && staleMutation.code === "federation_fence_stale"
+    && afterStale?.fence === 2 && afterStale?.value?.writer === "fence-2");
+  const unregisteredEnforced = await coordinatorB.acquireLock({
+    resource: "custom:kv/unregistered",
+    mode: "WRITE",
+    agentId: "agent-b",
+    leaseMs: 5_000,
+    enforcement: {
+      mode: "enforced",
+      adapter_id: referenceAdapter.adapterId,
+      contract_version: referenceAdapter.contractVersion,
+      canonical_identity: "kv:not-registered",
+    },
+  }).then(() => null).catch((error) => error);
+  check("the authority refuses an enforced grant for a resource not in the operator registry", unregisteredEnforced instanceof mesh.FederationError
+    && unregisteredEnforced.code === "federation_fence_unenforceable");
+  await coordinatorB.releaseLock({ resource: enforcedResource, lockId: enforcedNext.lock.lock_id, agentId: "agent-b" });
+
   const liveResource = "file:src/two-node.ts";
   const live = await coordinatorB.acquireLock({ resource: liveResource, mode: "WRITE", agentId: "agent-b", leaseMs: 15_000 });
   check("node B acquires a WRITE lock through the real relay from the authority daemon", live.lock.holder_node_id === infoB.node_id

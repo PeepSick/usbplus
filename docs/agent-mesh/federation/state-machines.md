@@ -156,7 +156,7 @@ expired by the authority clock, or owned by a revoked node is refused. `UNKNOWN`
 (reconciliation required) is preserved for ambiguous irreversible outcomes and cannot be
 auto-retried, auto-cancelled or auto-reassigned.
 
-The mesh labels every distributed lock `enforcement: "advisory"` because it does not
+At 7.3 time the mesh labelled every distributed lock `enforcement: "advisory"`; 7.4.2 adds an operator-registered enforced adapter path. It does not
 intercept arbitrary real-resource writes. A local daemon in a workspace with a valid
 authority designation refuses local WRITE/EXCLUSIVE locks. This is a fail-closed
 namespace guard, not an OS-level fence.

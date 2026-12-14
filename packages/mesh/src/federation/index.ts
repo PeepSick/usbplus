@@ -40,3 +40,4 @@ export * from "./replication-runtime.js";
 export * from "./node.js";
 export * from "./coordination.js";
 export * from "./coordination-runtime.js";
+export * from "./resource-enforcement.js";

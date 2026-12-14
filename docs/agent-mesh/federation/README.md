@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery).** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement).** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1 appended).** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1 and 7.4.2 appended).** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -210,7 +210,7 @@ Design facts and boundaries:
   authority means cross-node WRITE/EXCLUSIVE acquire/renew and task mutations fail closed;
 - lease expiry uses the authority's own monotonic clock (wall-clock rollback cannot make a
   lease live again); clients pin the highest epoch and per-resource fence they have seen;
-- every distributed lock is explicitly `enforcement: "advisory"`. The mesh does not
+- at 7.3 time every distributed lock was explicitly `enforcement: "advisory"`; 7.4.2 adds operator-registered enforced mode. The mesh does not
   intercept arbitrary real file/port/process writes; a stale holder cannot renew/claim in
   the mesh, but a real safety boundary requires a resource adapter that checks the fence;
 - when a valid authority designation exists, the local mesh daemon refuses local
@@ -229,3 +229,12 @@ or corruption, and an explicit `federation authority clear --confirm` local-only
 downgrade. See [phase-7.4-authority-recovery.md](phase-7.4-authority-recovery.md).
 Full rollback remains undetectable without external trusted state; this is stated
 explicitly rather than solved by trusting the relay or adding consensus.
+## 7.4 hardening — 7.4.2 resource enforcement (appended 2026-12-14)
+
+7.4.2 adds the advisory/enforced protocol distinction, operator-signed
+enforcement registry, signed grant fence tokens, resource-adapter contract and
+the reference fenced KV adapter for `custom:` resources. Stale signed tokens are
+rejected at the real mutation, with a per-resource lock serializing fence-check
+and write. Filesystem resources remain advisory; symlink/hardlink/case/8.3/
+mount-bind cases are assessed and documented, not claimed as enforced. See
+[phase-7.4-resource-enforcement.md](phase-7.4-resource-enforcement.md).

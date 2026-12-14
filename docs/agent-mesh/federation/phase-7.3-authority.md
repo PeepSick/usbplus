@@ -143,21 +143,27 @@ not queued and no local fallback grant is created.
 
 ### 3.1 Fencing is advisory unless a real resource enforces it
 
-Every grant is explicitly:
+At 7.3 time every grant was explicitly:
 
 ```json
 { "enforcement": "advisory",
   "fencing_note": "mesh control-plane fencing; real resource adapters must enforce the fence" }
 ```
 
+Phase 7.4.2 adds an operator-signed enforcement registry and a reference fenced
+KV adapter; a grant can now be `enforcement: "enforced"` only for a resource
+registered with a matching adapter/contract/identity, and the adapter verifies a
+signed fence token at the real mutation. The default remains advisory, and all
+filesystem/process resources remain advisory. See
+[phase-7.4-resource-enforcement.md](phase-7.4-resource-enforcement.md).
+
 The mesh does not intercept writes to arbitrary files, ports, processes or
 databases. A mesh client that follows the protocol cannot renew/acquire/claim
 with a stale token, and the local mesh daemon prevents a local WRITE lock from
 bypassing the federated namespace when a designation exists. But an external
-writer that ignores the fence can still write the real resource. The lock must
-therefore be presented as advisory unless a concrete resource adapter checks
-the fencing token at the actual mutation point. No such adapter is claimed in
-7.3.
+writer that ignores the fence can still write the real resource. A lock is
+therefore advisory unless a concrete resource adapter checks the fencing token
+at the actual mutation point.
 
 ### 3.2 Local vs federated namespace
 
@@ -286,13 +292,14 @@ than delivering a delayed grant later.
 
 ## 7. Tests and evidence
 
-- `scripts/check-federation-7.3.mjs` — 61 runtime/protocol checks: designation
-  verification, canonical aliases, signed frames, lease/fence/clock/rollback,
-  task lifecycle, revocation, real relay + authority daemon + two node clients,
-  asymmetric partition, relay outage, authority restart, local WRITE bypass
-  refusal, live revocation.
+- `scripts/check-federation-7.3.mjs` — at 7.3 time 61 runtime/protocol checks
+  (now 76 with 7.4.1/7.4.2 additions): designation verification, canonical
+  aliases, signed frames, lease/fence/clock/rollback, task lifecycle, revocation,
+  real relay + authority daemon + two node clients, asymmetric partition, relay
+  outage, authority restart, local WRITE bypass refusal, live revocation.
 - `packages/mesh/tests/adversarial/federation-coordination.test.ts` — 13
-  adversarial cases in the 13-suite adversarial runner (0 skips required).
+  adversarial cases at 7.3 time; the full runner now requires 15 suites
+  (0 skips required).
 - Same-host loopback only: this is **not** physical multi-machine validation.
   Two-host operation remains a separate release exercise.
 

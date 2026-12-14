@@ -26,7 +26,7 @@ gate from the product requirements.
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
 | [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
-| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
+| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery, 7.4.2 resource enforcement): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
@@ -108,3 +108,10 @@ authority checkpoints, safe fresh-client bootstrap, checkpoint-chain/epoch conti
 a deletion/corruption-resistant local latch and an explicit local-only downgrade.
 See [federation/phase-7.4-authority-recovery.md](federation/phase-7.4-authority-recovery.md).
 Phase 8 is not started; final federation release requires separate approval.
+## Phase 7.4.2 — resource enforcement (appended 2026-12-14)
+
+The 7.4.2 PR adds operator-registered enforced fencing with a signed grant token
+and a reference fenced KV adapter for `custom:` resources. Default and all
+filesystem/process resources remain advisory. See
+[federation/phase-7.4-resource-enforcement.md](federation/phase-7.4-resource-enforcement.md).
+Phase 8 and final federation release are not approved.
