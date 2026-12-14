@@ -58,14 +58,25 @@ const WELL_KNOWN_GROUPS = [
   "users",
   "authenticated users",
   "builtin\\users",
-  "builtin\\administrators",
-  "nt authority\\system",
   "nt authority\\authenticated users",
   "nt authority\\interactive",
   "nt authority\\service",
   "creator owner",
   "creator group",
 ];
+
+/**
+ * Principals the Windows threat model already trusts: the local OS account and
+ * local administrators can read any file on the machine, so excluding them
+ * cannot be a security boundary. They are allowed; standard users, Everyone
+ * and other groups are not.
+ */
+const TRUSTED_PRINCIPALS = new Set([
+  "nt authority\\system",
+  "builtin\\administrators",
+  "s-1-5-18",
+  "s-1-5-32-544",
+]);
 
 /** `<DOMAIN>\<user>` when available, otherwise `<user>`; null if undeterminable. */
 export function currentUserPrincipal(): string | null {
@@ -159,11 +170,15 @@ export function verifyWindowsAcl(file: string): WindowsAclReport {
   const principals = [...new Set(entries.map((entry) => entry.principal))];
   if (principals.length === 0) return { ok: false, principals, entries, detail: "icacls reported no principals" };
   const allowed = allowedPrincipals();
-  const other = principals.filter((principal) => !allowed.has(principal.toLowerCase()));
+  const other = principals.filter((principal) => {
+    const key = principal.toLowerCase();
+    return !allowed.has(key) && !TRUSTED_PRINCIPALS.has(key);
+  });
   if (other.length > 0) {
     return { ok: false, principals, entries, detail: `ACL grants other principals: ${other.join(", ")}` };
   }
-  const inherited = entries.filter((entry) => entry.inherited);
+  const inherited = entries.filter((entry) => entry.inherited
+    && !TRUSTED_PRINCIPALS.has(entry.principal.toLowerCase()));
   if (inherited.length > 0) {
     return {
       ok: false,
@@ -176,7 +191,7 @@ export function verifyWindowsAcl(file: string): WindowsAclReport {
   if (wellKnown.length > 0) {
     return { ok: false, principals, entries, detail: `ACL grants a group/well-known principal: ${wellKnown.join(", ")}` };
   }
-  return { ok: true, principals, entries, detail: "ACL grants only the current user" };
+  return { ok: true, principals, entries, detail: "ACL grants only the current user plus SYSTEM/Administrators" };
 }
 
 /** Apply owner-only intent. Windows uses `icacls`; POSIX uses mode 0600. */
