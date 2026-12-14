@@ -1,6 +1,6 @@
 {
   "schema": "usb-mesh-federation-7.3-evidence/v1",
-  "generated_at": "2026-12-14T17:53:36.610Z",
+  "generated_at": "2026-12-14T17:58:20.544Z",
   "runtime_observed": true,
   "workspace_id": "ws_01J0000000000000000000000C",
   "topology": {
@@ -14,13 +14,13 @@
     "note": "Same-host loopback evidence only; two real hosts remain a separate release exercise."
   },
   "authority": {
-    "authority_node_id": "usb-mesh-node:LMOOAT4FOI67J3JYHK7RCB7VIEDWFVJS6J3ZJ3N3WLKGAM2Z7K3A",
+    "authority_node_id": "usb-mesh-node:CPBJWU6YZYPCGPDPCSWDRJBL2XGRPEB6WBSAUJNKSMO6BUE2JPVQ",
     "node_ids": {
-      "a": "usb-mesh-node:LMOOAT4FOI67J3JYHK7RCB7VIEDWFVJS6J3ZJ3N3WLKGAM2Z7K3A",
-      "b": "usb-mesh-node:7IQQ2Y42KLNAQXJUPJKTKKLCTO3U565Y4I6Q2OKYWHJTIV3WJRAA",
-      "c": "usb-mesh-node:IYZKM2CXMPD6NFG6OGUWVFADM4TQJYQFWEM3MMH72K4VNPBCRLNA"
+      "a": "usb-mesh-node:CPBJWU6YZYPCGPDPCSWDRJBL2XGRPEB6WBSAUJNKSMO6BUE2JPVQ",
+      "b": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
+      "c": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA"
     },
-    "operator_id": "usb-mesh-operator:SHEAPRNREVVBSOVAN4HFB4LEV5T5MAAKVNA6LLJPWEB7RDTU6O7Q",
+    "operator_id": "usb-mesh-operator:EF37FIOYEE6HJJ5T25HQ6XHAVBNNI3QPYSYLXNGR6YIFK653RHJA",
     "operator_key_distinct_from_node_key": true,
     "authority_epoch": 1,
     "designation_verified_on_peer": true,
@@ -31,7 +31,7 @@
     "exactly_once_claim": false
   },
   "locks": {
-    "winner_node_id": "usb-mesh-node:7IQQ2Y42KLNAQXJUPJKTKKLCTO3U565Y4I6Q2OKYWHJTIV3WJRAA",
+    "winner_node_id": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
     "winner_agent_id": "agent-b",
     "canonical_resource_id": "file:src/evidence-lock.ts",
     "mode": "WRITE",
@@ -41,10 +41,10 @@
     "alias_conflict_code": "federation_lock_conflict",
     "renew_kept_fence": true,
     "replacement_fence": 2,
-    "replacement_node_id": "usb-mesh-node:IYZKM2CXMPD6NFG6OGUWVFADM4TQJYQFWEM3MMH72K4VNPBCRLNA"
+    "replacement_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA"
   },
   "tasks": {
-    "task_id": "task_01M9TV08N1ZFSMGMRTXGQJ8QTA",
+    "task_id": "task_01M9TV8XXWF7VWAE29B1QN9SH6",
     "states": [
       "CREATED",
       "ASSIGNED",
@@ -53,11 +53,11 @@
       "IN_PROGRESS",
       "COMPLETED"
     ],
-    "attempt_id": "att_01M9TV08P3YPED75BX8FTA74DB",
+    "attempt_id": "att_01M9TV8XZ1AKN8QAGYDQ3C0MRD",
     "claim_fence": 1,
     "assignment_is_not_execution_permission": true,
     "irreversible": {
-      "task_id": "task_01M9TV08QP7D2RNB7EWDQ6HT1X",
+      "task_id": "task_01M9TV8Y0RZ8WZDJ5YPE8JMZ31",
       "state_after_lease_expiry": "UNKNOWN",
       "reconciliation_required": true,
       "reclaim_refusal_code": "federation_task_invalid_transition",
@@ -72,21 +72,21 @@
   },
   "asymmetric_partition": {
     "isolated_holder_fence": 1,
-    "winner_node_id": "usb-mesh-node:IYZKM2CXMPD6NFG6OGUWVFADM4TQJYQFWEM3MMH72K4VNPBCRLNA",
+    "winner_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA",
     "winner_fence": 2,
     "reconnect_active_lock_ids": [
-      "lck_01M9TV0GTPNC380BR7EY9YQF2F"
+      "lck_01M9TV963V1EMBJ3TV0FSAJJHR"
     ],
     "expired_holder_lock_present_after_reconnect": false,
     "stale_renew_refusal_code": "federation_lock_expired"
   },
   "revocation": {
-    "revoked_node_id": "usb-mesh-node:IYZKM2CXMPD6NFG6OGUWVFADM4TQJYQFWEM3MMH72K4VNPBCRLNA",
+    "revoked_node_id": "usb-mesh-node:DIV4NBRGGQRU5Q7MTHB2Z2EZQYJ6JZVGZKMWWHNEODCKPZN3GIBA",
     "operator_revoke_accepted": true,
     "revoked_node_state": "REVOKED",
-    "revoked_lease_id": "lck_01M9TV0GWFNXPGEDJ266J9GJCK",
+    "revoked_lease_id": "lck_01M9TV965FT8PWEYS47N0ZSYB1",
     "revoked_lease_fence": 1,
-    "next_holder_node_id": "usb-mesh-node:7IQQ2Y42KLNAQXJUPJKTKKLCTO3U565Y4I6Q2OKYWHJTIV3WJRAA",
+    "next_holder_node_id": "usb-mesh-node:TQG43HPDNVYYSIJLBB4ZIF7AZTXJJQCUU66BGHQ7EZRP5QWILAFA",
     "next_fence": 2,
     "revoked_renew_refusal_code": "federation_revoked"
   },
