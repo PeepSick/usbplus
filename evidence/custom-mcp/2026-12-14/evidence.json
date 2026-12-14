@@ -1,0 +1,59 @@
+{
+  "schema": "usb-mesh-evidence/v1",
+  "adapter_id": "custom-mcp",
+  "evidence_class": "runtime_observed",
+  "session_id": "ses_01M9S35ASWGHZ3GRQVKZ698PW8",
+  "agent_id": "usb-mesh:EYRUKTZDRRFPOHNDQUWGVFVMDLORTXXNNTOJU6RFZCFWLNMEDMMA",
+  "agent_version": "custom-mcp poll adapter process (@peepsick/usb-mesh 0.4.0)",
+  "adapter_version": "0.4.0",
+  "protocol_version": "usb-mesh-protocol/v1",
+  "os": "Windows_NT 10.0.26300 (x64)",
+  "node": "v24.15.0",
+  "recorded_at": "2026-12-14T01:37:35.030Z",
+  "operations": {
+    "registration": {
+      "verified_at": "2026-12-14T01:37:32.983Z",
+      "detail": "HTTP POST /mesh/v1/agents/register with an Ed25519 proof; poll adapter agent usb-mesh:EYRUKTZDRRFPOHNDQUWGVFVMDLORTXXNNTOJU6RFZCFWLNMEDMMA registered in workspace ws_01M9S35AHMK6E9B4DC94GEH44T, session ses_01M9S35ASWGHZ3GRQVKZ698PW8 (daemon events seq 2,4)"
+    },
+    "heartbeat": {
+      "verified_at": "2026-12-14T01:37:33.505Z",
+      "detail": "HTTP POST /mesh/v1/agents/usb-mesh:EYRUKTZDRRFPOHNDQUWGVFVMDLORTXXNNTOJU6RFZCFWLNMEDMMA/heartbeat refreshed the presence lease (no WebSocket anywhere: the adapter is poll-only); daemon event seq 11"
+    },
+    "message_round_trip": {
+      "verified_at": "2026-12-14T01:37:33.632Z",
+      "detail": "DIRECT message msg_01M9S35BBBPY3YAX9FW0B4G25E was not pushed: the adapter polled GET /mesh/v1/messages?box=inbox&limit=2&cursor=... and replayed it into AdapterCore (delivery=replay), then ACKed it with POST /mesh/v1/messages/msg_01M9S35BBBPY3YAX9FW0B4G25E/ack. Measured send -> ACK latencies at a 300 ms poll interval: 85, 146, 146 ms (median 146 ms). Adapter reply msg_01M9S35C6QAZEFZBSC1X96C2HD was signed and ACKed by the peer (events seq 12,14,22,24)",
+      "message_id": "msg_01M9S35BBBPY3YAX9FW0B4G25E",
+      "reply_message_id": "msg_01M9S35C6QAZEFZBSC1X96C2HD",
+      "poll_interval_ms": 300,
+      "latencies_ms": [
+        85,
+        146,
+        146
+      ],
+      "latency_median_ms": 146,
+      "polled_message_ids": [
+        "msg_01M9S35BBBPY3YAX9FW0B4G25E",
+        "msg_01M9S35BK6YW322G12TZX0ZZVD",
+        "msg_01M9S35BWXK63MRRHFYSKK5GCY"
+      ],
+      "delivery": "replay"
+    },
+    "cursor_resume": {
+      "verified_at": "2026-12-14T01:37:34.592Z",
+      "detail": "the adapter process was stopped and a new process with the same identity was started; it read the persisted cursor djE6MTk from poll-adapters/custom-mcp.cursor.json, registered a new session ses_01M9S35CC06H0H9VXXRZQ78848 and resumed polling there, then ACKed msg_01M9S35CC7YBZ3B5PVT4HREXPK (events seq 25,26,28). First process session ses_01M9S35ASWGHZ3GRQVKZ698PW8",
+      "cursor_before_restart": "djE6MTk",
+      "cursor_after_restart": "djE6MTk",
+      "session_before_restart": "ses_01M9S35ASWGHZ3GRQVKZ698PW8",
+      "session_after_restart": "ses_01M9S35CC06H0H9VXXRZQ78848",
+      "message_after_restart": "msg_01M9S35CC7YBZ3B5PVT4HREXPK"
+    },
+    "task_or_lock": {
+      "verified_at": "2026-12-14T01:37:34.662Z",
+      "detail": "WRITE lock lck_01M9S35CE6BMMH6FZE7TPRRNAP on file:src/family-c-evidence.txt granted to the adapter over HTTP (POST /mesh/v1/resources/request) with its poll session, then explicitly released (POST /mesh/v1/resources/file%3Asrc%2Ffamily-c-evidence.txt/release); events seq 30,31",
+      "lock_id": "lck_01M9S35CE6BMMH6FZE7TPRRNAP"
+    }
+  },
+  "event_log_excerpt": "events.jsonl",
+  "audit_chain_segment": "audit.jsonl",
+  "notes": "Real family-C run: the shipped mesh-poll-adapter.mjs process (agent usb-mesh:EYRUKTZDRRFPOHNDQUWGVFVMDLORTXXNNTOJU6RFZCFWLNMEDMMA) against an isolated daemon on loopback port 62260, with a second real mesh client as the peer. Everything the adapter did went over HTTP polling (registration, inbox polling with an opaque cursor, ACK, heartbeat, lock/release) and no capability is promoted to supported: polling proves the pull path, not parity (latency is at least one poll interval: median 146 ms at 300 ms; delivery is at-least-once; events.subscribe stays unsupported because there is no server push). The behaviour suite scripts/check-mesh-6c.mjs covers pagination, duplicate suppression, reconnect/backoff, session expiry and the adversarial cases against a real daemon. Publisher key is a temporary key generated for this run; only its public half is stored (publisher-key.json)."
+}

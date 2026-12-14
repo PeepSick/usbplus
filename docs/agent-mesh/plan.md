@@ -253,11 +253,17 @@ suppression, cursor reconnect with no loss, bounded-queue overflow with an expli
 counters, session expiry → re-register → resume), plus adversarial unauthorized subscription,
 identity spoofing, foreign-message ACK and cross-agent DIRECT isolation (live and on resume); the
 SDK-core in-memory section is labelled contract-only and is never cited as evidence.
+`scripts/check-mesh-6c.mjs` — family-C behaviour: the real `mesh-poll-adapter.mjs` process against a
+real daemon (HTTP registration, `box=inbox` polling with an opaque cursor, multi-page catch-up on
+`has_more`, duplicate suppression across overlapping/duplicate pages, downtime resume, cursor
+persistence across a process restart, reconnect/backoff against a restarted daemon, session expiry →
+re-register → resume, ACK ownership with a foreign-message refusal, cross-agent DIRECT isolation,
+an unauthenticated inbox read, a foreign-workspace adapter and send-side identity spoofing).
 
 **Depends on:** phases 1–5. **Risk:** high (false capability claims are the easiest failure to
 ship). **Rollback:** remove a family's adapter; the capability row becomes `unsupported`.
 
-**Status (2026-12-14): implemented, gate not met — 3 of 4 families are real (A, B, D), C is pending.**
+**Status (2026-12-14): implemented, gate met — 4 of 4 families (A, B, C, D) have a real-runtime bundle. 4/4 is *not* capability parity.**
 `packages/mesh/src/adapters/{types,manifest,registry,negotiate}.ts` implements the three-state
 capability contract with reason + evidence, the `usb-mesh-adapter/v1` signed manifest (canonical
 serialization, Ed25519 over the pinned publisher key, artifact integrity, not-before/expiry,
@@ -269,30 +275,42 @@ audit-chain segment, registration + heartbeat + message round trip + task/lock o
 `AdapterCore` (identity/session lifecycle, subscribe/resume with a cursor, ACK with a recipient
 guard, per-scope `scope_seq` ordering, `message_id` duplicate suppression, bounded queue with an
 explicit overflow policy and counters, exponential-backoff reconnect, session-expiry detection and
-capability negotiation); `packages/mesh/bin/mesh-ws-adapter.mjs` is the real family-B process and
-`usb mesh ws-adapter` delegates to it. The `usb mesh adapters list|show|verify|bind|record` CLI is
-additive and offline (list/verify accept `--publisher-key`; without a pin a `supported` cell is
-honestly downgraded to `publisher_not_trusted`). The binding writer now accepts `--mesh-agent` and
-stays idempotent and foreign-entry-refusing. Evidence: `node scripts/check-mesh-6.mjs`
+capability negotiation); `packages/mesh/src/adapters/sdk/poll-transport.ts` is the family-C
+`PollTransport` (HTTP polling of `GET /mesh/v1/messages?box=inbox&cursor=`, pagination on
+`has_more`, POST ACK, HTTP heartbeat, cursor persistence) and `packages/mesh/bin/mesh-ws-adapter.mjs`
+/ `packages/mesh/bin/mesh-poll-adapter.mjs` are the real family-B and family-C processes;
+`usb mesh ws-adapter` and `usb mesh poll-adapter` delegate to them. The `usb mesh
+adapters list|show|verify|bind|record` CLI is additive and offline (list/verify accept
+`--publisher-key`; without a pin a `supported` cell is honestly downgraded to
+`publisher_not_trusted`). The binding writer now accepts `--mesh-agent` and stays idempotent and
+foreign-entry-refusing. Evidence: `node scripts/check-mesh-6.mjs`
 (contract/negotiation/verifier checks with fixture-labelled bundles, plus the one backed
-`custom-ws` `events.subscribe` cell), `node scripts/check-mesh-6d.mjs` (family-D behaviour) and
-`node scripts/check-mesh-6b.mjs` (family-B behaviour and adversarial cases) in the `cli` CI job on
-three OSes.
-**The PRD gate is not met — 3 of the 4 families have a real bundle.** Claude Code 2.1.330,
-Codex CLI 0.171.0 and OpenCode 2.1.4 ran authenticated sessions, the shipped one-shot CLI ran
-against a real isolated daemon, and `mesh-ws-adapter.mjs` ran as a real long-lived WebSocket
-adapter process; all five produced signed `runtime_observed` bundles under
+`custom-ws` `events.subscribe` cell and the family-C bundle assertion),
+`node scripts/check-mesh-6d.mjs` (family-D behaviour), `node scripts/check-mesh-6b.mjs`
+(family-B behaviour and adversarial cases) and `node scripts/check-mesh-6c.mjs` (family-C
+behaviour: multi-page catch-up, duplicate suppression across overlapping/duplicate pages, downtime
+resume, reconnect/backoff, session expiry, ACK ownership, cross-agent isolation, foreign-workspace
+refusal) in the `cli` CI job on three OSes.
+**The PRD gate is met: 4 of the 4 families have a real bundle, and that says nothing about parity.**
+Claude Code 2.1.330, Codex CLI 0.171.0 and OpenCode 2.1.4 ran authenticated sessions, the shipped
+one-shot CLI ran against a real isolated daemon, `mesh-ws-adapter.mjs` ran as a real long-lived
+WebSocket adapter process, and `mesh-poll-adapter.mjs` ran as a real long-lived **HTTP poll-only**
+adapter process; all six produced signed `runtime_observed` bundles under
 `evidence/<adapter>/2026-12-14/` (register, heartbeat, DIRECT round trip + ACK, WRITE lock). The
 family-A and family-D capability rows stay `degraded` (pull or one-shot, never parity). The
 family-B row promotes exactly one cell — `events.subscribe` — because real server push was observed;
 direct messaging stays `degraded` (at-least-once, bounded queue) and every other cell names its
-reason. Family D stays one-shot: no push, no subscription and one registration per command against
-the daemon's 10-per-minute per-agent budget; those limits are recorded, not hidden.
+reason. The family-C row promotes **no** cell: polling delivered and ACKed real messages (median
+146 ms at a 300 ms interval in the bundle) and resumed from a persisted cursor across a process
+restart, but latency is bounded below by the poll interval, delivery is at-least-once, `presence`
+dies with the process, and `events.subscribe` stays `unsupported` because there is no push to
+subscribe to. Family D stays one-shot: no push, no subscription and one registration per command
+against the daemon's 10-per-minute per-agent budget; those limits are recorded, not hidden.
 Gemini CLI and Cursor are `unsupported` (`agent_not_installed`), Copilot has no writer for the agent,
-Aider has no MCP client, Continue has no writer/fixture. Family **C (MCP-polling)** still has no real
-bundle, so the gate is not met and the plan is not amended to make it pass.
-Deliberately deferred: family C real runs and their evidence capture, and publishing the
-`/adapter` + `/testing` subpath exports (the SDK ships from the package index for now).
+Aider has no MCP client, Continue has no writer/fixture.
+Deliberately deferred: publishing the `/adapter` + `/testing` subpath exports (the SDK ships from
+the package index for now) and any long-poll / server-sent-events transport (a poll adapter that
+wants push should use family B).
 
 ## Phase 7 — Distributed mesh (deferred, not in v1)
 

@@ -35,6 +35,11 @@ const USAGE = `usage: usb mesh <command> [options]
                           run the long-lived WebSocket push adapter (family B):
                           register, hello, subscribe/resume, heartbeat, ACK,
                           bounded queue, reconnect after drop/expiry
+  poll-adapter --agent <id> [--root DIR] [--control] [--json]
+                          run the long-lived HTTP poll adapter (family C):
+                          register, inbox polling with a persisted cursor,
+                          pagination, ACK, heartbeat, reconnect/backoff
+                          (no server push; events.subscribe stays unsupported)
   status  [--workspace ws_...] [--root DIR] [--json]
                           read daemon status (operator token required)
   agents  [--workspace ws_...] [--root DIR] [--json]
@@ -1402,12 +1407,19 @@ async function commandMcp(flags) {
 }
 
 async function main() {
-  // `ws-adapter` is its own long-lived entrypoint; delegate raw argv so it can
-  // keep its own flag vocabulary without duplicating the parser here.
+  // `ws-adapter` and `poll-adapter` are their own long-lived entrypoints;
+  // delegate raw argv so they keep their own flag vocabulary without
+  // duplicating the parser here.
   if (process.argv[2] === "ws-adapter") {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const adapterModule = await import(pathToFileURL(path.join(here, "mesh-ws-adapter.mjs")).href);
     await adapterModule.runWsAdapter(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === "poll-adapter") {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const adapterModule = await import(pathToFileURL(path.join(here, "mesh-poll-adapter.mjs")).href);
+    await adapterModule.runPollAdapter(process.argv.slice(3));
     return;
   }
   let parsed;

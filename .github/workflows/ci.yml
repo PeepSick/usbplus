@@ -243,6 +243,18 @@ jobs:
         # DIRECT isolation). Sandboxed HOME, no browser, no network, three OSes.
         run: node scripts/check-mesh-6b.mjs
 
+      - name: Agent Mesh family C - HTTP poll adapter behaviour (phase 6c, offline)
+        # The real mesh-poll-adapter.mjs process against a real isolated daemon
+        # over HTTP only (no socket): registration, inbox polling with an opaque
+        # cursor, multi-page catch-up on has_more, duplicate suppression across
+        # overlapping/duplicate pages, downtime resume, cursor persistence across
+        # a process restart, reconnect/backoff against a restarted daemon,
+        # session expiry -> re-register -> resume, ACK ownership and adversarial
+        # cases (unauthenticated read, foreign-workspace adapter, identity
+        # spoofing, cross-agent DIRECT isolation). Sandboxed HOME, no browser,
+        # no network, three OSes.
+        run: node scripts/check-mesh-6c.mjs
+
       - name: Install the MCP python package for the MCP surface test
         run: python3 -m pip install --quiet -r packages/cli/requirements.txt
 

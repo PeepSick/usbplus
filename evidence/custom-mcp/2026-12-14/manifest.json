@@ -1,0 +1,82 @@
+{
+  "schema": "usb-mesh-adapter/v1",
+  "adapter_id": "custom-mcp",
+  "adapter_version": "0.4.0",
+  "supported_agents": [
+    "custom-mcp"
+  ],
+  "supported_protocol_versions": [
+    "usb-mesh-protocol/v1"
+  ],
+  "capabilities": {
+    "presence": {
+      "state": "degraded",
+      "reason": "HTTP heartbeat every 15 s only while the adapter process lives; a dead process is detected at the presence TTL",
+      "evidence": "runtime:custom-mcp/0.4.0 poll-session 2026-12-14"
+    },
+    "messaging.direct": {
+      "state": "degraded",
+      "reason": "pull delivery: GET /mesh/v1/messages?box=inbox plus an HTTP ACK; latency is at least one poll interval (the bundle records the measured distribution: ~0.1-0.2 s at a 300 ms interval) and delivery is at-least-once (an unacknowledged item is redelivered)",
+      "evidence": "runtime:custom-mcp/0.4.0 poll-session 2026-12-14"
+    },
+    "messaging.team": {
+      "state": "degraded",
+      "reason": "same inbox poll as DIRECT; TEAM traffic was not exercised in the runtime bundle"
+    },
+    "events.publish": {
+      "state": "degraded",
+      "reason": "REPORT/ALERT can be sent over POST /mesh/v1/messages; not exercised in the runtime bundle"
+    },
+    "events.subscribe": {
+      "state": "unsupported",
+      "reason": "poll-only transport: the daemon cannot push a frame to this adapter, so there is no subscription cursor to keep live"
+    },
+    "resources.lock": {
+      "state": "degraded",
+      "reason": "advisory to non-mesh tooling; the bundle observed a WRITE lock and an explicit release over the adapter's HTTP session",
+      "evidence": "runtime:custom-mcp/0.4.0 poll-session 2026-12-14"
+    },
+    "tasks.claim": {
+      "state": "unsupported",
+      "reason": "not implemented by the family-C poll adapter"
+    },
+    "tasks.report": {
+      "state": "unsupported",
+      "reason": "not implemented by the family-C poll adapter"
+    },
+    "tasks.handoff": {
+      "state": "unsupported",
+      "reason": "not implemented by the family-C poll adapter"
+    },
+    "observation.file_write": {
+      "state": "unsupported",
+      "reason": "no write interception (D6)"
+    },
+    "observation.process": {
+      "state": "unsupported",
+      "reason": "no process observation surface"
+    },
+    "identity.attestation": {
+      "state": "unsupported",
+      "reason": "no process attestation (ADR-0005)"
+    }
+  },
+  "required_permissions": {
+    "filesystem": "none",
+    "network": false,
+    "execute": false,
+    "remediation": false,
+    "mesh": [
+      "register",
+      "heartbeat",
+      "message:direct",
+      "resource:lock",
+      "task:read",
+      "mcp:tools"
+    ]
+  },
+  "entrypoint": "usb mesh adapter run custom-mcp",
+  "integrity_hash": "225a9c8b5cdf200652e924241e9d906a508499f1626ebbfb3a59f22feca9d8ca",
+  "publisher_identity": "ed25519:4B67JNFWNCCGKL6TU65FGDGRE5MUAUTGUCVWOCWX5INFNMO6SF6A",
+  "signature": "EOHTsLcQYrX_pObv7l0WDhenp_xUjkB7Vb7dWzQ4VNDFy-E3wah6Fg9ejLVY7JeF-gUVj_MUj8a0Ld2LT7m_Bg"
+}
