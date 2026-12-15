@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate; real multi-machine gate NOT RUN, release gate BLOCKED).** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate; durability/soak work appended; real multi-machine gate NOT RUN, release gate BLOCKED).** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.6 appended).** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.6 plus durability/soak appended).** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -280,3 +280,13 @@ multi-machine evidence is NOT_RUN, node-key rotation is unimplemented,
 coordination metadata is relay-readable, and ENOSPC/soak validation is missing.
 A separate human release approval is always required. See
 [phase-7.4-release-gate.md](phase-7.4-release-gate.md).
+## 7.4 hardening — durability and soak (appended 2026-12-15)
+
+ENOSPC/torn-write fault injection now covers the authority ledger and
+replication origin: failed persistence cannot leave a false grant/cached
+success or apply/ACK an uncommitted batch, and durable state recovers on retry.
+A local soak harness (`scripts/run-federation-7.4-soak.mjs`) keeps a real relay,
+authority ledger/coordinator and two clients alive and measures latency, RSS,
+disk, queue, replica growth and controlled restart/partition behavior. The
+required 1h and 24h soak runs are **not completed yet**; the gate stays BLOCKED.
+See [phase-7.4-durability.md](phase-7.4-durability.md).

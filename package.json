@@ -23,7 +23,8 @@
     "typecheck": "tsc --noEmit",
     "test:mesh:adversarial": "node scripts/run-mesh-adversarial.mjs",
     "test:federation:vectors": "node scripts/check-federation-vectors.mjs",
-    "test:federation:release-gate": "node scripts/check-federation-7.4-release-gate.mjs"
+    "test:federation:release-gate": "node scripts/check-federation-7.4-release-gate.mjs",
+    "test:federation:soak": "node scripts/run-federation-7.4-soak.mjs"
   },
   "dependencies": {
     "dotenv": "18.0.10",

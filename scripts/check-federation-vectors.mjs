@@ -89,17 +89,22 @@ async function main() {
 
   const nodeA = { ...nodeAId, public_key: nodeAKey.public_key, privateKey: nodeAKey.privateKey, publicKey: nodeAKey.publicKey };
   const batches = vectors.batch_chain;
+  // The vectors are fixed test artifacts; verify them at their own creation
+  // time, not at wall-clock time, so the replay-window check does not become
+  // time-dependent after 24 hours.
   const batch1Verified = mesh.verifyFederationBatch(batches.batch1, {
     originPublicKey: nodeA.public_key,
     expectedOriginNodeId: nodeA.node_id,
     expectedWorkspaceId: vectors.workspace_id,
     expectedRecipientNodeId: vectors.keys.nodeB.node_id,
+    now: Date.parse(batches.batch1.created_at),
   });
   const batch2Verified = mesh.verifyFederationBatch(batches.batch2, {
     originPublicKey: nodeA.public_key,
     expectedOriginNodeId: nodeA.node_id,
     expectedWorkspaceId: vectors.workspace_id,
     expectedRecipientNodeId: vectors.keys.nodeB.node_id,
+    now: Date.parse(batches.batch2.created_at),
   });
   check("batch1 signature/chain/hash", batch1Verified.ok === true
     && mesh.federationBatchHash(batches.batch1) === batches.batch1_hash

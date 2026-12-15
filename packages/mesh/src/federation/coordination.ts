@@ -1264,7 +1264,7 @@ export class CoordinationAuthority {
   readonly workspaceId: string;
   readonly authorityNodeId: string;
   readonly identity: NodeIdentity;
-  readonly ledger: CoordinationLedger;
+  ledger: CoordinationLedger;
   private readonly ledgerPath: string;
   private readonly now: () => number;
   private readonly resolveRequester: (nodeId: string) => CoordinationRequesterResolution;
@@ -1362,7 +1362,21 @@ export class CoordinationAuthority {
   }
 
   private persist(): void {
-    atomicWriteFile0600(this.ledgerPath, `${JSON.stringify(this.ledger, null, 2)}\n`);
+    try {
+      atomicWriteFile0600(this.ledgerPath, `${JSON.stringify(this.ledger, null, 2)}\n`);
+    } catch (error) {
+      // A failed durable write must never leave an in-memory grant, cached
+      // success response or advanced fence that was not on disk. Reload the
+      // last durable ledger before surfacing the I/O failure; if the file is
+      // missing/corrupt we cannot safely reset anything and still fail closed.
+      try {
+        const durable = readJsonStateFile<CoordinationLedger>(this.ledgerPath, "authority ledger");
+        if (durable) this.ledger = durable;
+      } catch {
+        // Keep the original I/O error; the caller must treat persistence as failed.
+      }
+      throw error;
+    }
   }
 
   private recordEvent(type: string, actorNodeId: string | null, detail: Record<string, unknown>): void {

@@ -38,10 +38,44 @@ export function writeFile0600(file: string, data: string | Buffer): void {
   chmodBestEffort(file, 0o600);
 }
 
+/**
+ * Test-only persistence fault injection. Production callers never set these
+ * variables; a production process with them set is already under attacker
+ * control. It lets the durability suite simulate ENOSPC before and during an
+ * atomic temp+rename without a platform-specific filesystem or native module.
+ */
+function injectedWriteFault(file: string): "enospc" | "partial-write" | null {
+  const mode = process.env.USB_MESH_TEST_FAULT_WRITE;
+  if (!mode) return null;
+  const match = process.env.USB_MESH_TEST_FAULT_WRITE_MATCH;
+  if (match && !file.includes(match)) return null;
+  if (mode === "enospc") return "enospc";
+  if (mode === "partial-write") return "partial-write";
+  return null;
+}
+
+function enospcError(): NodeJS.ErrnoException {
+  const error = new Error("ENOSPC: no space left on device, write") as NodeJS.ErrnoException;
+  error.code = "ENOSPC";
+  return error;
+}
+
 export function atomicWriteFile0600(file: string, data: string | Buffer): void {
   const dir = path.dirname(file);
   ensureDir0700(dir);
   const tmp = `${file}.tmp`;
+  const fault = injectedWriteFault(file);
+  if (fault === "enospc") throw enospcError();
+  if (fault === "partial-write") {
+    // Simulate a torn temp write: the final file must remain the previous
+    // durable version, and the thrown ENOSPC must reach the caller.
+    try {
+      fs.writeFileSync(tmp, "{\"partial\":", { mode: 0o600 });
+    } catch {
+      // Best-effort fault artifact; the ENOSPC below is what the caller sees.
+    }
+    throw enospcError();
+  }
   const fd = fs.openSync(tmp, "w", 0o600);
   try {
     fs.writeFileSync(fd, data);

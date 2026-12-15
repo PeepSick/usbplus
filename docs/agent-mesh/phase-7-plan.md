@@ -154,7 +154,7 @@ the federation protocol/state-machine/failure/threat/compatibility/adversarial d
 Acceptance evidence: `scripts/check-federation-7.3.mjs` (61 checks at 7.3 time,
 now 76 after 7.4.1/7.4.2 additions; same-host loopback),
 `packages/mesh/tests/adversarial/federation-coordination.test.ts` (13 tests at 7.3
-time; the adversarial runner now requires 17 suites with 0 skips), and the evidence bundle under
+time; the adversarial runner now requires 18 suites with 0 skips), and the evidence bundle under
 `evidence/federation/2026-12-14-7.3/`. Distributed locks are explicitly advisory until a
 real resource adapter enforces the fence.
 
@@ -193,3 +193,9 @@ Release-gate verification script/checklist added; current verdict BLOCKED.
 Physical multi-machine evidence NOT_RUN, node-key rotation unimplemented,
 coordination metadata relay-readable and ENOSPC/soak absent. Final release still
 requires separate approval; Phase 8 not started.
+### Phase 7.4 durability/soak status (appended 2026-12-15)
+
+ENOSPC/torn-write tests and a soak harness are implemented. Authority persist
+failure now reloads the durable ledger and cannot return a successful grant.
+The required 1h then 24h soak runs are pending; test flake observations are
+recorded in the federation flaky register.

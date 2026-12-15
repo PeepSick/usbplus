@@ -201,3 +201,9 @@ risks. 7.4 is not started.
   evidence refs and secret-containing bundles.
 - 7.4.4 is preparation only: the physical multi-machine gate is NOT_RUN and no
   real evidence bundle exists yet.
+## Phase 7.4 durability suite (appended 2026-12-15)
+
+- 18th suite `federation-durability`: test-only ENOSPC/torn-write injection
+  around the authority ledger and replication origin; no false lock grant, no
+  cached successful response, no applied/unacknowledged batch, durable state
+  remains recoverable. The soak harness is separate (`scripts/run-federation-7.4-soak.mjs`).
