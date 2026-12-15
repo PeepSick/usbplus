@@ -619,6 +619,14 @@ describe("phase 7.4 node signing-key rotation record", () => {
       now: authorityNow, expectedWorkspaceId: WORKSPACE, expectedAuthorityNodeId: authorityGenesis.node_id,
       isOperatorAuthorized: operatorAuthorized,
     }).ok).toBe(false);
+    const legacyStyleRotated = { ...newDesignation };
+    delete (legacyStyleRotated as Record<string, unknown>).authority_genesis_public_key;
+    delete (legacyStyleRotated as Record<string, unknown>).authority_key_generation;
+    delete (legacyStyleRotated as Record<string, unknown>).authority_rotation_chain;
+    expect(verifyCoordinationAuthorityDesignation(legacyStyleRotated, {
+      now: authorityNow, expectedWorkspaceId: WORKSPACE, expectedAuthorityNodeId: authorityGenesis.node_id,
+      isOperatorAuthorized: operatorAuthorized,
+    }).ok).toBe(false);
     // Compromised-authority recovery is a separate path: a new authority node
     // identity at a higher operator-signed epoch (fresh ledger/checkpoint).
     const replacement = generateNodeIdentity();
@@ -859,6 +867,19 @@ describe("phase 7.4 node signing-key rotation record", () => {
     });
     writeCoordinationCheckpointConfig(root, checkpoint);
     const cli = path.resolve("packages/mesh/bin/usb-mesh.mjs");
+    const runtimeFile = path.join(root, "federation", "runtime.json");
+    fs.writeFileSync(runtimeFile, JSON.stringify({
+      schema: "usb-mesh-federation-runtime/v1", pid: process.pid, node_id: authority.node_id,
+      relay_url: null, connected: false, started_at: new Date(now).toISOString(),
+      updated_at: new Date(now).toISOString(), reconnect_attempts: 0,
+      last_error: null, session_id: null, tls_version: null,
+    }));
+    const blocked = spawnSync(process.execPath, [
+      cli, "federation", "authority", "rotate", "--root", root, "--json",
+    ], { encoding: "utf8" });
+    expect(blocked.status).not.toBe(0);
+    expect(`${blocked.stderr}\n${blocked.stdout}`).toContain("stop the authority federation daemon");
+    fs.rmSync(runtimeFile);
     const result = spawnSync(process.execPath, [
       cli, "federation", "authority", "rotate", "--root", root, "--reason", "authority-cli-test", "--json",
     ], { encoding: "utf8" });

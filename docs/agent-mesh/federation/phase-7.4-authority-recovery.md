@@ -154,17 +154,44 @@ this as a normal recovery: an explicit re-designation and fresh checkpoints are
 required, and any old grants must be considered invalid. The relay cannot
 reconstruct authority state.
 
-### 5.4 Re-designation / authority node replacement
+### 5.4 Normal authority signing-key rotation (same stable authority identity)
 
-1. Stop the old authority or fence it at the relay/network layer.
-2. Sign a new designation with a higher epoch and the new authority node key.
-3. Start the new authority with a fresh ledger for the workspace.
-4. Export a checkpoint for the new authority (sequence starts its own chain) and
-   install it, with the new designation, on every client.
+Use this only when the old authority key is not compromised. It preserves the
+authority node identity, ledger, fences, locks and tasks.
+
+1. Stop the authority daemon; `authority rotate` refuses while its runtime PID
+   is alive.
+2. On the authority node run `usb mesh federation authority rotate`. The command
+   generates a new key, dual-signs the stable-node-id rotation chain, signs a
+   higher-epoch designation with explicit previous epoch/node/key fields, and
+   writes the next checkpoint without breaking checkpoint sequence continuity.
+3. Start the authority on the new epoch. The durable ledger keeps all fences,
+   locks and tasks; cached responses and active grant tokens are re-signed with
+   the new authority key. Old private key material is discarded.
+4. Distribute the new designation and checkpoint to every client. Clients pin
+   the new epoch/checkpoint; old-authority-key responses/checkpoints and old
+   epochs are rejected. A stale live authority process fails closed via the
+   designation/current-epoch guard.
+
+### 5.5 Compromised authority / authority node replacement
+
+Use this separate procedure when the authority key or authority state is
+compromised. Do not treat it as normal rotation: the old authority node identity
+is revoked/replaced and a fresh ledger/checkpoint chain is required.
+
+1. Stop or fence the old authority at the relay/network layer and revoke its
+   node identity through the operator path.
+2. Create a new authority node identity and a fresh ledger for the workspace.
+3. Sign an operator replacement designation with a higher epoch, the new
+   authority node/key, and explicit previous-authority node/key transition
+   fields (the previous stable authority node id records the replacement).
+4. Export a fresh checkpoint for the new authority (sequence starts its own
+   chain) and install it, with the new designation, on every client.
 5. Clients with the old authority node/key require that checkpoint; they do not
-   carry fence high-water across authority namespaces.
+   carry fence high-water across authority namespaces. Old-authority state and
+   keys cannot produce accepted new-epoch objects.
 
-### 5.5 Local-only downgrade
+### 5.6 Local-only downgrade
 
 1. Ensure no other node relies on federated locks/tasks for this workspace, or
    revoke/unpair this node through the operator path.
