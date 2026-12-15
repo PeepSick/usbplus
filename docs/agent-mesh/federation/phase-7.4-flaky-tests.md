@@ -17,6 +17,7 @@ test unchanged and rely on a healthy CI rerun.
 | `scripts/check-mesh-6c.mjs` backlog ACK check | PR #106 docs commit CI on Ubuntu: `every backlog message is ACKed exactly once` failed once (4/5 ACKs); full rerun passed. | timing-sensitive poll/ACK observation under runner load; historical 6c/6d transient | no assertion weakened; rerun required; investigate in the adapter stability work. |
 | `scripts/check-mesh-6b.mjs` replay ACK check | PR #108 fresh CI on macOS: `the replayed message is ACKed exactly once` failed once; rerun passed. | timing-sensitive push-adapter ACK observation under runner load; historical 6b/6c transient | no assertion weakened; rerun required; investigate in the adapter stability work. |
 | macOS GitHub-hosted runner queue | PR #106 runs: one macOS cli job was canceled after 15 minutes queued with no runner (`runner_id: 0`); retry later ran and passed. | GitHub-hosted runner availability, not a repository test failure | rerun when a runner is available; do not treat a queued/canceled job as a code failure. |
+| `scripts/check-federation-7.1.mjs` raw-relay socket step | main `8a9c86c` CI after #112 merge: Ubuntu `timed out waiting for raw relay message` after 59 checks; pre-merge #112 Ubuntu CI passed on the same tree, and the failed job was rerun. | same fixed-wait/raw-socket harness timing race under runner load; no protocol refusal or daemon crash in the log | no assertion weakened; a fresh rerun is required for the merge commit. |
 
 ## Policy
 

@@ -114,6 +114,57 @@ driver derived from them) and collect:
 If a scenario needs a destructive action, use a disposable workspace/state
 root. Do not reuse production operator/node keys for qualification.
 
+### 3.1 Automated independent-host controller
+
+`scripts/run-federation-7.4-multimachine.mjs` drives
+`scripts/federation-qualification-agent.mjs` workers on the three hosts through
+a local (non-committed) host config. The controller verifies every checkout is
+the recorded `expected_commit`, builds the mesh/relay packages on each host,
+starts the real WSS relay, initializes fresh state, pairs through the relay,
+distributes the operator designation/checkpoint, runs all eight required
+scenarios, and writes an evidence bundle with checksums. The authority/node
+protocol handlers run in the long-lived worker processes using the production
+federation runtime; the relay is a real WSS process on the Linux host. The test
+worker is placed untracked beside each checked-out release-candidate commit so
+the protocol code under test remains exactly that commit.
+
+Example host config (local, contains no private key material):
+
+```json
+{
+  "workspace": "ws_01J0000000000000000000000C",
+  "run_id": "20261215",
+  "expected_commit": "<final release-candidate git sha>",
+  "relay": {
+    "kind": "ssh", "host": "linux",
+    "publicHost": "<vps-public-ip>", "bindHost": "<vps-public-ip>", "port": 443,
+    "certificate": "<controller-local CA cert>",
+    "certPath": "<remote relay cert>", "keyPath": "<remote relay key>",
+    "stateDir": "<remote run state>/relay"
+  },
+  "roles": { "windows": "win", "macos": "mac", "linux": "linux", "e2e": "win", "bootstrap": "mac" },
+  "hosts": {
+    "win":  { "kind": "local", "repoPath": "C:\\\\worktree", "nodePath": "C:\\\\Program Files\\\\nodejs\\\\node.exe", "stateBase": "C:\\\\qual-state", "address": "192.168.1.246" },
+    "mac":  { "kind": "ssh", "target": "user@mac", "sshKey": "C:\\\\Users\\\\...\\\\.ssh\\\\id_ed25519", "repoPath": "/Users/user/repo", "nodePath": "/Users/user/node/bin/node", "stateBase": "/Users/user/qual-state" },
+    "linux": { "kind": "ssh", "target": "vps", "repoPath": "/tmp/qualified-repo", "nodePath": "node", "stateBase": "/tmp/qual-state" }
+  }
+}
+```
+
+Run:
+
+```bash
+node scripts/run-federation-7.4-multimachine.mjs --config <local-hosts.json> \
+  --out evidence/federation/<date>-7.4-multimachine
+```
+
+The controller refuses port conflicts (without changing firewall/TLS/convenience
+services), refuses non-`wss://` relay URLs, fails a scenario on the first
+unmet assertion, and only writes a passing `evidence.json`/`checksums.json`
+bundle when `validateFederationQualification` returns PASS. `--setup-only`
+runs preflight/attestation/pairing/designation setup for a smoke test.
+`--skip-build` is only for a previously built checkout.
+
 ## 4. Evidence bundle format
 
 ```json
@@ -178,12 +229,15 @@ The validator returns PASS only when:
 
 ## 5. Current status
 
-**Host access is now available; the full qualification bundle is still NOT RUN.**
-The Windows PC, Mac Mini (SSH/Remote Login, Node 24.22.2 and repository clone
-prepared with explicit approval) and Linux VPS were attested as three distinct
-hosts; a real three-host concurrent-lock smoke was observed through a temporary
-WSS relay. Host attestations and the smoke are inputs only, not a qualification
-bundle or gate PASS.
+**The full qualification bundle is still NOT RUN; Mac access is currently
+unavailable.** The Windows PC, Mac Mini (SSH/Remote Login, Node 24.22.2 and
+repository clone prepared with explicit approval) and Linux VPS were attested as
+three distinct hosts; a real three-host concurrent-lock smoke was observed
+through a temporary WSS relay. After the A merge the Mac became unreachable
+(ping/SSH timeout) and the user reported it temporarily unavailable. The Windows
+and Linux checkouts at `8a9c86c` and the automated harness are prepared; the
+three-host run waits on Mac access. Host attestations and the smoke are inputs
+only, not a qualification bundle or gate PASS.
 
 The remaining required action is to execute all eight scenario rows above on the
 Windows, Mac Mini and Linux VPS against the **same final release-candidate
