@@ -1197,11 +1197,12 @@ export class MeshRelay {
       return;
     }
     for (const target of targets) this.send(target, message);
+    // Routing-only metadata: the relay does not need to persist or log the
+    // action or any resource/task payload it merely forwards in memory.
     this.log({
       ts: isoNow(now),
       event: "relay.coordination.request.forwarded",
       request_id: requestId,
-      action: asString(request, "action"),
       from_node_id: requester,
       authority_node_id: authority,
     });

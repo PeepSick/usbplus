@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate; durability/soak work appended; real multi-machine gate NOT RUN, release gate BLOCKED).** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate; durability/soak and coordination metadata work appended; real multi-machine gate NOT RUN, release gate BLOCKED).** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.6 plus durability/soak appended).** The normative text above is unchanged.
+**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.6 plus durability/soak and coordination metadata work appended).** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -101,7 +101,7 @@ Phase 7.4 is not started.
 - **Operator identity is separate from the node key.** `federation init` (or
   `federation operator-init`) creates `<state>/federation/operator.key`
   (`usb-mesh-operator:<base32>`), which signs membership-affecting actions. It is owner-only:
-  POSIX 0600 / Windows `icacls`-verified ACL (see `protocol.md` �10.6).
+  POSIX 0600 / Windows `icacls`-verified ACL (see `protocol.md` §10.6).
 - **`distrust` ? `revoke`.** `federation distrust <node>` is local-only (no frame, peer
   membership untouched). `federation revoke <node>` is federation-wide and requires an operator
   signature over `{workspace_id, target_node_id, action:"revoke", generation, issued_at,
@@ -290,3 +290,13 @@ authority ledger/coordinator and two clients alive and measures latency, RSS,
 disk, queue, replica growth and controlled restart/partition behavior. The
 required 1h and 24h soak runs are **not completed yet**; the gate stays BLOCKED.
 See [phase-7.4-durability.md](phase-7.4-durability.md).
+
+## 7.4 hardening — coordination metadata (appended 2026-12-15)
+
+Coordination metadata inventory and relay log/state minimization are recorded in
+[phase-7.4-coordination-metadata.md](phase-7.4-coordination-metadata.md): the
+relay no longer logs `action` or any payload, does not persist coordination
+frames, and a 7.3 sentinel check proves task description content is absent from
+relay logs/state. **Residual blocker remains:** the relay process can still
+read sensitive coordination payload/result fields in memory until a
+coordination E2E envelope is implemented. The release gate stays BLOCKED.

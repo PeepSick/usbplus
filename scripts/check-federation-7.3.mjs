@@ -37,6 +37,7 @@ const tlsDir = path.join(pkg, "tests", "fixtures", "tls");
 const certPath = path.join(tlsDir, "relay.test.crt.pem");
 const keyPath = path.join(tlsDir, "relay.test.key.pem");
 const WORKSPACE = "ws_01J0000000000000000000000C";
+const COORDINATION_METADATA_SENTINEL = "COORD-METADATA-SENTINEL-7.4-C";
 const EXIT_IF_FAILED = process.env.USB_MESH_7_3_EXIT === "1";
 
 const failures = [];
@@ -790,7 +791,12 @@ async function main() {
   const afterRelease = await coordinatorC.acquireLock({ resource: liveResource, mode: "WRITE", agentId: "agent-c", leaseMs: 15_000 });
   check("node C acquires after release with a higher fence", afterRelease.lock.fence === live.lock.fence + 1);
 
-  const createdLive = await coordinatorB.createTask({ title: "distributed task", requiredCapability: "repo-write", agentId: "agent-b" });
+  const createdLive = await coordinatorB.createTask({
+    title: "distributed task",
+    description: COORDINATION_METADATA_SENTINEL,
+    requiredCapability: "repo-write",
+    agentId: "agent-b",
+  });
   const taskLiveId = createdLive.task.task_id;
   const assignedLive = await coordinatorB.assignTask({
     taskId: taskLiveId, assigneeNodeId: infoC.node_id, assigneeAgentId: "agent-c", expectedVersion: createdLive.task.version,
@@ -1001,6 +1007,17 @@ async function main() {
   const combinedLogs = artifacts.children.map((child) => child.stdoutText).join("\n");
   check("logs and status contain no private keys or operator/key tokens",
     !combinedLogs.includes("PRIVATE KEY") && !JSON.stringify(status(nodeA)).includes("PRIVATE KEY"));
+
+  // 7.4 C metadata minimization: the relay routes coordination frames in memory
+  // but must not log/persist their task/resource payload. The frame itself is
+  // still relay-readable until a coordination E2E envelope exists (residual).
+  const relayLogs = artifacts.relays.map((entry) => entry.child.stdoutText).join("\n");
+  const relayStateText = artifacts.relays.map((entry) => {
+    try { return fs.readFileSync(path.join(entry.stateDir, "relay.json"), "utf8"); } catch { return ""; }
+  }).join("\n");
+  check("relay logs and durable state contain no coordination task payload sentinel",
+    !relayLogs.includes(COORDINATION_METADATA_SENTINEL)
+      && !relayStateText.includes(COORDINATION_METADATA_SENTINEL));
 
   await coordinatorB.close();
   await coordinatorC.close();
