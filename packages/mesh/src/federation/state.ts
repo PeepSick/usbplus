@@ -19,6 +19,7 @@ import {
   FEDERATION_FRESHNESS_MAX_AGE_MS,
   FEDERATION_STATE_SCHEMA,
   type FederationErrorCode,
+  type NodeKeyRotation,
   type OperatorScope,
   type OperatorSignature,
 } from "./protocol.js";
@@ -37,6 +38,11 @@ export interface FederationPeerRecord {
   updated_at: string;
   pairing_token_hash: string;
   last_seen_at: string | null;
+  /** Stable-id signing-key rotation state learned from the relay/peer chain. */
+  genesis_public_key?: string;
+  key_generation?: number;
+  key_id?: string;
+  rotation_chain?: NodeKeyRotation[];
 }
 
 export interface FederationRevocationRecord {
@@ -90,6 +96,10 @@ export interface FederationPairingTokenRecord {
   /** Present for INBOUND requests: the requester operator that authorized it. */
   operator_id: string | null;
   operator_public_key: string | null;
+  /** Present for INBOUND requests from a rotated node. */
+  requester_genesis_public_key?: string | null;
+  requester_key_generation?: number | null;
+  requester_rotation_chain?: NodeKeyRotation[];
 }
 
 export interface StoredRelayRevocation {
@@ -389,6 +399,10 @@ export function upsertPeer(state: FederationStateFile, peer: FederationPeerRecor
     existing.updated_at = peer.updated_at;
     existing.last_seen_at = peer.last_seen_at ?? existing.last_seen_at;
     existing.state = "PAIRED";
+    if (peer.genesis_public_key !== undefined) existing.genesis_public_key = peer.genesis_public_key;
+    if (peer.key_generation !== undefined) existing.key_generation = peer.key_generation;
+    if (peer.key_id !== undefined) existing.key_id = peer.key_id;
+    if (peer.rotation_chain !== undefined) existing.rotation_chain = peer.rotation_chain;
   } else {
     state.peers.push(peer);
   }

@@ -51,8 +51,14 @@ import {
 } from "./protocol.js";
 import { loadOrCreateRelayIdentity, nodeIdFromPublicKeyB64, relayPublicKeyFromB64, type RelayIdentity } from "./identity.js";
 import { verifyOperatorScopeSignature, verifyPairingOperatorSignature } from "./operator.js";
-import { RelayStateStore, type RelayQueuedBatch } from "./state.js";
+import { RelayStateStore, type RelayNodeKeyRecord, type RelayQueuedBatch } from "./state.js";
 import { revocationDigest } from "./protocol.js";
+import {
+  relayKeyRotationAcceptedKeys,
+  relayKeyRotationRecordHash,
+  verifyRelayKeyRotationChain,
+  type RelayNodeKeyRotation,
+} from "./rotation.js";
 
 export interface MeshRelayOptions {
   port?: number;
@@ -476,20 +482,72 @@ export class MeshRelay {
       this.closeWithError(conn, "relay.node_id_mismatch", "node_id is not usb-mesh-node:<base32>", 1008);
       return;
     }
-    let derived: { node_id: string };
-    try {
-      const raw = Buffer.from(publicKey, "base64url");
-      if (raw.length !== 32) throw new Error("public key is not 32 bytes");
-      derived = {
-        node_id: `usb-mesh-node:${this.base32OfSha256(raw)}`,
-      };
-    } catch {
+    const rawPublic = Buffer.from(publicKey, "base64url");
+    if (rawPublic.length !== 32) {
       this.closeWithError(conn, "relay.invalid_message", "node public key is invalid", 1008);
       return;
     }
-    if (derived.node_id !== nodeId) {
-      this.closeWithError(conn, "relay.node_id_mismatch", "node_id does not derive from the presented key", 1008);
-      return;
+    const hasRotationFields = message.rotation_chain !== undefined
+      || message.genesis_public_key !== undefined || message.key_generation !== undefined;
+    let keyInfo: {
+      genesis_public_key: string;
+      key_generation: number;
+      key_id: string;
+      public_key: string;
+      rotation_chain: RelayNodeKeyRotation[];
+      chain_head_hash: string | null;
+    };
+    if (hasRotationFields) {
+      const genesis = asString(message, "genesis_public_key");
+      const generation = message.key_generation;
+      const rotationChain = message.rotation_chain;
+      if (!genesis || !Number.isSafeInteger(generation) || (generation as number) < 0
+        || !Array.isArray(rotationChain) || rotationChain.length !== generation) {
+        this.closeWithError(conn, "relay.key_rotation_invalid", "node.hello rotation fields are missing or inconsistent", 1008);
+        return;
+      }
+      if (!workspaceId) {
+        this.closeWithError(conn, "relay.key_rotation_invalid", "a rotated node.hello requires a workspace", 1008);
+        return;
+      }
+      const verified = verifyRelayKeyRotationChain(rotationChain, {
+        genesisPublicKey: genesis,
+        expectedNodeId: nodeId,
+        expectedWorkspaceId: workspaceId,
+        isOperatorAuthorized: this.state.hasAnyOperatorKey(workspaceId)
+          ? (operatorPublicKey) => this.state.isOperatorAuthorized(workspaceId, operatorPublicKey)
+          : undefined,
+      });
+      if (!verified.ok) {
+        this.closeWithError(conn, verified.code ?? "relay.key_rotation_invalid", verified.detail, 1008);
+        return;
+      }
+      if (verified.current_public_key !== publicKey || verified.current_key_id === null) {
+        this.closeWithError(conn, "relay.key_rotation_invalid", "node.hello public key is not the verified chain head", 1008);
+        return;
+      }
+      keyInfo = {
+        genesis_public_key: genesis,
+        key_generation: generation as number,
+        key_id: verified.current_key_id,
+        public_key: publicKey,
+        rotation_chain: verified.rotation_chain,
+        chain_head_hash: verified.chain_head_hash,
+      };
+    } else {
+      const derivedNodeId = `usb-mesh-node:${this.base32OfSha256(rawPublic)}`;
+      if (derivedNodeId !== nodeId) {
+        this.closeWithError(conn, "relay.node_id_mismatch", "node_id does not derive from the presented key", 1008);
+        return;
+      }
+      keyInfo = {
+        genesis_public_key: publicKey,
+        key_generation: 0,
+        key_id: `ed25519:${this.base32OfSha256(rawPublic)}`,
+        public_key: publicKey,
+        rotation_chain: [],
+        chain_head_hash: null,
+      };
     }
     const payload = {
       type: "node.hello",
@@ -501,10 +559,64 @@ export class MeshRelay {
       relay_nonce: relayNonce,
       issued_at: issuedAt,
       capabilities,
+      ...(hasRotationFields ? {
+        genesis_public_key: keyInfo.genesis_public_key,
+        key_generation: keyInfo.key_generation,
+        rotation_chain: keyInfo.rotation_chain,
+      } : {}),
     };
     if (!verifyPayload(payload, signature, relayPublicKeyFromB64(publicKey))) {
       this.closeWithError(conn, "relay.signature_invalid", "node.hello signature is invalid", 1008);
       return;
+    }
+    let keyUpdated = false;
+    if (workspaceId) {
+      const stored = this.state.getNodeKey(workspaceId, nodeId);
+      if (stored) {
+        if (keyInfo.key_generation < stored.generation) {
+          this.closeWithError(conn, "relay.key_rotation_stale", "node.hello key generation is below the relay high-water mark", 1008);
+          return;
+        }
+        if (keyInfo.genesis_public_key !== stored.genesis_public_key) {
+          this.closeWithError(conn, "relay.key_rotation_fork", "node.hello genesis key changed", 1008);
+          return;
+        }
+        if (keyInfo.key_generation === stored.generation) {
+          if (keyInfo.public_key !== stored.public_key || keyInfo.chain_head_hash !== stored.chain_head_hash) {
+            this.closeWithError(conn, "relay.key_rotation_fork", "node.hello forks the stored key chain at this generation", 1008);
+            return;
+          }
+        } else {
+          if (stored.generation > 0) {
+            const prefixHead = keyInfo.rotation_chain[stored.generation - 1];
+            if (!prefixHead || relayKeyRotationRecordHash(prefixHead) !== stored.chain_head_hash) {
+              this.closeWithError(conn, "relay.key_rotation_fork", "node.hello does not extend the stored key chain", 1008);
+              return;
+            }
+          } else if (keyInfo.genesis_public_key !== stored.public_key) {
+            this.closeWithError(conn, "relay.key_rotation_fork", "node.hello does not extend the stored unrotated key", 1008);
+            return;
+          }
+        }
+      }
+      const generationChanged = !stored || stored.generation !== keyInfo.key_generation
+        || stored.chain_head_hash !== keyInfo.chain_head_hash
+        || stored.public_key !== keyInfo.public_key;
+      if (generationChanged) {
+        const record: RelayNodeKeyRecord = {
+          workspace_id: workspaceId,
+          node_id: nodeId,
+          genesis_public_key: keyInfo.genesis_public_key,
+          generation: keyInfo.key_generation,
+          key_id: keyInfo.key_id,
+          public_key: keyInfo.public_key,
+          chain_head_hash: keyInfo.chain_head_hash,
+          rotation_chain: keyInfo.rotation_chain,
+          updated_at: new Date(now).toISOString(),
+        };
+        this.state.recordNodeKey(record);
+        keyUpdated = true;
+      }
     }
     const replayKey = `${nodeId}|${nonce}`;
     if (this.seenHelloNonces.has(replayKey)) {
@@ -559,7 +671,45 @@ export class MeshRelay {
       session: conn.sessionId,
       tls: conn.tlsVersion,
     });
+    this.sendPeerRotations(conn);
+    if (keyUpdated && workspaceId) this.broadcastNodeRotation(workspaceId, nodeId);
     this.flushQueue(conn);
+  }
+
+  /** Transport the latest signed key chains for paired peers before queued batches. */
+  private sendPeerRotations(conn: Conn): void {
+    if (!conn.nodeId || !conn.workspaceId) return;
+    for (const pairing of this.state.pairingsFor(conn.nodeId)) {
+      if (pairing.workspace_id !== conn.workspaceId) continue;
+      const peer = pairing.node_a === conn.nodeId ? pairing.node_b : pairing.node_a;
+      const key = this.state.getNodeKey(conn.workspaceId, peer);
+      if (key && key.rotation_chain.length > 0) this.sendKeyRotation(conn, key);
+    }
+  }
+
+  private broadcastNodeRotation(workspaceId: string, nodeId: string): void {
+    const key = this.state.getNodeKey(workspaceId, nodeId);
+    if (!key || key.rotation_chain.length === 0) return;
+    for (const [peerId, connections] of this.registry) {
+      if (peerId === nodeId) continue;
+      if (!this.state.isPaired(workspaceId, nodeId, peerId)) continue;
+      for (const conn of connections) {
+        if (conn.workspaceId !== workspaceId) continue;
+        this.sendKeyRotation(conn, key);
+      }
+    }
+  }
+
+  private sendKeyRotation(conn: Conn, key: RelayNodeKeyRecord): void {
+    this.send(conn, {
+      type: "key.rotate",
+      protocol_version: FEDERATION_PROTOCOL_VERSION,
+      node_id: key.node_id,
+      workspace_id: key.workspace_id,
+      genesis_public_key: key.genesis_public_key,
+      key_generation: key.generation,
+      rotation_chain: key.rotation_chain,
+    });
   }
 
   /** Deliver durable offline batches to a reconnected authenticated node. */
@@ -707,6 +857,9 @@ export class MeshRelay {
       this.sendError(conn, "relay.operator_signature_required", "pair.request must carry an operator authorization");
       return;
     }
+    const requesterHasRotation = message.requester_rotation_chain !== undefined
+      || message.requester_genesis_public_key !== undefined
+      || message.requester_key_generation !== undefined;
     const signedBody = {
       workspace_id: workspaceId,
       requester_node_id: requester,
@@ -719,13 +872,46 @@ export class MeshRelay {
       operator_id: operatorId,
       operator_public_key: operatorPublicKey,
       operator_signature: operatorSignature,
+      ...(requesterHasRotation ? {
+        requester_genesis_public_key: message.requester_genesis_public_key,
+        requester_key_generation: message.requester_key_generation,
+        requester_rotation_chain: message.requester_rotation_chain,
+      } : {}),
     };
-    if (!this.verifyNodeFrame(
-      { type: "pair.request", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
-      signature,
-      requesterPublicKey,
-      requester,
-    )) {
+    let requesterSignerVerified = false;
+    if (requesterHasRotation) {
+      const generation = message.requester_key_generation;
+      const chain = message.requester_rotation_chain;
+      if (typeof message.requester_genesis_public_key !== "string" || !Number.isSafeInteger(generation)
+        || (generation as number) < 0 || !Array.isArray(chain) || chain.length !== generation) {
+        this.sendError(conn, "relay.key_rotation_invalid", "pair.request rotation fields are missing or inconsistent");
+        return;
+      }
+      const verified = verifyRelayKeyRotationChain(chain, {
+        genesisPublicKey: message.requester_genesis_public_key,
+        expectedNodeId: requester,
+        expectedWorkspaceId: workspaceId,
+        isOperatorAuthorized: (key) => key === operatorPublicKey,
+      });
+      if (!verified.ok || verified.current_public_key !== requesterPublicKey
+        || verified.generation !== generation) {
+        this.sendError(conn, verified.code ?? "relay.key_rotation_invalid", verified.detail);
+        return;
+      }
+      requesterSignerVerified = verifyPayload(
+        { type: "pair.request", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
+        signature,
+        relayPublicKeyFromB64(requesterPublicKey),
+      );
+    } else {
+      requesterSignerVerified = this.verifyNodeFrame(
+        { type: "pair.request", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
+        signature,
+        requesterPublicKey,
+        requester,
+      );
+    }
+    if (!requesterSignerVerified) {
       this.sendError(conn, "relay.signature_invalid", "pair.request node signature is invalid");
       return;
     }
@@ -826,6 +1012,9 @@ export class MeshRelay {
       this.sendError(conn, "relay.operator_signature_required", "pair.approve must carry an operator authorization");
       return;
     }
+    const approverHasRotation = message.approver_rotation_chain !== undefined
+      || message.approver_genesis_public_key !== undefined
+      || message.approver_key_generation !== undefined;
     const signedBody = {
       workspace_id: workspaceId,
       requester_node_id: requester,
@@ -839,13 +1028,46 @@ export class MeshRelay {
       operator_id: operatorId,
       operator_public_key: operatorPublicKey,
       operator_signature: operatorSignature,
+      ...(approverHasRotation ? {
+        approver_genesis_public_key: message.approver_genesis_public_key,
+        approver_key_generation: message.approver_key_generation,
+        approver_rotation_chain: message.approver_rotation_chain,
+      } : {}),
     };
-    if (!this.verifyNodeFrame(
-      { type: "pair.approve", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
-      approvalSignature,
-      approverPublicKey,
-      target,
-    )) {
+    let approverSignerVerified = false;
+    if (approverHasRotation) {
+      const generation = message.approver_key_generation;
+      const chain = message.approver_rotation_chain;
+      if (typeof message.approver_genesis_public_key !== "string" || !Number.isSafeInteger(generation)
+        || (generation as number) < 0 || !Array.isArray(chain) || chain.length !== generation) {
+        this.sendError(conn, "relay.key_rotation_invalid", "pair.approve rotation fields are missing or inconsistent");
+        return;
+      }
+      const verified = verifyRelayKeyRotationChain(chain, {
+        genesisPublicKey: message.approver_genesis_public_key,
+        expectedNodeId: target,
+        expectedWorkspaceId: workspaceId,
+        isOperatorAuthorized: (key) => key === operatorPublicKey,
+      });
+      if (!verified.ok || verified.current_public_key !== approverPublicKey
+        || verified.generation !== generation) {
+        this.sendError(conn, verified.code ?? "relay.key_rotation_invalid", verified.detail);
+        return;
+      }
+      approverSignerVerified = verifyPayload(
+        { type: "pair.approve", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
+        approvalSignature,
+        relayPublicKeyFromB64(approverPublicKey),
+      );
+    } else {
+      approverSignerVerified = this.verifyNodeFrame(
+        { type: "pair.approve", protocol_version: FEDERATION_PROTOCOL_VERSION, ...signedBody },
+        approvalSignature,
+        approverPublicKey,
+        target,
+      );
+    }
+    if (!approverSignerVerified) {
       this.sendError(conn, "relay.signature_invalid", "pair.approve node signature is invalid");
       return;
     }
@@ -972,8 +1194,24 @@ export class MeshRelay {
     // Step 1: the authenticated node's own signature over the whole revocation
     // (including the operator fields). This proves *who sent it*, never authority.
     try {
-      if (nodeIdFromPublicKeyB64(byPublicKey) !== by) {
-        this.sendError(conn, "relay.not_addressed", "federation.revoke signer key does not match by_node_id");
+      const stored = this.state.getNodeKey(workspaceId, by);
+      let signerAccepted = false;
+      if (stored) {
+        const chain = verifyRelayKeyRotationChain(stored.rotation_chain, {
+          genesisPublicKey: stored.genesis_public_key,
+          expectedNodeId: by,
+          expectedWorkspaceId: workspaceId,
+        });
+        if (!chain.ok) {
+          this.sendError(conn, "relay.key_rotation_invalid", chain.detail);
+          return;
+        }
+        signerAccepted = relayKeyRotationAcceptedKeys(chain, now).some((key) => key.public_key === byPublicKey);
+      } else {
+        signerAccepted = nodeIdFromPublicKeyB64(byPublicKey) === by;
+      }
+      if (!signerAccepted) {
+        this.sendError(conn, "relay.not_addressed", "federation.revoke signer key is not the node's current or grace key");
         return;
       }
       const payload = {

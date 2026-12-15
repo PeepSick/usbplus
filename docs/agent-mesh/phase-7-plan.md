@@ -154,7 +154,7 @@ the federation protocol/state-machine/failure/threat/compatibility/adversarial d
 Acceptance evidence: `scripts/check-federation-7.3.mjs` (61 checks at 7.3 time,
 now 76 after 7.4.1/7.4.2 additions; same-host loopback),
 `packages/mesh/tests/adversarial/federation-coordination.test.ts` (13 tests at 7.3
-time; the adversarial runner now requires 18 suites with 0 skips), and the evidence bundle under
+time; the adversarial runner now requires 19 suites with 0 skips), and the evidence bundle under
 `evidence/federation/2026-12-14-7.3/`. Distributed locks are explicitly advisory until a
 real resource adapter enforces the fence.
 
@@ -190,8 +190,9 @@ multi-machine evidence remain outstanding.
 ### Phase 7.4.6 status (appended 2026-12-14)
 
 Release-gate verification script/checklist added; current verdict BLOCKED.
-Physical multi-machine evidence NOT_RUN, node-key rotation unimplemented,
-coordination metadata relay-readable and ENOSPC/soak absent. Final release still
+Physical multi-machine evidence NOT_RUN, node-key/authority rotation implemented
+in draft PR #112 but pending final qualification, coordination metadata
+relay-readable and final-commit soak evidence incomplete. Final release still
 requires separate approval; Phase 8 not started.
 ### Phase 7.4 durability/soak status (appended 2026-12-15)
 
@@ -206,3 +207,11 @@ Relay-visible metadata is inventoried; relay logs/state no longer include
 action/payload data and a 7.3 sentinel check covers task-description leakage.
 Full confidentiality from the relay process remains open (no coordination E2E
 envelope); threat-model residual is documented and gate remains BLOCKED.
+
+### Phase 7.4 A node-key and authority rotation status (appended 2026-12-15)
+
+Stable-node-id rotation is implemented across key files, relay high-water,
+pairing, batches/receipts/coordination/revocation, E2E, CLI and chain-aware
+authority designation/checkpoint/response verification with operator-signed
+epoch rotation and fence/token preservation. Real multi-host authority restart/
+partition and mixed-version qualification remain open; gate remains BLOCKED.

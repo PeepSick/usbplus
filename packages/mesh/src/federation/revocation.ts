@@ -18,6 +18,7 @@ import {
   FEDERATION_PROTOCOL_VERSION,
   FEDERATION_WORKSPACE_RE,
   type FederationErrorCode,
+  type FederationKeyring,
   type FederationRevokeMessage,
   type FederationUnpairMessage,
   type OperatorScope,
@@ -139,6 +140,8 @@ export function verifyRevocationRecord(options: {
   minGeneration?: number;
   /** Pinned-operator decision; when omitted the caller must check the result. */
   isOperatorAuthorized?: (operatorPublicKey: string, workspaceId: string) => boolean;
+  /** Authorized signer keys from a verified stable-id rotation chain. */
+  signerKeyring?: FederationKeyring | null;
 }): { ok: true; operator_id: string; operator_public_key: string } | { ok: false; code: FederationErrorCode; detail: string } {
   const record = options.revocation;
   const now = options.now ?? Date.now();
@@ -159,16 +162,28 @@ export function verifyRevocationRecord(options: {
   if (!Number.isFinite(revokedAt)) return { ok: false, code: "federation_invalid_message", detail: "revocation timestamp is invalid" };
   if (now - revokedAt > maxAgeMs) return { ok: false, code: "federation_revocation_unverified", detail: "revocation is too old" };
   if (revokedAt - now > 120_000) return { ok: false, code: "federation_invalid_message", detail: "revocation timestamp is in the future" };
-  let derived: { node_id: string };
-  try {
-    derived = nodeIdFromPublicKeyB64(record.by_public_key);
-  } catch {
-    return { ok: false, code: "federation_node_key_invalid", detail: "revocation signer key is invalid" };
+  let signingKey = record.by_public_key;
+  if (options.signerKeyring) {
+    if (options.signerKeyring.node_id !== record.by_node_id) {
+      return { ok: false, code: "federation_signature_invalid", detail: "revocation keyring is for another node" };
+    }
+    const key = options.signerKeyring.keys.find((entry) => entry.public_key === record.by_public_key);
+    if (!key) {
+      return { ok: false, code: "federation_key_retired", detail: "revocation signer key is unknown or retired" };
+    }
+    signingKey = key.public_key;
+  } else {
+    let derived: { node_id: string };
+    try {
+      derived = nodeIdFromPublicKeyB64(record.by_public_key);
+    } catch {
+      return { ok: false, code: "federation_node_key_invalid", detail: "revocation signer key is invalid" };
+    }
+    if (derived.node_id !== record.by_node_id) {
+      return { ok: false, code: "federation_not_paired", detail: "revocation signer key does not match by_node_id" };
+    }
   }
-  if (derived.node_id !== record.by_node_id) {
-    return { ok: false, code: "federation_not_paired", detail: "revocation signer key does not match by_node_id" };
-  }
-  if (!verifyNodePayload(revocationPayload(revocationRecordToSigned(record)), record.signature.value, record.by_public_key)) {
+  if (!verifyNodePayload(revocationPayload(revocationRecordToSigned(record)), record.signature.value, signingKey)) {
     return { ok: false, code: "federation_signature_invalid", detail: "revocation signature is invalid" };
   }
   // A node key is necessary but never sufficient: the *operator* key must

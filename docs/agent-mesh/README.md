@@ -160,3 +160,13 @@ now includes a payload-secret sentinel check). Sensitive coordination frames
 remain relay-readable in memory; no coordination E2E envelope exists yet. See
 [federation/phase-7.4-coordination-metadata.md](federation/phase-7.4-coordination-metadata.md).
 Release gate remains BLOCKED.
+
+## Phase 7.4 A — node-key and authority rotation (appended 2026-12-15)
+
+Stable-node-id rotation now spans key files, relay high-water/`key.rotate`,
+rotated pairing, chain-aware batches/receipts/coordination/revocation, E2E
+compatibility, the rotate-node CLI, and chain-aware authority designation/
+checkpoint/response verification with operator-signed epoch rotation and
+fence/token preservation. Multi-host authority restart/partition and
+mixed-version qualification remain open; the release gate stays BLOCKED. See
+[federation/phase-7.4-node-key-rotation.md](federation/phase-7.4-node-key-rotation.md).

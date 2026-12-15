@@ -276,9 +276,10 @@ still NOT_RUN.
 
 Release-gate verification is added as a local runner and checklist. Current
 verdict is **BLOCKED** and final release is **NOT approved**: physical
-multi-machine evidence is NOT_RUN, node-key rotation is unimplemented,
-coordination metadata is relay-readable, and ENOSPC/soak validation is missing.
-A separate human release approval is always required. See
+multi-machine evidence is NOT_RUN, node-key/authority rotation is implemented
+in draft PR #112 but still requires final qualification, coordination metadata
+is relay-readable, and final-commit soak validation is incomplete. A separate
+human release approval is always required. See
 [phase-7.4-release-gate.md](phase-7.4-release-gate.md).
 ## 7.4 hardening — durability and soak (appended 2026-12-15)
 
@@ -300,3 +301,14 @@ frames, and a 7.3 sentinel check proves task description content is absent from
 relay logs/state. **Residual blocker remains:** the relay process can still
 read sensitive coordination payload/result fields in memory until a
 coordination E2E envelope is implemented. The release gate stays BLOCKED.
+
+## 7.4 hardening — node-key and authority rotation (appended 2026-12-15)
+
+Stable-node-id key rotation is implemented end-to-end on loopback: key files,
+relay high-water/`key.rotate`, rotated pairing, chain-aware batches, receipts,
+coordination and revocation, E2E compatibility, rotate-node CLI, and
+operator-signed authority epoch rotation with checkpoint-chain continuity,
+fence/token preservation and a stale-process fail-closed guard. Compromised
+authority replacement remains a separate procedure. Real multi-host authority
+restart/partition and mixed-version qualification remain open; the gate stays
+BLOCKED. See [phase-7.4-node-key-rotation.md](phase-7.4-node-key-rotation.md).

@@ -26,3 +26,8 @@ test unchanged and rely on a healthy CI rerun.
   run does not erase the register entry.
 - If a test is timing-sensitive, the fix is an explicit condition wait or a
   process/job isolation change; a fixed sleep extension alone is avoided.
+
+| `scripts/check-federation-7.2.mjs` nodeB connected wait | A branch relay-key-registry run: `timed out waiting for nodeB connected (last: null)` after 39 checks; rerun alone 49/49 | likely child-process scheduling/daemon startup timeout under parallel load; no protocol refusal/crash in the log | no assertion weakened; rerun and investigate if it repeats. |
+| `scripts/check-federation-7.3.mjs` post-check process exit | A branch run: all 76 checks printed, process exited -1073740791 before the final summary; rerun alone 76/76 and summary printed | Windows child-process/cleanup crash suspected; all checks had already passed | no assertion weakened; rerun clean. |
+
+| `recovery.test.ts` worker crash during adversarial run | A branch run: file status failed with empty message, its 3 tests pending, runner `INCOMPLETE` (124 total, 121 passed, 3 pending); rerun alone 124/124 PASS | likely Vitest worker/daemon startup flake on Windows (same class as earlier queue timeouts), not a protocol failure; no assertion changed | rerun clean; do not treat pending as pass. |

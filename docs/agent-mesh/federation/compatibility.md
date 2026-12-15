@@ -83,8 +83,10 @@ of unknown fields that could change meaning; unknown critical fields → refuse.
 - No new npm dependency: node:crypto (Ed25519, X25519, HKDF-SHA256, AES-256-GCM) and the
   existing `ws` transport only. Local-only mode (federation not initialized) is unchanged.
 - Unknown batch protocol versions are refused (`federation_version_unsupported`). No mixed
-  version batch translation is claimed. Node-key rotation, lock/task federation and 7.4
-  hardening remain future work; 7.3 is implemented in its own authority model (7.4 not started).
+  version batch translation is claimed. Node-key and authority rotation are implemented as
+  compatible v1 extensions with fail-closed mixed-version behavior; lock/task federation and
+  7.4 hardening are implemented in their own models. Multi-host mixed-version qualification
+  remains outstanding.
 ## Phase 7.3 compatibility notes (appended 2026-12-14)
 
 - The federation protocol version stays `usb-mesh-federation/v1`; 7.3 adds control frames

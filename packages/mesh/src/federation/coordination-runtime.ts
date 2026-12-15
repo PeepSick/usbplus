@@ -26,6 +26,7 @@ import {
   type CoordinatorLocalPermissionDecision,
 } from "./coordination.js";
 import { FederationNode } from "./node.js";
+import { canonicalJson } from "../protocol/canonical.js";
 import { isOperatorPinned, isRevoked } from "./state.js";
 
 export interface FederationCoordinationRuntimeOptions {
@@ -74,8 +75,8 @@ export function loadCoordinationDesignation(
   // The authority key must be either this node's key or a currently paired
   // peer's key: an operator designation cannot authorize an unrelated key.
   if (designation.authority_node_id !== node.identity.node_id) {
-    const peerKey = node.peerPublicKey(designation.authority_node_id);
-    if (!peerKey || peerKey !== designation.authority_public_key) {
+    const peerKeyring = node.peerKeyring(designation.authority_node_id, now);
+    if (!peerKeyring || !peerKeyring.keys.some((key) => key.public_key === designation.authority_public_key)) {
       throw new FederationError(
         "federation_operator_not_authorized",
         "designated authority is not a paired peer with the designated public key",
@@ -85,8 +86,18 @@ export function loadCoordinationDesignation(
     if (!auth.ok) {
       throw new FederationError(auth.code ?? "federation_not_paired", auth.detail);
     }
-  } else if (designation.authority_public_key !== node.identity.public_key) {
-    throw new FederationError("federation_operator_scope_invalid", "designation key does not match this node key");
+  } else {
+    if (designation.authority_public_key !== node.identity.public_key) {
+      throw new FederationError("federation_operator_scope_invalid", "designation key does not match this node key");
+    }
+    const hasRotation = (designation.authority_rotation_chain?.length ?? 0) > 0;
+    if (hasRotation) {
+      if (designation.authority_genesis_public_key !== node.identity.genesis_public_key
+        || designation.authority_key_generation !== node.identity.key_generation
+        || canonicalJson(designation.authority_rotation_chain) !== canonicalJson(node.identity.rotation_chain)) {
+        throw new FederationError("federation_operator_scope_invalid", "designation rotation chain does not match this node identity");
+      }
+    }
   }
   return { designation, authorityPublicKey: designation.authority_public_key };
 }
@@ -157,7 +168,11 @@ export class FederationCoordinationRuntime {
             return { ok: false, code: "federation_revoked", detail: "requester node is revoked", publicKey: null };
           }
           if (nodeId === this.node.identity.node_id) {
-            return { ok: true, publicKey: this.node.identity.public_key };
+            return {
+              ok: true,
+              publicKey: this.node.identity.public_key,
+              keyring: this.node.identityKeyring(),
+            };
           }
           const auth = this.node.authorizePeer(nodeId);
           if (!auth.ok) {
@@ -165,7 +180,7 @@ export class FederationCoordinationRuntime {
           }
           const publicKey = this.node.peerPublicKey(nodeId);
           return publicKey
-            ? { ok: true, publicKey }
+            ? { ok: true, publicKey, keyring: this.node.peerKeyring(nodeId) }
             : { ok: false, code: "federation_not_paired", detail: "requester public key is unavailable", publicKey: null };
         },
         isOperatorAuthorized: (operatorPublicKey) => {
@@ -173,6 +188,27 @@ export class FederationCoordinationRuntime {
           if (!state) return false;
           if (this.node.operator?.public_key === operatorPublicKey) return true;
           return isOperatorPinned(state, operatorPublicKey, options.workspaceId);
+        },
+        isCurrent: () => {
+          const raw = readCoordinationAuthorityConfig(options.stateRoot);
+          if (raw === null) return false;
+          const state = this.node.store.load();
+          const now = (options.now ?? Date.now)();
+          const verified = verifyCoordinationAuthorityDesignation(raw, {
+            now,
+            expectedWorkspaceId: options.workspaceId,
+            expectedAuthorityNodeId: options.designation.authority_node_id,
+            isOperatorAuthorized: (operatorPublicKey) => this.node.operator?.public_key === operatorPublicKey
+              || (state !== null && isOperatorPinned(state, operatorPublicKey, options.workspaceId)),
+          });
+          if (!verified.ok || !verified.designation) return false;
+          const current = verified.designation;
+          return current.authority_node_id === options.designation.authority_node_id
+            && current.authority_public_key === this.node.identity.public_key
+            && current.epoch === options.designation.epoch
+            && current.authority_genesis_public_key === options.designation.authority_genesis_public_key
+            && canonicalJson(current.authority_rotation_chain ?? [])
+              === canonicalJson(options.designation.authority_rotation_chain ?? []);
         },
         verifyEnforcement: enforcementVerifier,
       });

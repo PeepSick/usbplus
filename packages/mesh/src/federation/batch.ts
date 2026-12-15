@@ -31,6 +31,7 @@ import {
   type FederationBatchSignature,
   type FederationDestinationReceipt,
   type FederationErrorCode,
+  type FederationKeyring,
   type FederationRelayReceipt,
 } from "./protocol.js";
 import { canonicalJson } from "../protocol/canonical.js";
@@ -55,6 +56,8 @@ export interface BatchEnvelopeLimits {
   now?: number;
   /** Verify signature against this Ed25519 public key (the paired origin). */
   originPublicKey?: string;
+  /** Authorized origin keys from a verified stable-id rotation chain. */
+  originKeyring?: FederationKeyring;
   /** Require this origin node id (and that the key derives to it). */
   expectedOriginNodeId?: string;
   expectedWorkspaceId?: string;
@@ -202,6 +205,22 @@ export function verifyFederationBatch(batch: unknown, options: BatchEnvelopeLimi
   if (!shape.ok) return fail(shape.code, shape.detail);
   const value = shape.value;
   const hash = federationBatchHash(value);
+  if (options.originKeyring) {
+    if (options.originKeyring.node_id !== value.origin_node_id) {
+      return fail("federation_not_paired", "origin keyring is for a different stable node id", hash);
+    }
+    if (options.originKeyring.keys.length === 0) {
+      return fail("federation_key_unknown", "no authorized origin key is available at this time", hash);
+    }
+    const key = options.originKeyring.keys.find((entry) => entry.key_id === value.signature.key_id);
+    if (!key) {
+      return fail("federation_key_retired", "batch signature key is unknown or retired", hash);
+    }
+    if (!verifyNodePayload(batchSigningPayload(value), value.signature.value, key.public_key)) {
+      return fail("federation_signature_invalid", "batch signature is invalid", hash);
+    }
+    return { ok: true, code: null, detail: "batch verified", hash };
+  }
   if (!options.originPublicKey) {
     return fail("federation_not_paired", "no origin public key is pinned for the batch", hash);
   }
@@ -324,7 +343,8 @@ export function createDestinationReceipt(options: {
 export function verifyDestinationReceipt(
   receipt: unknown,
   options: {
-    recipientPublicKey: string;
+    recipientPublicKey?: string;
+    recipientKeyring?: FederationKeyring;
     expected?: {
       batchId?: string;
       originNodeId?: string;
@@ -360,14 +380,30 @@ export function verifyDestinationReceipt(
     || typeof signature.key_id !== "string" || typeof signature.value !== "string") {
     return fail("federation_receipt_invalid", "receipt signature is malformed");
   }
-  let derived: { node_id: string; key_id: string };
-  try {
-    derived = nodeIdFromPublicKeyB64(options.recipientPublicKey);
-  } catch {
-    return fail("federation_receipt_invalid", "receipt signer public key is invalid");
-  }
-  if (derived.node_id !== receipt.recipient_node_id || signature.key_id !== derived.key_id) {
-    return fail("federation_receipt_invalid", "receipt signer key does not match recipient_node_id");
+  let signingPublicKey: string;
+  if (options.recipientKeyring) {
+    if (options.recipientKeyring.node_id !== receipt.recipient_node_id) {
+      return fail("federation_receipt_invalid", "receipt keyring is for a different stable node id");
+    }
+    const key = options.recipientKeyring.keys.find((entry) => entry.key_id === signature.key_id);
+    if (!key) {
+      return fail("federation_key_retired", "receipt signature key is unknown or retired");
+    }
+    signingPublicKey = key.public_key;
+  } else {
+    if (!options.recipientPublicKey) {
+      return fail("federation_not_paired", "no destination public key is pinned for the receipt");
+    }
+    let derived: { node_id: string; key_id: string };
+    try {
+      derived = nodeIdFromPublicKeyB64(options.recipientPublicKey);
+    } catch {
+      return fail("federation_receipt_invalid", "receipt signer public key is invalid");
+    }
+    if (derived.node_id !== receipt.recipient_node_id || signature.key_id !== derived.key_id) {
+      return fail("federation_receipt_invalid", "receipt signer key does not match recipient_node_id");
+    }
+    signingPublicKey = options.recipientPublicKey;
   }
   const now = options.now ?? Date.now();
   const createdAt = Date.parse(String(receipt.created_at));
@@ -394,7 +430,7 @@ export function verifyDestinationReceipt(
   if (expected.appliedSeq !== undefined && receipt.applied_seq !== expected.appliedSeq) {
     return fail("federation_receipt_invalid", "receipt applied_seq does not match");
   }
-  if (!verifyNodePayload(destinationReceiptSigningPayload(receipt as unknown as FederationDestinationReceipt), signature.value, options.recipientPublicKey)) {
+  if (!verifyNodePayload(destinationReceiptSigningPayload(receipt as unknown as FederationDestinationReceipt), signature.value, signingPublicKey)) {
     return fail("federation_receipt_invalid", "receipt signature is invalid");
   }
   return { ok: true, code: null, detail: "destination receipt verified", hash: null };

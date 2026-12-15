@@ -12,6 +12,7 @@ export * from "./keyfile.js";
 export {
   NODE_KEY_SCHEMA,
   fingerprintOfRaw,
+  createRotatedNodeIdentity,
   generateNodeIdentity,
   isNodeId,
   isRelayId,
@@ -22,12 +23,20 @@ export {
   nodeIdentityToFile,
   nodeKeyPermissionReport,
   publicKeyFromB64,
+  writeNodeIdentity,
   relayIdFromPublicKeyB64,
   signNodePayload,
   verifyNodePayload,
   verifyNodeProof,
 } from "./identity.js";
-export type { LoadOrCreateNodeIdentityResult, NodeIdentity, NodeKeyFile } from "./identity.js";
+export type {
+  CreateRotatedNodeIdentityOptions,
+  LoadOrCreateNodeIdentityResult,
+  NodeIdentity,
+  NodeKeyFile,
+  NodeKeyFileV1,
+  NodeKeyFileV2,
+} from "./identity.js";
 export * from "./operator.js";
 export * from "./state.js";
 export * from "./pairing.js";
@@ -42,3 +51,4 @@ export * from "./coordination.js";
 export * from "./coordination-runtime.js";
 export * from "./resource-enforcement.js";
 export * from "./qualification.js";
+export * from "./key-rotation.js";

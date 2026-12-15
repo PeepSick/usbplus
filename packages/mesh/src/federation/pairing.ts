@@ -26,12 +26,14 @@ import {
   FEDERATION_TOKEN_HASH_RE,
   FEDERATION_WORKSPACE_RE,
   type FederationErrorCode,
+  type NodeKeyRotation,
   type PairApproveMessage,
   type PairRequestBody,
   type PairRequestMessage,
 } from "./protocol.js";
 import { encodeBase32 } from "../protocol/ids.js";
-import { signNodePayload, verifyNodeProof, nodeIdFromPublicKeyB64 } from "./identity.js";
+import { signNodePayload, verifyNodeProof, verifyNodePayload, nodeIdFromPublicKeyB64 } from "./identity.js";
+import { verifyNodeKeyRotationChain } from "./key-rotation.js";
 import type { NodeIdentity } from "./identity.js";
 import {
   operatorIdFromPublicKeyB64,
@@ -215,6 +217,11 @@ export function createPairingRequest(options: {
     issued_at: new Date(now).toISOString(),
     expires_at: options.expiresAt,
     requester_public_key: options.identity.public_key,
+    ...(options.identity.key_generation > 0 || options.identity.rotation_chain.length > 0 ? {
+      requester_genesis_public_key: options.identity.genesis_public_key,
+      requester_key_generation: options.identity.key_generation,
+      requester_rotation_chain: options.identity.rotation_chain,
+    } : {}),
     ...operatorFields,
     operator_signature: signPairingOperator({
       role: "request",
@@ -247,6 +254,9 @@ export interface VerifiedPairingRequest {
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
+  requester_genesis_public_key?: string;
+  requester_key_generation?: number;
+  requester_rotation_chain?: NodeKeyRotation[];
 }
 
 export function verifyPairingRequest(
@@ -273,6 +283,9 @@ export function verifyPairingRequest(
       return fail("federation_invalid_message", `pair.request.${field} is required`);
     }
   }
+  const hasRotation = record.requester_rotation_chain !== undefined
+    || record.requester_genesis_public_key !== undefined
+    || record.requester_key_generation !== undefined;
   const body: PairRequestBody = {
     workspace_id: record.workspace_id as string,
     requester_node_id: record.requester_node_id as string,
@@ -285,6 +298,11 @@ export function verifyPairingRequest(
     operator_id: record.operator_id as string,
     operator_public_key: record.operator_public_key as string,
     operator_signature: record.operator_signature as string,
+    ...(hasRotation ? {
+      requester_genesis_public_key: record.requester_genesis_public_key as string,
+      requester_key_generation: record.requester_key_generation as number,
+      requester_rotation_chain: record.requester_rotation_chain as NodeKeyRotation[],
+    } : {}),
   };
   if (!FEDERATION_WORKSPACE_RE.test(body.workspace_id)) return fail("federation_workspace_mismatch", "pair.request workspace is invalid");
   if (!FEDERATION_NODE_ID_RE.test(body.requester_node_id) || !FEDERATION_NODE_ID_RE.test(body.target_node_id)) {
@@ -306,13 +324,38 @@ export function verifyPairingRequest(
   if (expiresAt - issuedAt > FEDERATION_PAIRING_TTL_MS + skew) {
     return fail("federation_pairing_token_invalid", "pairing request TTL exceeds the 10 minute cap");
   }
-  const proof = verifyNodeProof({
-    payload: pairingRequestPayload(body),
-    signature: record.signature as string,
-    publicKeyB64: body.requester_public_key,
-    nodeId: body.requester_node_id,
-  });
-  if (!proof.ok) return fail(proof.code, "pair.request signature is invalid");
+  if (hasRotation) {
+    const generation = body.requester_key_generation;
+    const chain = body.requester_rotation_chain;
+    if (typeof body.requester_genesis_public_key !== "string" || !Number.isSafeInteger(generation)
+      || (generation as number) < 0 || !Array.isArray(chain) || chain.length !== generation) {
+      return fail("federation_key_rotation_invalid", "pair.request rotation fields are missing or inconsistent");
+    }
+    const verified = verifyNodeKeyRotationChain(chain, {
+      genesisPublicKey: body.requester_genesis_public_key,
+      expectedNodeId: body.requester_node_id,
+      expectedWorkspaceId: body.workspace_id,
+      isOperatorAuthorized: (operatorPublicKey) => operatorPublicKey === body.operator_public_key,
+    });
+    if (!verified.ok) {
+      return fail(verified.code ?? "federation_key_rotation_invalid", verified.detail);
+    }
+    if (verified.current_public_key !== body.requester_public_key
+      || verified.generation !== generation) {
+      return fail("federation_key_rotation_invalid", "pair.request public key is not the verified rotation head");
+    }
+    if (!verifyNodePayload(pairingRequestPayload(body), record.signature as string, body.requester_public_key)) {
+      return fail("federation_signature_invalid", "pair.request signature is invalid");
+    }
+  } else {
+    const proof = verifyNodeProof({
+      payload: pairingRequestPayload(body),
+      signature: record.signature as string,
+      publicKeyB64: body.requester_public_key,
+      nodeId: body.requester_node_id,
+    });
+    if (!proof.ok) return fail(proof.code, "pair.request signature is invalid");
+  }
   const operator = verifyPairingOperator({
     binding: {
       role: "request",
@@ -365,6 +408,11 @@ export function createPairingApproval(options: {
     issued_at: new Date(now).toISOString(),
     expires_at: options.request.expires_at,
     approver_public_key: options.identity.public_key,
+    ...(options.identity.key_generation > 0 || options.identity.rotation_chain.length > 0 ? {
+      approver_genesis_public_key: options.identity.genesis_public_key,
+      approver_key_generation: options.identity.key_generation,
+      approver_rotation_chain: options.identity.rotation_chain,
+    } : {}),
     ...operatorFields,
     operator_signature: signPairingOperator({
       role: "approve",
@@ -399,6 +447,9 @@ export interface VerifiedPairingApproval {
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
+  approver_genesis_public_key?: string;
+  approver_key_generation?: number;
+  approver_rotation_chain?: NodeKeyRotation[];
 }
 
 export function verifyPairingApproval(
@@ -432,6 +483,9 @@ export function verifyPairingApproval(
       return fail("federation_invalid_message", `pair.approve.${field} is required`);
     }
   }
+  const hasRotation = record.approver_rotation_chain !== undefined
+    || record.approver_genesis_public_key !== undefined
+    || record.approver_key_generation !== undefined;
   const body: VerifiedPairingApproval = {
     workspace_id: record.workspace_id as string,
     requester_node_id: record.requester_node_id as string,
@@ -445,6 +499,11 @@ export function verifyPairingApproval(
     operator_id: record.operator_id as string,
     operator_public_key: record.operator_public_key as string,
     operator_signature: record.operator_signature as string,
+    ...(hasRotation ? {
+      approver_genesis_public_key: record.approver_genesis_public_key as string,
+      approver_key_generation: record.approver_key_generation as number,
+      approver_rotation_chain: record.approver_rotation_chain as NodeKeyRotation[],
+    } : {}),
   };
   if (!FEDERATION_WORKSPACE_RE.test(body.workspace_id)) return fail("federation_workspace_mismatch", "pair.approve workspace is invalid");
   if (!FEDERATION_NODE_ID_RE.test(body.requester_node_id) || !FEDERATION_NODE_ID_RE.test(body.target_node_id)) {
@@ -481,22 +540,46 @@ export function verifyPairingApproval(
     return fail("federation_pairing_binding_mismatch", "approval request nonce does not match");
   }
   // The approver must be the target node and must prove possession of its key.
-  let approver: { node_id: string };
-  try {
-    approver = nodeIdFromPublicKeyB64(body.approver_public_key);
-  } catch {
-    return fail("federation_node_key_invalid", "approver public key is invalid");
+  if (hasRotation) {
+    const generation = body.approver_key_generation;
+    const chain = body.approver_rotation_chain;
+    if (typeof body.approver_genesis_public_key !== "string" || !Number.isSafeInteger(generation)
+      || (generation as number) < 0 || !Array.isArray(chain) || chain.length !== generation) {
+      return fail("federation_key_rotation_invalid", "pair.approve rotation fields are missing or inconsistent");
+    }
+    const verified = verifyNodeKeyRotationChain(chain, {
+      genesisPublicKey: body.approver_genesis_public_key,
+      expectedNodeId: body.target_node_id,
+      expectedWorkspaceId: body.workspace_id,
+      isOperatorAuthorized: (operatorPublicKey) => operatorPublicKey === body.operator_public_key,
+    });
+    if (!verified.ok) {
+      return fail(verified.code ?? "federation_key_rotation_invalid", verified.detail);
+    }
+    if (verified.current_public_key !== body.approver_public_key || verified.generation !== generation) {
+      return fail("federation_key_rotation_invalid", "pair.approve public key is not the verified rotation head");
+    }
+    if (!verifyNodePayload(pairingApprovePayload(body), record.signature as string, body.approver_public_key)) {
+      return fail("federation_signature_invalid", "pair.approve signature is invalid");
+    }
+  } else {
+    let approver: { node_id: string };
+    try {
+      approver = nodeIdFromPublicKeyB64(body.approver_public_key);
+    } catch {
+      return fail("federation_node_key_invalid", "approver public key is invalid");
+    }
+    if (approver.node_id !== body.target_node_id) {
+      return fail("federation_not_paired", "approver key does not belong to the target node");
+    }
+    const proof = verifyNodeProof({
+      payload: pairingApprovePayload(body),
+      signature: record.signature as string,
+      publicKeyB64: body.approver_public_key,
+      nodeId: body.target_node_id,
+    });
+    if (!proof.ok) return fail(proof.code, "pair.approve signature is invalid");
   }
-  if (approver.node_id !== body.target_node_id) {
-    return fail("federation_not_paired", "approver key does not belong to the target node");
-  }
-  const proof = verifyNodeProof({
-    payload: pairingApprovePayload(body),
-    signature: record.signature as string,
-    publicKeyB64: body.approver_public_key,
-    nodeId: body.target_node_id,
-  });
-  if (!proof.ok) return fail(proof.code, "pair.approve signature is invalid");
   const operator = verifyPairingOperator({
     binding: {
       role: "approve",

@@ -155,6 +155,17 @@ See [phase-7.4-flaky-tests.md](phase-7.4-flaky-tests.md). Known flakes are
 recorded with root-cause analysis; no assertion was weakened to obtain green
 CI.
 
+## Addendum — node-key and authority rotation (2026-12-15)
+
+Stable-node-id node signing-key rotation and operator-signed authority epoch
+rotation are implemented in draft PR #112 (dual-signed chains, relay high-water,
+rotated pairing, chain-aware batch/receipt/coordination/revocation verification,
+v2 key files/CLI, authority designation/checkpoint/response chains, fence/token
+preservation and the stale-authority fail-closed guard). The original audit
+finding remains a release blocker until that PR is merged and the final
+multi-host/mixed-version qualification passes; this addendum does not approve a
+release.
+
 ## Addendum — coordination metadata minimization (2026-12-15)
 
 The 7.4 coordination metadata inventory is in

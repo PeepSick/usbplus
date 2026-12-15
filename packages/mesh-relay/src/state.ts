@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { RELAY_STATE_SCHEMA, revocationDigest } from "./protocol.js";
+import type { RelayNodeKeyRotation } from "./rotation.js";
 
 export interface RelayOperatorKeyRecord {
   operator_id: string;
@@ -51,6 +52,19 @@ export interface RelayQueuedBatch {
   expires_at: string;
 }
 
+/** Per-node stable-id signing-key high-water and chain for delivery to peers. */
+export interface RelayNodeKeyRecord {
+  workspace_id: string;
+  node_id: string;
+  genesis_public_key: string;
+  generation: number;
+  key_id: string;
+  public_key: string;
+  chain_head_hash: string | null;
+  rotation_chain: RelayNodeKeyRotation[];
+  updated_at: string;
+}
+
 export interface RelayState {
   schema: typeof RELAY_STATE_SCHEMA;
   relay_id: string;
@@ -65,6 +79,8 @@ export interface RelayState {
   /** Phase 7.2: completed pairings and durable store-and-forward queue. */
   pairings: RelayPairingRecord[];
   queue: RelayQueuedBatch[];
+  /** Phase 7.4 A: per-node key generation/chain registry (rollback/fork gate). */
+  node_keys: Record<string, RelayNodeKeyRecord>;
   created_at: string;
   updated_at: string;
 }
@@ -100,6 +116,7 @@ export class RelayStateStore {
         refusals: Array.isArray(parsed.refusals) ? parsed.refusals.slice(-MAX_REFUSALS) : [],
         pairings: Array.isArray(parsed.pairings) ? parsed.pairings : [],
         queue: Array.isArray(parsed.queue) ? parsed.queue : [],
+        node_keys: parsed.node_keys ?? {},
         created_at: parsed.created_at ?? new Date().toISOString(),
         updated_at: parsed.updated_at ?? new Date().toISOString(),
       };
@@ -115,6 +132,7 @@ export class RelayStateStore {
       refusals: [],
       pairings: [],
       queue: [],
+      node_keys: {},
       created_at: now,
       updated_at: now,
     };
@@ -156,6 +174,23 @@ export class RelayStateStore {
 
   isOperatorAuthorized(workspaceId: string, operatorPublicKey: string): boolean {
     return (this.state.operator_keys[workspaceId] ?? []).some((entry) => entry.public_key === operatorPublicKey);
+  }
+
+  hasAnyOperatorKey(workspaceId: string): boolean {
+    return (this.state.operator_keys[workspaceId] ?? []).length > 0;
+  }
+
+  private nodeKeyId(workspaceId: string, nodeId: string): string {
+    return `${workspaceId}|${nodeId}`;
+  }
+
+  getNodeKey(workspaceId: string, nodeId: string): RelayNodeKeyRecord | null {
+    return this.state.node_keys[this.nodeKeyId(workspaceId, nodeId)] ?? null;
+  }
+
+  recordNodeKey(record: RelayNodeKeyRecord): void {
+    this.state.node_keys[this.nodeKeyId(record.workspace_id, record.node_id)] = record;
+    this.persist(this.state);
   }
 
   /**

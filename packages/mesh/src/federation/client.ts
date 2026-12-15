@@ -416,7 +416,12 @@ export class FederationRelayClient extends EventEmitter {
       nonce: crypto.randomBytes(32).toString("base64url"),
       relay_nonce: challenge.nonce,
       issued_at: new Date(now).toISOString(),
-      capabilities: ["pairing", "revocation", "health"],
+      capabilities: ["pairing", "revocation", "health", "key-rotation"],
+      ...(this.identity.key_generation > 0 || this.identity.rotation_chain.length > 0 ? {
+        genesis_public_key: this.identity.genesis_public_key,
+        key_generation: this.identity.key_generation,
+        rotation_chain: this.identity.rotation_chain,
+      } : {}),
     };
     const hello = {
       ...unsigned,

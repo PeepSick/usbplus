@@ -158,7 +158,7 @@ async function main() {
   runHeavy("regression: 7.1 hardening", "check-federation-7.1-hardening.mjs");
   runHeavy("regression: 7.2 batches/receipts/E2E", "check-federation-7.2.mjs");
   runHeavy("regression: 7.3 authority/locks/tasks", "check-federation-7.3.mjs");
-  runHeavy("regression: 18-suite adversarial", "run-mesh-adversarial.mjs");
+  runHeavy("regression: 19-suite adversarial", "run-mesh-adversarial.mjs");
   runHeavy("regression: vectors/schemas", "check-federation-vectors.mjs");
   runHeavy("regression: check-mesh-6/evidence", "check-mesh-6.mjs");
 
@@ -172,7 +172,7 @@ async function main() {
   const blockers = [];
   if (!nodeKeyRotationPresent()) blockers.push("node-key rotation is not implemented (open audit blocker)");
   blockers.push("coordination metadata is readable by the relay (open audit gap)");
-  blockers.push("no ENOSPC fault injection or long-duration soak run (open audit gap)");
+  blockers.push("long-duration soak evidence for the final release candidate is not complete or validated (ENOSPC fault injection exists)");
   if (multi.gate !== "PASS") blockers.push("physical multi-machine evidence is not PASS");
   blockers.push("separate human approval for final federation release is required");
 

@@ -405,6 +405,11 @@ function buildHello(identity, challenge, overrides = {}) {
     relay_nonce: overrides.relay_nonce ?? challenge.nonce,
     issued_at: overrides.issued_at ?? new Date().toISOString(),
     capabilities: ["pairing", "revocation", "health"],
+    ...(overrides.rotation_chain !== undefined ? {
+      genesis_public_key: overrides.genesis_public_key,
+      key_generation: overrides.key_generation,
+      rotation_chain: overrides.rotation_chain,
+    } : {}),
   };
   const payload = { ...unsigned };
   const signature = overrides.signature
@@ -1132,6 +1137,127 @@ async function main() {
     oldError.code,
   );
   rawOld.close();
+
+  const rotGenesis = mesh.generateNodeIdentity();
+  const rotNext = mesh.generateNodeIdentity();
+  const rotOperator = mesh.generateOperatorIdentity();
+  const rotNow = Date.now();
+  const rotated = mesh.createRotatedNodeIdentity({
+    current: rotGenesis,
+    newKey: rotNext,
+    operator: rotOperator,
+    workspaceId: WORKSPACE,
+    now: rotNow,
+    notBefore: rotNow,
+    notAfter: rotNow + 24 * 60 * 60_000,
+    reason: "7.1 raw relay rotation check",
+    nonce: "raw-relay-rotation-0001",
+  });
+  const rawRotated = await RawClient.connect(rawRelay.url);
+  const rotatedChallenge = await rawRotated.next((message) => message.type === "relay.challenge");
+  rawRotated.send(buildHello(rotated.identity, rotatedChallenge, {
+    genesis_public_key: rotated.identity.genesis_public_key,
+    key_generation: rotated.identity.key_generation,
+    rotation_chain: rotated.identity.rotation_chain,
+  }));
+  const rotatedResult = await rawRotated.next((message) => message.type === "relay.ready" || message.type === "relay.error");
+  check(
+    "the relay accepts a rotated node.hello chain and keeps the stable node id",
+    rotatedResult.type === "relay.ready",
+    rotatedResult.code ?? rotatedResult.type,
+  );
+  rawRotated.close();
+
+  const rawStale = await RawClient.connect(rawRelay.url);
+  const staleChallenge = await rawStale.next((message) => message.type === "relay.challenge");
+  rawStale.send(buildHello(rotGenesis, staleChallenge));
+  const staleHello = await rawStale.next((message) => message.type === "relay.error");
+  check(
+    "the relay refuses a node.hello below the stored key generation",
+    staleHello.code === "relay.key_rotation_stale",
+    staleHello.code,
+  );
+  rawStale.close();
+
+  // A rotated node pairs through the relay, then the target goes offline and the
+  // relay restarts. Reconnecting the target must deliver the signed rotation
+  // chain before queued batches; a stale hello from the old key must be refused.
+  const targetIdentity = mesh.generateNodeIdentity();
+  const targetOperator = mesh.generateOperatorIdentity();
+  const pairNow = Date.now();
+  const tokenHash = "e".repeat(64);
+  const pairExpiresAt = new Date(pairNow + 5 * 60_000).toISOString();
+  const pairRequest = mesh.createPairingRequest({
+    identity: rotated.identity,
+    operator: rotOperator,
+    workspaceId: WORKSPACE,
+    targetNodeId: targetIdentity.node_id,
+    tokenHash,
+    expiresAt: pairExpiresAt,
+    now: pairNow,
+  });
+  const rotatedPairClient = await RawClient.connect(rawRelay.url);
+  const rotatedPairChallenge = await rotatedPairClient.next((message) => message.type === "relay.challenge");
+  rotatedPairClient.send(buildHello(rotated.identity, rotatedPairChallenge, {
+    genesis_public_key: rotated.identity.genesis_public_key,
+    key_generation: rotated.identity.key_generation,
+    rotation_chain: rotated.identity.rotation_chain,
+  }));
+  await rotatedPairClient.next((message) => message.type === "relay.ready");
+  const targetPairClient = await RawClient.connect(rawRelay.url);
+  const targetPairChallenge = await targetPairClient.next((message) => message.type === "relay.challenge");
+  targetPairClient.send(buildHello(targetIdentity, targetPairChallenge));
+  await targetPairClient.next((message) => message.type === "relay.ready");
+  rotatedPairClient.send(pairRequest);
+  await rotatedPairClient.next((message) => message.type === "pair.forwarded" && message.token_hash === tokenHash);
+  await targetPairClient.next((message) => message.type === "pair.request" && message.token_hash === tokenHash);
+  const verifiedPairRequest = mesh.verifyPairingRequest(pairRequest, { now: pairNow });
+  check(
+    "a rotated node's pair.request chain verifies on the target path",
+    verifiedPairRequest.ok && verifiedPairRequest.value.requester_key_generation === 1,
+    verifiedPairRequest.ok ? "" : verifiedPairRequest.detail,
+  );
+  if (verifiedPairRequest.ok) {
+    const approval = mesh.createPairingApproval({
+      identity: targetIdentity,
+      operator: targetOperator,
+      request: verifiedPairRequest.value,
+      now: pairNow + 1000,
+      nonce: "rotation-pair-approve-0001",
+    });
+    targetPairClient.send(approval);
+    await rotatedPairClient.next((message) => message.type === "pair.approve" && message.token_hash === tokenHash);
+    check("the relay forwards approval for a rotated-node pairing", true);
+  }
+  rotatedPairClient.close();
+  targetPairClient.close();
+
+  // Target comes back offline after a relay restart. The relay must deliver R's
+  // signed rotation chain (and refuse R's stale old-key hello).
+  const rawRelay2 = await restartRelay(rawRelay);
+  const offlineTarget = await RawClient.connect(rawRelay2.url);
+  const offlineChallenge = await offlineTarget.next((message) => message.type === "relay.challenge");
+  offlineTarget.send(buildHello(targetIdentity, offlineChallenge));
+  await offlineTarget.next((message) => message.type === "relay.ready");
+  const deliveredRotation = await offlineTarget.next((message) => message.type === "key.rotate" && message.node_id === rotated.identity.node_id, 10_000);
+  check(
+    "after relay restart the paired offline target receives the signed rotation chain",
+    deliveredRotation.type === "key.rotate"
+      && deliveredRotation.key_generation === 1
+      && Array.isArray(deliveredRotation.rotation_chain)
+      && deliveredRotation.rotation_chain.length === 1,
+  );
+  offlineTarget.close();
+  const staleAfterRestart = await RawClient.connect(rawRelay2.url);
+  const staleRestartChallenge = await staleAfterRestart.next((message) => message.type === "relay.challenge");
+  staleAfterRestart.send(buildHello(rotGenesis, staleRestartChallenge));
+  const staleRestartError = await staleAfterRestart.next((message) => message.type === "relay.error");
+  check(
+    "relay key-generation high-water survives restart (old-key hello refused)",
+    staleRestartError.code === "relay.key_rotation_stale",
+    staleRestartError.code,
+  );
+  staleAfterRestart.close();
 
   // C (unpaired) cannot act as another node or approve for someone else.
   const rawC = await RawClient.connect(relay3.url);

@@ -43,6 +43,7 @@ import {
   type FederationBatchEvent,
   type FederationDestinationReceipt,
   type FederationErrorCode,
+  type FederationKeyring,
   type FederationRelayReceipt,
 } from "./protocol.js";
 import type { NodeIdentity } from "./identity.js";
@@ -78,6 +79,8 @@ export interface ReplicationHooks {
 export interface InboundOptions {
   /** Public key of the paired origin; the batch signature is verified against it. */
   originPublicKey?: string | null;
+  /** Authorized origin keys from the verified stable-id rotation chain. */
+  originKeyring?: FederationKeyring | null;
   /** Result of node-level pairing/revocation/distrust/freshness authorization. */
   authorized?: { ok: boolean; code?: FederationErrorCode | null; detail?: string };
   expectedWorkspaceId?: string;
@@ -655,11 +658,12 @@ export class FederationReplicationEngine {
     if (!batch.recipients.includes(recipient)) {
       return refuse("federation_workspace_mismatch", "this node is not a recipient of the batch");
     }
-    if (!options.originPublicKey) {
+    if (!options.originPublicKey && !options.originKeyring) {
       return refuse("federation_not_paired", "no pinned public key for the batch origin");
     }
     const verified = verifyFederationBatch(batch, {
-      originPublicKey: options.originPublicKey,
+      originPublicKey: options.originPublicKey ?? undefined,
+      originKeyring: options.originKeyring ?? undefined,
       expectedWorkspaceId: options.expectedWorkspaceId ?? this.workspaceId,
       expectedRecipientNodeId: recipient,
       maxEvents: this.maxEvents(),

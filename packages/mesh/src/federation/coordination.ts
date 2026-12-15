@@ -52,10 +52,13 @@ import {
   type CoordinationResponse,
   type CoordinationSignature,
   type FederationErrorCode,
+  type FederationKeyring,
+  type NodeKeyRotation,
 } from "./protocol.js";
 import { canonicalJson } from "../protocol/canonical.js";
 import { ulid } from "../protocol/ids.js";
 import { nodeIdFromPublicKeyB64, signNodePayload, verifyNodePayload, type NodeIdentity } from "./identity.js";
+import { verifyNodeKeyRotationChain } from "./key-rotation.js";
 import { operatorIdFromPublicKeyB64, signOperatorPayload, verifyOperatorPayload, type OperatorIdentity } from "./operator.js";
 import { parseResourceInput, parseResourceId } from "../resources/resource-id.js";
 import { normalizeLeaseMs, DEFAULT_LEASE_MS } from "../resources/locks.js";
@@ -220,6 +223,10 @@ export interface CoordinationCheckpoint {
   workspace_id: string;
   authority_node_id: string;
   authority_public_key: string;
+  /** Stable authority identity rotation fields (optional; legacy unrotated). */
+  authority_genesis_public_key?: string;
+  authority_key_generation?: number;
+  authority_rotation_chain?: NodeKeyRotation[];
   authority_epoch: number;
   checkpoint_seq: number;
   previous_checkpoint_hash: string | null;
@@ -482,8 +489,22 @@ export function validateCoordinationRequestShape(request: unknown, expected: {
 export function verifyCoordinationRequestSignature(
   request: CoordinationRequest,
   requesterPublicKey: string,
+  requesterKeyring?: FederationKeyring | null,
 ): { ok: boolean; code: FederationErrorCode | null; detail: string } {
   try {
+    if (requesterKeyring) {
+      if (requesterKeyring.node_id !== request.requester_node_id) {
+        return { ok: false, code: "federation_signature_invalid", detail: "request keyring is for another requester" };
+      }
+      const key = requesterKeyring.keys.find((entry) => entry.key_id === request.signature.key_id);
+      if (!key) {
+        return { ok: false, code: "federation_key_retired", detail: "request signing key is unknown or retired" };
+      }
+      if (!verifyNodePayload(coordinationRequestSigningPayload(request), request.signature.value, key.public_key)) {
+        return { ok: false, code: "federation_signature_invalid", detail: "request signature is invalid" };
+      }
+      return { ok: true, code: null, detail: "" };
+    }
     const derived = nodeIdFromPublicKeyB64(requesterPublicKey);
     if (derived.node_id !== request.requester_node_id || derived.key_id !== request.signature.key_id) {
       return { ok: false, code: "federation_signature_invalid", detail: "request signer does not derive to requester_node_id" };
@@ -521,6 +542,8 @@ export function verifyCoordinationResponse(
     requestId: string;
     requestSeq: number;
     action: CoordinationAction;
+    /** Current-only authority keys for a rotated stable authority node. */
+    authorityKeyring?: FederationKeyring;
   },
 ): { ok: boolean; code: FederationErrorCode | null; detail: string; response?: CoordinationResponse } {
   if (!isRecord(response) || response.schema !== FEDERATION_COORDINATION_RESPONSE_SCHEMA) {
@@ -543,12 +566,26 @@ export function verifyCoordinationResponse(
     return { ok: false, code: "federation_signature_invalid", detail: "response signature is missing" };
   }
   try {
-    const derived = nodeIdFromPublicKeyB64(expected.authorityPublicKey);
-    if (derived.node_id !== expected.authorityNodeId || derived.key_id !== response.signature.key_id) {
-      return { ok: false, code: "federation_signature_invalid", detail: "response signer is not the designated authority" };
-    }
-    if (!verifyNodePayload(coordinationResponseSigningPayload(response as unknown as CoordinationResponse), response.signature.value, expected.authorityPublicKey)) {
-      return { ok: false, code: "federation_signature_invalid", detail: "response signature is invalid" };
+    if (expected.authorityKeyring) {
+      const responseSignature = response.signature as { key_id: string; value: string };
+      if (expected.authorityKeyring.node_id !== expected.authorityNodeId) {
+        return { ok: false, code: "federation_signature_invalid", detail: "response authority keyring is for another node" };
+      }
+      const key = expected.authorityKeyring.keys.find((entry) => entry.key_id === responseSignature.key_id);
+      if (!key) {
+        return { ok: false, code: "federation_key_retired", detail: "response signing key is not the current authority key" };
+      }
+      if (!verifyNodePayload(coordinationResponseSigningPayload(response as unknown as CoordinationResponse), responseSignature.value, key.public_key)) {
+        return { ok: false, code: "federation_signature_invalid", detail: "response signature is invalid" };
+      }
+    } else {
+      const derived = nodeIdFromPublicKeyB64(expected.authorityPublicKey);
+      if (derived.node_id !== expected.authorityNodeId || derived.key_id !== response.signature.key_id) {
+        return { ok: false, code: "federation_signature_invalid", detail: "response signer is not the designated authority" };
+      }
+      if (!verifyNodePayload(coordinationResponseSigningPayload(response as unknown as CoordinationResponse), response.signature.value, expected.authorityPublicKey)) {
+        return { ok: false, code: "federation_signature_invalid", detail: "response signature is invalid" };
+      }
     }
   } catch {
     return { ok: false, code: "federation_signature_invalid", detail: "response signature could not be verified" };
@@ -573,7 +610,88 @@ export function coordinationAuthoritySigningPayload(designation: Omit<Coordinati
     nonce: designation.nonce,
     operator_id: designation.operator_id,
     operator_public_key: designation.operator_public_key,
+    ...(designation.authority_genesis_public_key !== undefined
+      ? { authority_genesis_public_key: designation.authority_genesis_public_key } : {}),
+    ...(designation.authority_key_generation !== undefined
+      ? { authority_key_generation: designation.authority_key_generation } : {}),
+    ...(designation.authority_rotation_chain !== undefined
+      ? { authority_rotation_chain: designation.authority_rotation_chain } : {}),
+    ...(designation.previous_epoch !== undefined ? { previous_epoch: designation.previous_epoch } : {}),
+    ...(designation.previous_authority_node_id !== undefined
+      ? { previous_authority_node_id: designation.previous_authority_node_id } : {}),
+    ...(designation.previous_authority_public_key !== undefined
+      ? { previous_authority_public_key: designation.previous_authority_public_key } : {}),
   };
+}
+
+/** Current-only keyring for authority response verification (no old-key grace). */
+export function authorityCurrentKeyring(designation: CoordinationAuthorityDesignation): FederationKeyring {
+  return {
+    node_id: designation.authority_node_id,
+    keys: [{
+      key_id: nodeIdFromPublicKeyB64(designation.authority_public_key).key_id,
+      public_key: designation.authority_public_key,
+    }],
+  };
+}
+
+function verifyAuthorityKeyBinding(
+  input: {
+    authority_node_id: string;
+    authority_public_key: string;
+    authority_genesis_public_key?: unknown;
+    authority_key_generation?: unknown;
+    authority_rotation_chain?: unknown;
+  },
+  options: {
+    workspaceId?: string;
+    isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
+    invalidCode: FederationErrorCode;
+  },
+): { ok: true } | { ok: false; code: FederationErrorCode; detail: string } {
+  const hasRotation = input.authority_rotation_chain !== undefined
+    || input.authority_genesis_public_key !== undefined
+    || input.authority_key_generation !== undefined;
+  if (!hasRotation) {
+    try {
+      const derived = nodeIdFromPublicKeyB64(input.authority_public_key);
+      if (derived.node_id !== input.authority_node_id) {
+        return { ok: false, code: options.invalidCode, detail: "authority public key does not derive to authority_node_id" };
+      }
+    } catch {
+      return { ok: false, code: options.invalidCode, detail: "authority public key is invalid" };
+    }
+    return { ok: true };
+  }
+  const generation = input.authority_key_generation;
+  const chain = input.authority_rotation_chain;
+  if (typeof input.authority_genesis_public_key !== "string"
+    || !Number.isSafeInteger(generation) || (generation as number) < 0
+    || !Array.isArray(chain) || chain.length !== generation) {
+    return { ok: false, code: options.invalidCode, detail: "authority rotation fields are missing or inconsistent" };
+  }
+  const verified = verifyNodeKeyRotationChain(chain, {
+    genesisPublicKey: input.authority_genesis_public_key,
+    expectedNodeId: input.authority_node_id,
+    expectedWorkspaceId: options.workspaceId,
+    isOperatorAuthorized: options.isOperatorAuthorized,
+  });
+  if (!verified.ok) {
+    return {
+      ok: false,
+      code: verified.code ?? options.invalidCode,
+      detail: verified.detail,
+    };
+  }
+  if (verified.current_public_key !== input.authority_public_key
+    || verified.generation !== generation) {
+    return {
+      ok: false,
+      code: options.invalidCode,
+      detail: "authority public key is not the verified rotation chain head",
+    };
+  }
+  return { ok: true };
 }
 
 export function createCoordinationAuthorityDesignation(options: {
@@ -586,6 +704,12 @@ export function createCoordinationAuthorityDesignation(options: {
   now?: number;
   ttlMs?: number;
   nonce?: string;
+  authorityGenesisPublicKey?: string;
+  authorityKeyGeneration?: number;
+  authorityRotationChain?: NodeKeyRotation[];
+  previousEpoch?: number;
+  previousAuthorityNodeId?: string;
+  previousAuthorityPublicKey?: string;
 }): CoordinationAuthorityDesignation {
   const now = options.now ?? Date.now();
   const ttl = Math.min(
@@ -604,6 +728,17 @@ export function createCoordinationAuthorityDesignation(options: {
     nonce: options.nonce ?? `authn_${ulid(now)}`,
     operator_id: options.operator.operator_id,
     operator_public_key: options.operator.public_key,
+    ...(options.authorityGenesisPublicKey !== undefined
+      ? { authority_genesis_public_key: options.authorityGenesisPublicKey } : {}),
+    ...(options.authorityKeyGeneration !== undefined
+      ? { authority_key_generation: options.authorityKeyGeneration } : {}),
+    ...(options.authorityRotationChain !== undefined
+      ? { authority_rotation_chain: options.authorityRotationChain } : {}),
+    ...(options.previousEpoch !== undefined ? { previous_epoch: options.previousEpoch } : {}),
+    ...(options.previousAuthorityNodeId !== undefined
+      ? { previous_authority_node_id: options.previousAuthorityNodeId } : {}),
+    ...(options.previousAuthorityPublicKey !== undefined
+      ? { previous_authority_public_key: options.previousAuthorityPublicKey } : {}),
   };
   return {
     ...unsigned,
@@ -663,12 +798,51 @@ export function verifyCoordinationAuthorityDesignation(
     if (!verifyOperatorPayload(coordinationAuthoritySigningPayload(designation as unknown as CoordinationAuthorityDesignation), designation.signature, designation.operator_public_key)) {
       return { ok: false, code: "federation_operator_signature_invalid", detail: "authority designation operator signature is invalid" };
     }
-    const authorityDerived = nodeIdFromPublicKeyB64(designation.authority_public_key);
-    if (authorityDerived.node_id !== designation.authority_node_id) {
-      return { ok: false, code: "federation_node_key_invalid", detail: "authority public key does not derive to authority_node_id" };
-    }
   } catch {
     return { ok: false, code: "federation_operator_signature_invalid", detail: "authority designation keys are invalid" };
+  }
+  const binding = verifyAuthorityKeyBinding({
+    authority_node_id: designation.authority_node_id,
+    authority_public_key: designation.authority_public_key,
+    authority_genesis_public_key: designation.authority_genesis_public_key,
+    authority_key_generation: designation.authority_key_generation,
+    authority_rotation_chain: designation.authority_rotation_chain,
+  }, {
+    workspaceId: designation.workspace_id,
+    isOperatorAuthorized: options.isOperatorAuthorized,
+    invalidCode: "federation_node_key_invalid",
+  });
+  if (!binding.ok) return { ok: false, code: binding.code, detail: binding.detail };
+  const hasPrevious = designation.previous_epoch !== undefined
+    || designation.previous_authority_node_id !== undefined
+    || designation.previous_authority_public_key !== undefined;
+  const hasRotation = designation.authority_rotation_chain !== undefined;
+  if (hasPrevious) {
+    if (!Number.isSafeInteger(designation.previous_epoch) || (designation.previous_epoch as number) < 0
+      || (designation.previous_epoch as number) >= (designation.epoch as number)
+      || typeof designation.previous_authority_node_id !== "string"
+      || !/^usb-mesh-node:[A-Z2-7]{52}$/.test(designation.previous_authority_node_id)
+      || typeof designation.previous_authority_public_key !== "string") {
+      return { ok: false, code: "federation_request_invalid", detail: "authority designation previous epoch/node/key is invalid" };
+    }
+    const previousNodeId = designation.previous_authority_node_id;
+    try {
+      if (nodeIdFromPublicKeyB64(designation.previous_authority_public_key).node_id !== previousNodeId) {
+        return { ok: false, code: "federation_request_invalid", detail: "previous authority key does not derive to previous_authority_node_id" };
+      }
+    } catch {
+      return { ok: false, code: "federation_request_invalid", detail: "previous authority key is invalid" };
+    }
+    if (hasRotation) {
+      const chain = designation.authority_rotation_chain as NodeKeyRotation[];
+      if (chain.length > 0 && previousNodeId === designation.authority_node_id
+        && chain[chain.length - 1].old_public_key !== designation.previous_authority_public_key) {
+        return { ok: false, code: "federation_request_invalid", detail: "authority previous key does not match the rotation chain" };
+      }
+    } else if (previousNodeId === designation.authority_node_id
+      && designation.previous_authority_public_key !== designation.authority_public_key) {
+      return { ok: false, code: "federation_request_invalid", detail: "unrotated same-authority previous key must equal the current key" };
+    }
   }
   if (options.isOperatorAuthorized && !options.isOperatorAuthorized(designation.operator_public_key)) {
     return { ok: false, code: "federation_operator_not_authorized", detail: "authority designation operator is not pinned for this workspace" };
@@ -799,6 +973,12 @@ export function coordinationCheckpointSigningPayload(
     nonce: checkpoint.nonce,
     operator_id: checkpoint.operator_id,
     operator_public_key: checkpoint.operator_public_key,
+    ...(checkpoint.authority_genesis_public_key !== undefined
+      ? { authority_genesis_public_key: checkpoint.authority_genesis_public_key } : {}),
+    ...(checkpoint.authority_key_generation !== undefined
+      ? { authority_key_generation: checkpoint.authority_key_generation } : {}),
+    ...(checkpoint.authority_rotation_chain !== undefined
+      ? { authority_rotation_chain: checkpoint.authority_rotation_chain } : {}),
   };
 }
 
@@ -833,6 +1013,10 @@ function checkpointFenceMap(
 export function createCoordinationCheckpointFromLedger(options: {
   ledger: CoordinationLedger;
   authorityPublicKey: string;
+  authorityEpoch?: number;
+  authorityGenesisPublicKey?: string;
+  authorityKeyGeneration?: number;
+  authorityRotationChain?: NodeKeyRotation[];
   operator: OperatorIdentity;
   checkpointSeq: number;
   previousCheckpointHash: string | null;
@@ -861,7 +1045,13 @@ export function createCoordinationCheckpointFromLedger(options: {
     workspace_id: ledger.workspace_id,
     authority_node_id: ledger.authority_node_id,
     authority_public_key: options.authorityPublicKey,
-    authority_epoch: ledger.authority_epoch,
+    ...(options.authorityGenesisPublicKey !== undefined
+      ? { authority_genesis_public_key: options.authorityGenesisPublicKey } : {}),
+    ...(options.authorityKeyGeneration !== undefined
+      ? { authority_key_generation: options.authorityKeyGeneration } : {}),
+    ...(options.authorityRotationChain !== undefined
+      ? { authority_rotation_chain: options.authorityRotationChain } : {}),
+    authority_epoch: options.authorityEpoch ?? ledger.authority_epoch,
     checkpoint_seq: options.checkpointSeq,
     previous_checkpoint_hash: options.previousCheckpointHash,
     fence_high_water: fences,
@@ -886,6 +1076,9 @@ export function verifyCoordinationCheckpoint(
     expectedAuthorityNodeId?: string;
     expectedAuthorityPublicKey?: string;
     expectedAuthorityEpoch?: number;
+    expectedAuthorityGenesisPublicKey?: string;
+    expectedAuthorityKeyGeneration?: number;
+    expectedAuthorityRotationChain?: NodeKeyRotation[];
     isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
   } = {},
 ): { ok: boolean; code: FederationErrorCode | null; detail: string; checkpoint?: CoordinationCheckpoint } {
@@ -932,11 +1125,31 @@ export function verifyCoordinationCheckpoint(
   if (options.expectedAuthorityEpoch !== undefined && checkpoint.authority_epoch !== options.expectedAuthorityEpoch) {
     return { ok: false, code: "federation_authority_epoch_mismatch", detail: "checkpoint authority epoch differs from the designation" };
   }
+  const binding = verifyAuthorityKeyBinding({
+    authority_node_id: checkpoint.authority_node_id,
+    authority_public_key: checkpoint.authority_public_key,
+    authority_genesis_public_key: checkpoint.authority_genesis_public_key,
+    authority_key_generation: checkpoint.authority_key_generation,
+    authority_rotation_chain: checkpoint.authority_rotation_chain,
+  }, {
+    workspaceId: checkpoint.workspace_id,
+    isOperatorAuthorized: options.isOperatorAuthorized,
+    invalidCode: "federation_authority_checkpoint_invalid",
+  });
+  if (!binding.ok) return { ok: false, code: binding.code, detail: binding.detail };
+  if (options.expectedAuthorityGenesisPublicKey !== undefined
+    && checkpoint.authority_genesis_public_key !== options.expectedAuthorityGenesisPublicKey) {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint authority genesis key differs from the designation" };
+  }
+  if (options.expectedAuthorityKeyGeneration !== undefined
+    && checkpoint.authority_key_generation !== options.expectedAuthorityKeyGeneration) {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint authority key generation differs from the designation" };
+  }
+  if (options.expectedAuthorityRotationChain !== undefined
+    && canonicalJson(checkpoint.authority_rotation_chain ?? []) !== canonicalJson(options.expectedAuthorityRotationChain)) {
+    return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint authority rotation chain differs from the designation" };
+  }
   try {
-    const authority = nodeIdFromPublicKeyB64(checkpoint.authority_public_key as string);
-    if (authority.node_id !== checkpoint.authority_node_id) {
-      return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint authority key does not derive to authority_node_id" };
-    }
     const operator = operatorIdFromPublicKeyB64(checkpoint.operator_public_key as string);
     if (operator.operator_id !== checkpoint.operator_id) {
       return { ok: false, code: "federation_authority_checkpoint_invalid", detail: "checkpoint operator id does not derive from its key" };
@@ -1231,6 +1444,8 @@ export interface CoordinationRequesterResolution {
   code?: FederationErrorCode;
   detail?: string;
   publicKey?: string | null;
+  /** Authorized keys from a verified stable-id rotation chain. */
+  keyring?: FederationKeyring | null;
 }
 
 export interface CoordinationAuthorityOptions {
@@ -1244,6 +1459,12 @@ export interface CoordinationAuthorityOptions {
   resolveRequester?: (nodeId: string) => CoordinationRequesterResolution;
   /** Operator keys pinned for this workspace (own + paired operators). */
   isOperatorAuthorized?: (operatorPublicKey: string) => boolean;
+  /**
+   * Fail-closed guard for a live authority process: return false when the
+   * on-disk designation/epoch no longer matches this running authority (for
+   * example after an operator epoch transition wrote a newer designation).
+   */
+  isCurrent?: () => boolean;
   /**
    * Verify that a resource + adapter/contract/identity binding is registered
    * for enforced fencing. Absent means no enforced grant can be issued.
@@ -1269,6 +1490,7 @@ export class CoordinationAuthority {
   private readonly now: () => number;
   private readonly resolveRequester: (nodeId: string) => CoordinationRequesterResolution;
   private readonly isOperatorAuthorized: (operatorPublicKey: string) => boolean;
+  private readonly isCurrent: (() => boolean) | null;
   private readonly verifyEnforcement: ((input: {
     canonicalResourceId: string;
     adapterId: string;
@@ -1296,6 +1518,7 @@ export class CoordinationAuthority {
       return { ok: false, code: "federation_not_paired", detail: "node is not a paired workspace member" };
     });
     this.isOperatorAuthorized = options.isOperatorAuthorized ?? (() => false);
+    this.isCurrent = options.isCurrent ?? null;
     this.verifyEnforcement = options.verifyEnforcement ?? null;
     this.ledgerPath = options.ledgerPath;
     ensureDir0700(path.dirname(this.ledgerPath));
@@ -1311,13 +1534,34 @@ export class CoordinationAuthority {
       }
       this.ledger = existing;
       if (options.authorityEpoch > existing.authority_epoch) {
-        // Operator re-designation: keep all fences/leases, re-sign cached
-        // responses at the new epoch so an idempotent retry does not look like
-        // an authority rollback to a client.
+        // Operator epoch transition: keep all fences/leases, re-sign active
+        // grant tokens with the new authority key, and re-sign cached responses
+        // at the new epoch so idempotent retries cannot return an old-key grant.
         this.ledger.authority_epoch = options.authorityEpoch;
+        for (const lock of Object.values(this.ledger.locks)) {
+          if (lock.token_signature) {
+            lock.authority_epoch = options.authorityEpoch;
+            lock.token_signature = signNodePayload(fencingTokenSigningPayload(lock), this.identity);
+          }
+        }
+        const locksById = new Map(Object.values(this.ledger.locks).map((lock) => [lock.lock_id, lock]));
         for (const seen of this.ledger.seen_requests) {
+          const result = seen.response.result;
+          if (isRecord(result)) {
+            if (isRecord(result.lock) && typeof result.lock.lock_id === "string") {
+              const updated = locksById.get(result.lock.lock_id);
+              if (updated) result.lock = updated;
+            }
+            if (Array.isArray(result.locks)) {
+              result.locks = result.locks.map((entry) => (
+                isRecord(entry) && typeof entry.lock_id === "string"
+                  ? (locksById.get(entry.lock_id) ?? entry)
+                  : entry
+              ));
+            }
+          }
           seen.response = signCoordinationResponse(
-            { ...seen.response, authority_epoch: options.authorityEpoch },
+            { ...seen.response, authority_epoch: options.authorityEpoch, result },
             this.identity,
           );
         }
@@ -1686,6 +1930,12 @@ export class CoordinationAuthority {
     };
 
     try {
+      if (this.isCurrent && !this.isCurrent()) {
+        throw new FederationError(
+          "federation_authority_rollback",
+          "authority designation/epoch is no longer current; restart the authority on the new epoch",
+        );
+      }
       const shape = validateCoordinationRequestShape(rawRequest, {
         authorityNodeId: this.authorityNodeId,
         workspaceId: this.workspaceId,
@@ -1698,7 +1948,7 @@ export class CoordinationAuthority {
       if (!resolution.ok || !resolution.publicKey) {
         throw new FederationError(resolution.code ?? "federation_not_paired", resolution.detail ?? "requester is not authorized");
       }
-      const signature = verifyCoordinationRequestSignature(request, resolution.publicKey);
+      const signature = verifyCoordinationRequestSignature(request, resolution.publicKey, resolution.keyring);
       if (!signature.ok) {
         throw new FederationError(signature.code ?? "federation_signature_invalid", signature.detail);
       }
@@ -2654,6 +2904,9 @@ export class FederationCoordinator {
           expectedAuthorityNodeId: this.designation.authority_node_id,
           expectedAuthorityPublicKey: this.designation.authority_public_key,
           expectedAuthorityEpoch: this.designation.epoch,
+          expectedAuthorityGenesisPublicKey: this.designation.authority_genesis_public_key,
+          expectedAuthorityKeyGeneration: this.designation.authority_key_generation,
+          expectedAuthorityRotationChain: this.designation.authority_rotation_chain,
           isOperatorAuthorized: operatorAuthorized,
         });
         if (!verified.ok || !verified.checkpoint) {
@@ -2663,6 +2916,12 @@ export class FederationCoordinator {
           );
         }
         checkpoint = verified.checkpoint;
+      }
+      if ((this.designation.authority_rotation_chain?.length ?? 0) > 0 && !checkpoint) {
+        throw new FederationError(
+          "federation_authority_bootstrap_required",
+          "a rotated authority key requires an operator-signed checkpoint before use",
+        );
       }
       if (!sameAuthority) {
         // An operator may re-designate another authority node, but only with
@@ -2927,6 +3186,8 @@ export class FederationCoordinator {
         requestId: request.request_id,
         requestSeq: request.request_seq,
         action,
+        ...((this.designation.authority_rotation_chain?.length ?? 0) > 0
+          ? { authorityKeyring: authorityCurrentKeyring(this.designation) } : {}),
       };
       const verified = verifyCoordinationResponse(response, pendingBase);
       if (!verified.ok || !verified.response) {
@@ -2948,6 +3209,8 @@ export class FederationCoordinator {
         requestId: request.request_id,
         requestSeq: request.request_seq,
         action,
+        ...((this.designation.authority_rotation_chain?.length ?? 0) > 0
+          ? { authorityKeyring: authorityCurrentKeyring(this.designation) } : {}),
       };
       const timer = setTimeout(() => {
         if (!this.pending.has(request.request_id)) return;
