@@ -122,6 +122,21 @@ CSPRNG for content keys, salts and nonces.
 - **Single authority per workspace.** An operator-signed designation names one
   authority node/key and epoch. The relay is transport only. There is no
   automatic failover, quorum or Byzantine consensus.
+- **Stable authority identity rotation.** A designation/checkpoint MAY carry
+  optional `authority_genesis_public_key`, `authority_key_generation` and
+  `authority_rotation_chain` fields; the authority's stable `node_id` remains
+  anchored to the genesis key. A rotated designation carries explicit
+  `previous_epoch`, `previous_authority_node_id` and
+  `previous_authority_public_key` fields and is operator-signed at a higher
+  epoch. Normal rotation keeps the same authority node id and durable
+  fence/lease/task ledger, must be signed by both old and new authority keys,
+  and makes authority responses/checkpoints accept the new key only. Compromised
+  authority recovery is a separate replacement procedure with a new authority
+  node identity and fresh ledger/checkpoint. Old private authority keys are
+  discarded; old-epoch/old-key objects are rejected by clients that have the new
+  designation/checkpoint. With no consensus, an isolated old authority copy is a
+  compromised-authority case, not a second accepted authority; fail-closed
+  behavior and operator revocation/replacement apply.
 - Requests `usb-mesh-coordination-request/v1` carry a durable per-requester
   `request_seq`, unique `request_id`, bounded expiry, action and payload,
   signed by the requester node key. Responses

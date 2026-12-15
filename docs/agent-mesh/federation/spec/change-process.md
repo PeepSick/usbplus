@@ -33,9 +33,11 @@ unless a future version explicitly defines a negotiation mechanism.
 - A new version MUST ship with test vectors, conformance updates, threat-model
   updates, rollback/upgrade notes and cross-version tests where compatibility is
   claimed.
-- Known v1 limitations (no node-key rotation, no coordination payload E2E,
-  no automatic authority failover, no global order/exactly-once) are explicit;
-  they are not silently fixed by compatible extensions.
+- Known v1 limitations (no coordination payload E2E, no automatic authority
+  failover, no global order/exactly-once) are explicit; they are not silently
+  fixed by compatible extensions. Node-key and authority rotation are now
+  implemented as compatible v1 extensions; mixed-version authorization remains
+  fail-closed and requires qualification.
 
 ## 3. Change categories
 

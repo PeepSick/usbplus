@@ -276,9 +276,10 @@ still NOT_RUN.
 
 Release-gate verification is added as a local runner and checklist. Current
 verdict is **BLOCKED** and final release is **NOT approved**: physical
-multi-machine evidence is NOT_RUN, node-key rotation is unimplemented,
-coordination metadata is relay-readable, and ENOSPC/soak validation is missing.
-A separate human release approval is always required. See
+multi-machine evidence is NOT_RUN, node-key/authority rotation is implemented
+in draft PR #112 but still requires final qualification, coordination metadata
+is relay-readable, and final-commit soak validation is incomplete. A separate
+human release approval is always required. See
 [phase-7.4-release-gate.md](phase-7.4-release-gate.md).
 ## 7.4 hardening — durability and soak (appended 2026-12-15)
 

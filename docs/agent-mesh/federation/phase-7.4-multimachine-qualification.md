@@ -178,17 +178,19 @@ The validator returns PASS only when:
 
 ## 5. Current status
 
-**NOT RUN.** The available local machine is a single Windows host; there is no
-independent macOS host, Linux host or second physical host available without
-user-provided access/provisioning. No multi-machine gate is claimed.
+**Host access is now available; the full qualification bundle is still NOT RUN.**
+The Windows PC, Mac Mini (SSH/Remote Login, Node 24.22.2 and repository clone
+prepared with explicit approval) and Linux VPS were attested as three distinct
+hosts; a real three-host concurrent-lock smoke was observed through a temporary
+WSS relay. Host attestations and the smoke are inputs only, not a qualification
+bundle or gate PASS.
 
-To proceed, the operator must provide/authorize at least:
-
-- one independent Windows node host (in addition to or instead of the local host);
-- one macOS node host;
-- one Linux node host (preferably the authority and/or relay host);
-- SSH/remote-command access or a documented manual run procedure for each;
-- no paid infrastructure unless separately approved.
+The remaining required action is to execute all eight scenario rows above on the
+Windows, Mac Mini and Linux VPS against the **same final release-candidate
+commit**, collect the host attestations, relay/node/authority logs and assertion
+artifacts, and validate a complete `independent_hosts` bundle. Public-port use
+must be conflict-checked first; no production/reverse-proxy/firewall/TLS changes
+are authorized; temporary relay/daemon processes must be stopped afterwards.
 
 After real runs, place the validated bundle under
 `evidence/federation/<date>-7.4-multimachine/` with checksums and a README

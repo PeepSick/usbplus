@@ -27,7 +27,7 @@ The runner performs:
    - `check-federation-7.1-hardening.mjs` (operator authority/high-water)
    - `check-federation-7.2.mjs` (batches/receipts/E2E/durability)
    - `check-federation-7.3.mjs` (single authority/locks/tasks/enforcement)
-   - `run-mesh-adversarial.mjs` (18 suites)
+   - `run-mesh-adversarial.mjs` (19 suites)
    - `check-federation-vectors.mjs` (vectors + schemas)
    - `check-mesh-6.mjs` (phase-6/adapter/evidence suite)
 3. Evidence bundle checksum verification (SHA-256 of every listed file) and a
@@ -37,8 +37,8 @@ The runner performs:
    `evidence/federation/*multimachine*/evidence.json` through
    `validateFederationQualification`. The current bundle directory has only a
    NOT_RUN README, so the result is `NOT_RUN`.
-5. Open-blocker scan: node-key rotation implementation presence and the
-   documented metadata/ENOSPC/soak gaps.
+5. Open-blocker scan: node-key/authority rotation implementation presence and
+   the documented metadata/ENOSPC/soak gaps.
 6. Separate final release approval is always required and is not implied by a
    READY_FOR_APPROVAL internal verdict.
 
@@ -53,16 +53,22 @@ the blockers below. A PASS of these checks does not approve a release.
 
 ## Current blockers
 
-1. **Physical multi-machine evidence NOT RUN.** Linux VPS and Windows were
-   paired through a real WSS relay and an advisory lock was acquired, but the
-   macOS/third client and the full required scenario set have not been executed
-   as an independent-host evidence bundle. Loopback/container/CI are separate
-   classes and cannot pass.
-2. **Node-key rotation (`key.rotate`)** remains unimplemented. Current safe
-   operator path is revoke + fresh node identity + re-pair.
+1. **Physical multi-machine evidence NOT RUN as a complete bundle.** Windows,
+   macOS and Linux hosts are reachable and host attestations plus a real 3-host
+   concurrent-lock smoke exist, but the full required scenario set has not been
+   executed and validated on one final release-candidate commit. Loopback/
+   container/CI are separate classes and cannot pass.
+2. **Node-key/authority rotation** is implemented in draft PR #112
+   (stable-node-id chains, relay high-water/`key.rotate`, rotated pairing,
+   chain-aware verification, authority epoch rotation and replacement paths).
+   The release blocker stays until the PR is merged and its final multi-host/
+   mixed-version qualification passes.
 3. **Coordination metadata confidentiality** is open: coordination frames are
    signed but readable by the relay. DIRECT content remains E2E-only.
-4. **No ENOSPC/disk-full fault injection and no long-duration soak run.**
+4. **ENOSPC fault injection is implemented and the 1h soak completed**, but the
+   required 24h soak and a final release-candidate scope/evaluation are not yet
+   complete. The soak commit/config is recorded in evidence; results from an
+   older commit are not counted automatically for a newer one.
 5. **Final release approval** is a separate human decision; this gate does not
    grant it.
 
