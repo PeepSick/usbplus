@@ -56,6 +56,8 @@ import {
   CoordinationAuthority,
   authorityCurrentKeyring,
   signCoordinationResponse,
+  coordinationResponseSigningPayload,
+  type CoordinationLockRecord,
   verifyCoordinationResponse,
   FEDERATION_COORDINATION_LEDGER_SCHEMA,
   FEDERATION_COORDINATION_RESPONSE_SCHEMA,
@@ -674,6 +676,21 @@ describe("phase 7.4 node signing-key rotation record", () => {
       release_reason: null,
     };
     lock.token_signature = signNodePayload(fencingTokenSigningPayload(lock), authorityGenesis);
+    const cachedGrant = signCoordinationResponse({
+      schema: FEDERATION_COORDINATION_RESPONSE_SCHEMA,
+      request_id: "cr_01J00000000000000000000000",
+      request_seq: 1,
+      workspace_id: WORKSPACE,
+      authority_node_id: authorityGenesis.node_id,
+      requester_node_id: holderNodeId,
+      action: "lock.acquire",
+      ok: true,
+      result: { lock },
+      error: null,
+      authority_epoch: 1,
+      issued_at: new Date(authorityNow).toISOString(),
+      protocol_version: FEDERATION_PROTOCOL_VERSION,
+    }, authorityGenesis);
     const ledger = {
       schema: FEDERATION_COORDINATION_LEDGER_SCHEMA,
       workspace_id: WORKSPACE,
@@ -685,7 +702,13 @@ describe("phase 7.4 node signing-key rotation record", () => {
       locks: { "custom:authority-rotation": lock },
       tasks: {},
       request_high_water: {},
-      seen_requests: [],
+      seen_requests: [{
+        request_id: "cr_01J00000000000000000000000",
+        requester_node_id: holderNodeId,
+        action: "lock.acquire",
+        request_seq: 1,
+        response: cachedGrant,
+      }],
       seen_operator_nonces: [],
       events: [],
     };
@@ -774,6 +797,18 @@ describe("phase 7.4 node signing-key rotation record", () => {
     expect(migratedLock.authority_epoch).toBe(2);
     expect(verifyNodePayload(fencingTokenSigningPayload(migratedLock), migratedLock.token_signature, rotated.identity.public_key)).toBe(true);
     expect(verifyNodePayload(fencingTokenSigningPayload(migratedLock), migratedLock.token_signature, authorityGenesis.public_key)).toBe(false);
+    const migratedResponse = authority.ledger.seen_requests[0]?.response;
+    expect(migratedResponse?.authority_epoch).toBe(2);
+    expect(migratedResponse?.signature.key_id).toBe(rotated.identity.key_id);
+    expect(verifyNodePayload(
+      coordinationResponseSigningPayload(migratedResponse!),
+      migratedResponse!.signature.value,
+      rotated.identity.public_key,
+    )).toBe(true);
+    const cachedLock = migratedResponse?.result?.lock as CoordinationLockRecord | undefined;
+    expect(cachedLock?.lock_id).toBe(lock.lock_id);
+    expect(cachedLock?.authority_epoch).toBe(2);
+    expect(cachedLock?.token_signature).toBe(migratedLock.token_signature);
     expect(() => new CoordinationAuthority({
       workspaceId: WORKSPACE,
       authorityNodeId: authorityGenesis.node_id,
