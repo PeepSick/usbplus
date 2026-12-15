@@ -154,3 +154,13 @@ audit. Phase 8 is not started.
 See [phase-7.4-flaky-tests.md](phase-7.4-flaky-tests.md). Known flakes are
 recorded with root-cause analysis; no assertion was weakened to obtain green
 CI.
+
+## Addendum — coordination metadata minimization (2026-12-15)
+
+The 7.4 coordination metadata inventory is in
+[phase-7.4-coordination-metadata.md](phase-7.4-coordination-metadata.md). The
+relay no longer logs action/payload or persists coordination frames, and a 7.3
+sentinel check covers task-description content. The audit's original finding
+remains: the relay process can still read sensitive coordination payload/result
+fields in memory; no coordination E2E envelope exists. This addendum does not
+close that blocker or approve a release.

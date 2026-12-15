@@ -144,7 +144,7 @@ S4 lock/fencing tests and S6 mixed-version/rotation-of-node-key matrix remain fo
 
 Implemented by `packages/mesh/tests/adversarial/federation-coordination.test.ts`
 (the runner at 7.3 time required 13 suites; it now requires 15 with 0 skips) and
-`scripts/check-federation-7.3.mjs` (61 checks at 7.3 time, now 76, real relay + authority daemon + node
+`scripts/check-federation-7.3.mjs` (61 checks at 7.3 time, now 77, real relay + authority daemon + node
 clients):
 
 - concurrent WRITE acquire and alias collision;
@@ -185,7 +185,7 @@ risks. 7.4 is not started.
   and tampered/wrong-scope enforcement registry rejection.
 - `check-federation-7.3.mjs` now loads an operator enforcement registry into the
   real authority daemon and proves enforced grant + real mutation + higher fence
-  + stale-token refusal over the real relay path (76 checks total).
+  + stale-token refusal over the real relay path plus the 7.4 C metadata sentinel (77 checks total).
 ## Phase 7.4.3 adversarial coverage (appended 2026-12-14)
 
 - 16th suite `federation-state-integrity`: corrupt authority ledger, client

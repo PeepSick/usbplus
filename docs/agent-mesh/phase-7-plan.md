@@ -199,3 +199,10 @@ ENOSPC/torn-write tests and a soak harness are implemented. Authority persist
 failure now reloads the durable ledger and cannot return a successful grant.
 The required 1h then 24h soak runs are pending; test flake observations are
 recorded in the federation flaky register.
+
+### Phase 7.4 coordination metadata status (appended 2026-12-15)
+
+Relay-visible metadata is inventoried; relay logs/state no longer include
+action/payload data and a 7.3 sentinel check covers task-description leakage.
+Full confidentiality from the relay process remains open (no coordination E2E
+envelope); threat-model residual is documented and gate remains BLOCKED.

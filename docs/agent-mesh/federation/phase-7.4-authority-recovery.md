@@ -199,7 +199,7 @@ reconstruct authority state.
   contiguous checkpoint chain, rollback and same-sequence fork rejection,
   designation epoch rollback, authority-change re-bootstrap, and local-authority
   seed from its own ledger.
-- `scripts/check-federation-7.3.mjs` (76 checks after the 7.4.2 additions;
+- `scripts/check-federation-7.3.mjs` (77 checks after the 7.4 C metadata sentinel addition;
   real relay + daemon + node clients) additionally covers: no checkpoint ->
   fresh client refuses; operator
   checkpoint verifies on peer; corrupting `authority.json` does not re-enable
