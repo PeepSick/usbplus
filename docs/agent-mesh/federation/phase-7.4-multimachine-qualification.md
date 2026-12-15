@@ -33,6 +33,33 @@ Host fingerprint examples (record only, no secrets):
 Never include private keys, tokens, pairing codes, or operator scopes in the
 evidence bundle.
 
+### 1.1 Host attestation helper
+
+Use `scripts/federation-host-attestation.mjs --host-id <label> --state-root <dir>`
+on each host. It records a stable machine fingerprint, OS/version/arch,
+non-loopback IPv4 addresses and the local federation node id/key fingerprint/
+workspace/relay pin. It never outputs private keys, tokens, pairing codes or
+message payloads. Attestation files are raw inputs for the final bundle, not a
+substitute for the runtime scenarios.
+
+### 1.2 macOS node setup (observed)
+
+The macOS host needs Node.js and a repository checkout before it can run the
+same commands as the other nodes. On the Mac Mini used for this qualification:
+
+- SSH: `peepsick@<mac-lan-address>` with the existing Windows Ed25519 key (port
+  22; Remote Login was already enabled and was not changed by the run).
+- Node 24.22.2 arm64 official tarball was unpacked to `~/usbplus-qual/node`;
+  npm must run with that bin directory on `PATH` because its shebang uses
+  `/usr/bin/env node`.
+- Repository checkout: `~/usbplus-qual/usbplus` (main, then the qualified
+  commit). Build with `node node_modules/typescript/bin/tsc -p
+  packages/mesh/tsconfig.json` and the relay project.
+- State root used for the smoke run: `~/usbplus-qual/state/mac`.
+
+Use placeholders in committed docs/commands; record the actual host address and
+fingerprint only in the final evidence bundle (never a private key or token).
+
 ## 2. Scenario matrix (all required)
 
 | ID | Scenario | Required observation |
@@ -166,3 +193,21 @@ To proceed, the operator must provide/authorize at least:
 After real runs, place the validated bundle under
 `evidence/federation/<date>-7.4-multimachine/` with checksums and a README
 stating OS/version/topology. Do not copy fixture data into that directory.
+
+## 6. Authority-node self-request / local dispatch evaluation
+
+The authority node does not get a silent local bypass. When the designated
+authority also issues a coordination request (from its own daemon or CLI), it
+uses the same local `CoordinationAuthority.handleRequest` path as a remote
+request: request shape, freshness, `request_seq` high-water, requester
+signature/key resolution, and operator authorization (where the action requires
+it) are checked before a mutation. The resulting response is signed by the
+authority and goes through the same client-side response/rollback verification
+and high-water acceptance path. The only difference is transport: it does not
+loop through the relay. The request is not treated as pre-authorized merely
+because the caller is the authority node.
+
+This is a code-path inspection, not a separate physical-host scenario. The
+multi-machine evidence bundle still must prove the authority's observed state
+and the corresponding client/fence behavior; never use a local self-request as
+a substitute for the required remote-host scenarios.

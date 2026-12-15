@@ -136,6 +136,10 @@ const USAGE = `usage: usb mesh <command> [options]
   federation operator-init [--workspace ws_...] [--root DIR] [--json]
                           create only the operator identity (distinct from the
                           node key; signs membership-affecting actions)
+  federation rotate-node [--reason TEXT] [--root DIR] [--json]
+                          operator-approved dual-signed signing-key rotation
+                          under the stable node id; requires the daemon stopped;
+                          emits a v2 node key chain usable for later pairing
   federation status [--root DIR] [--json]
                           node id, operator id, lifecycle state, peers, relay pin,
                           revocation generation/high-water and freshness
@@ -160,9 +164,15 @@ const USAGE = `usage: usb mesh <command> [options]
   federation health [--root DIR] [--json]
                           authenticated relay health (liveness/readiness only)
   federation authority set --node usb-mesh-node:... [--epoch N] [--root DIR] [--json]
-                          sign the operator designation of the single workspace
-                          lock/task authority; copy authority.json to each node
-                          (peers verify it against pinned operator keys)
+                          initial designation or authority replacement; operator
+                          signed; copy authority.json to each node (peers verify
+                          it against pinned operator keys)
+  federation authority rotate [--reason TEXT] [--root DIR] [--json]
+                          normal authority signing-key rotation: same stable node
+                          id, dual-signed key chain, operator-signed higher epoch,
+                          existing fences/leases preserved; stop the authority
+                          daemon first, then distribute the new designation and
+                          checkpoint
   federation authority status [--root DIR] [--json]
                           show the local designation/latch and whether it verifies
   federation authority checkpoint [--out FILE] [--seq N] [--root DIR] [--json]
@@ -1664,6 +1674,77 @@ async function commandFederation(flags) {
     return;
   }
 
+  if (action === "rotate-node") {
+    const identity = runtime.loadNodeIdentity(stateRoot);
+    if (!identity) fail("federation is not initialized; run federation init");
+    const operator = runtime.loadOperatorIdentity(stateRoot);
+    if (!operator) fail("no operator key: run federation operator-init");
+    const store = new runtime.FederationStateStore(stateRoot, identity.node_id);
+    const state = store.require();
+    if (!state.workspace_id) fail("rotation needs a workspace: run federation init with --workspace");
+    if (!runtime.isOperatorPinned(state, operator.public_key, state.workspace_id)) {
+      fail("the local operator key is not pinned for this workspace");
+    }
+    const rawAuthority = runtime.readCoordinationAuthorityConfig(stateRoot);
+    if (rawAuthority && typeof rawAuthority === "object" && rawAuthority.authority_node_id === identity.node_id) {
+      fail("this node is the designated coordination authority; use `federation authority rotate` for the operator-signed epoch transition");
+    }
+    if (identity.key_generation >= runtime.FEDERATION_NODE_KEY_ROTATION_MAX_CHAIN) {
+      fail("rotation chain length limit reached");
+    }
+    const running = runtime.readFederationRuntime(stateRoot);
+    if (running) {
+      let alive = false;
+      try {
+        process.kill(running.pid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+      if (alive) fail("stop the federation daemon before rotating: federation up reloads node.key only at startup");
+    }
+    const now = Date.now();
+    const newKey = runtime.generateNodeIdentity();
+    const rotated = runtime.createRotatedNodeIdentity({
+      current: identity,
+      newKey,
+      operator,
+      workspaceId: state.workspace_id,
+      now,
+      notBefore: now,
+      notAfter: now + runtime.FEDERATION_NODE_KEY_ROTATION_MAX_GRACE_MS,
+      reason: flags.reason ?? "operator-approved rotation",
+    });
+    const file = runtime.writeNodeIdentity(stateRoot, rotated.identity);
+    const body = {
+      rotated: true,
+      node_id: rotated.identity.node_id,
+      key_generation: rotated.identity.key_generation,
+      previous_key_id: identity.key_id,
+      new_key_id: rotated.identity.key_id,
+      record_hash: runtime.keyRotationRecordHash(rotated.record),
+      chain_head_hash: runtime.keyRotationRecordHash(rotated.record),
+      not_before: rotated.record.not_before,
+      not_after: rotated.record.not_after,
+      reason: rotated.record.reason,
+      operator_id: operator.operator_id,
+      key_file: file,
+      note: "start federation up to present the new rotation chain; old key is accepted only until not_after",
+    };
+    if (flags.json) {
+      print(body, true);
+      return;
+    }
+    process.stdout.write(`federation node ${body.node_id} rotated signing key\n`);
+    process.stdout.write(`  generation ${body.key_generation}\n`);
+    process.stdout.write(`  old key    ${body.previous_key_id}\n`);
+    process.stdout.write(`  new key    ${body.new_key_id}\n`);
+    process.stdout.write(`  grace      until ${body.not_after}\n`);
+    process.stdout.write(`  key file   ${body.key_file}\n`);
+    process.stdout.write("  next       start `usb mesh federation up` so the relay and peers receive the chain\n");
+    return;
+  }
+
   if (action === "status") {
     const store = new runtime.FederationStateStore(stateRoot);
     const state = store.load();
@@ -1846,10 +1927,28 @@ async function commandFederation(flags) {
       if (!/^usb-mesh-node:[A-Z2-7]{52}$/.test(flags.node)) fail("--node must be usb-mesh-node:...");
       if (!node.operator) fail("authority designation needs an operator key; run federation operator-init");
       let authorityPublicKey;
-      if (flags.node === node.identity.node_id) authorityPublicKey = node.identity.public_key;
-      else {
+      let authorityGenesisPublicKey;
+      let authorityKeyGeneration;
+      let authorityRotationChain;
+      if (flags.node === node.identity.node_id) {
+        authorityPublicKey = node.identity.public_key;
+        if (node.identity.key_generation > 0 || node.identity.rotation_chain.length > 0) {
+          authorityGenesisPublicKey = node.identity.genesis_public_key;
+          authorityKeyGeneration = node.identity.key_generation;
+          authorityRotationChain = node.identity.rotation_chain;
+        }
+      } else {
+        const peer = node.store.require().peers.find((entry) => entry.node_id === flags.node);
         authorityPublicKey = node.peerPublicKey(flags.node);
         if (!authorityPublicKey) fail("--node must be this node or a currently paired peer");
+        if ((peer?.key_generation ?? 0) > 0 || (peer?.rotation_chain?.length ?? 0) > 0) {
+          if (!peer?.genesis_public_key || !peer.rotation_chain) {
+            fail("paired authority rotation chain is incomplete");
+          }
+          authorityGenesisPublicKey = peer.genesis_public_key;
+          authorityKeyGeneration = peer.key_generation ?? peer.rotation_chain.length;
+          authorityRotationChain = peer.rotation_chain;
+        }
       }
       const rawExisting = runtime.readCoordinationAuthorityConfig(stateRoot);
       const existing = rawExisting && typeof rawExisting === "object" ? rawExisting : null;
@@ -1866,6 +1965,17 @@ async function commandFederation(flags) {
         epoch,
         generation: previousGeneration + 1,
         now: Date.now(),
+        ...(authorityRotationChain ? {
+          authorityGenesisPublicKey,
+          authorityKeyGeneration,
+          authorityRotationChain,
+        } : {}),
+        ...(existing && typeof existing.authority_node_id === "string"
+          && typeof existing.authority_public_key === "string" ? {
+            previousEpoch,
+            previousAuthorityNodeId: existing.authority_node_id,
+            previousAuthorityPublicKey: existing.authority_public_key,
+          } : {}),
       });
       const file = runtime.writeCoordinationAuthorityConfig(stateRoot, designation);
       const body = {
@@ -1886,6 +1996,142 @@ async function commandFederation(flags) {
       process.stdout.write(`authority ${flags.node} (epoch ${epoch})\n`);
       process.stdout.write(`  file     ${file}\n`);
       process.stdout.write("  signed with the operator key; copy it to peers; the relay is never the authority\n");
+      return;
+    }
+    if (sub === "rotate") {
+      if (!node.operator) fail("authority rotation needs an operator key; run federation operator-init");
+      const running = runtime.readFederationRuntime(stateRoot);
+      if (running) {
+        let alive = false;
+        try {
+          process.kill(running.pid, 0);
+          alive = true;
+        } catch {
+          alive = false;
+        }
+        if (alive) fail("stop the authority federation daemon before rotating; authority restart is required");
+      }
+      const now = Date.now();
+      let loaded;
+      try {
+        loaded = runtime.loadCoordinationDesignation(node, state.workspace_id, now);
+      } catch (cause) {
+        fail(cause instanceof Error ? cause.message : "authority designation does not verify");
+      }
+      if (!loaded || loaded.designation.authority_node_id !== node.identity.node_id) {
+        fail("authority rotate must run on the designated authority node");
+      }
+      const current = loaded.designation;
+      const paths = runtime.coordinationPaths(stateRoot);
+      let ledger;
+      try {
+        ledger = JSON.parse(fs.readFileSync(paths.ledger, "utf8"));
+      } catch {
+        fail("authority ledger is missing or unreadable");
+      }
+      if (!ledger || ledger.schema !== runtime.FEDERATION_COORDINATION_LEDGER_SCHEMA
+        || ledger.workspace_id !== state.workspace_id
+        || ledger.authority_node_id !== node.identity.node_id) {
+        fail("authority ledger does not belong to this workspace/authority");
+      }
+      if (ledger.authority_epoch > current.epoch) {
+        fail("authority ledger epoch is ahead of the active designation");
+      }
+      if (ledger.authority_epoch !== current.epoch) {
+        fail("authority ledger epoch does not match the active designation; start the authority on the active epoch first");
+      }
+      const operatorAuthorized = (publicKey) => node.operator.public_key === publicKey
+        || runtime.isOperatorPinned(state, publicKey, state.workspace_id);
+      const rawCheckpoint = runtime.readCoordinationCheckpointConfig(stateRoot);
+      let previousCheckpoint = null;
+      if (rawCheckpoint !== null) {
+        const verified = runtime.verifyCoordinationCheckpoint(rawCheckpoint, {
+          expectedWorkspaceId: state.workspace_id,
+          expectedAuthorityNodeId: node.identity.node_id,
+          expectedAuthorityPublicKey: current.authority_public_key,
+          expectedAuthorityEpoch: current.epoch,
+          expectedAuthorityGenesisPublicKey: current.authority_genesis_public_key,
+          expectedAuthorityKeyGeneration: current.authority_key_generation,
+          expectedAuthorityRotationChain: current.authority_rotation_chain,
+          isOperatorAuthorized: operatorAuthorized,
+        });
+        if (!verified.ok || !verified.checkpoint) {
+          fail(`existing authority checkpoint does not verify: ${verified.detail}`);
+        }
+        previousCheckpoint = verified.checkpoint;
+      }
+      const newKey = runtime.generateNodeIdentity();
+      const rotated = runtime.createRotatedNodeIdentity({
+        current: node.identity,
+        newKey,
+        operator: node.operator,
+        workspaceId: state.workspace_id,
+        now,
+        notBefore: now,
+        notAfter: now + runtime.FEDERATION_NODE_KEY_ROTATION_MAX_GRACE_MS,
+        reason: flags.reason ?? "operator-approved authority rotation",
+      });
+      const newEpoch = current.epoch + 1;
+      const designation = runtime.createCoordinationAuthorityDesignation({
+        operator: node.operator,
+        workspaceId: state.workspace_id,
+        authorityNodeId: node.identity.node_id,
+        authorityPublicKey: rotated.identity.public_key,
+        epoch: newEpoch,
+        generation: current.generation + 1,
+        now,
+        authorityGenesisPublicKey: rotated.identity.genesis_public_key,
+        authorityKeyGeneration: rotated.identity.key_generation,
+        authorityRotationChain: rotated.identity.rotation_chain,
+        previousEpoch: current.epoch,
+        previousAuthorityNodeId: node.identity.node_id,
+        previousAuthorityPublicKey: current.authority_public_key,
+      });
+      const checkpointSeq = previousCheckpoint ? previousCheckpoint.checkpoint_seq + 1 : 1;
+      const previousCheckpointHash = previousCheckpoint
+        ? runtime.coordinationCheckpointHash(previousCheckpoint)
+        : null;
+      const checkpoint = runtime.createCoordinationCheckpointFromLedger({
+        ledger,
+        authorityPublicKey: rotated.identity.public_key,
+        authorityEpoch: newEpoch,
+        authorityGenesisPublicKey: rotated.identity.genesis_public_key,
+        authorityKeyGeneration: rotated.identity.key_generation,
+        authorityRotationChain: rotated.identity.rotation_chain,
+        operator: node.operator,
+        checkpointSeq,
+        previousCheckpointHash,
+        now,
+      });
+      const keyFile = runtime.writeNodeIdentity(stateRoot, rotated.identity);
+      const designationFile = runtime.writeCoordinationAuthorityConfig(stateRoot, designation);
+      const checkpointFile = runtime.writeCoordinationCheckpointConfig(stateRoot, checkpoint);
+      const body = {
+        rotated: true,
+        authority_node_id: node.identity.node_id,
+        authority_public_key: rotated.identity.public_key,
+        authority_key_generation: rotated.identity.key_generation,
+        previous_authority_public_key: current.authority_public_key,
+        previous_epoch: current.epoch,
+        epoch: newEpoch,
+        generation: current.generation + 1,
+        checkpoint_seq: checkpointSeq,
+        checkpoint_hash: runtime.coordinationCheckpointHash(checkpoint),
+        key_file: keyFile,
+        designation_file: designationFile,
+        checkpoint_file: checkpointFile,
+        operator_id: node.operator.operator_id,
+        next: "start the authority daemon, then copy authority.json and checkpoint.json to every client before use",
+      };
+      if (flags.json) {
+        print(body, true);
+        return;
+      }
+      process.stdout.write(`authority ${body.authority_node_id} rotated to epoch ${body.epoch}\n`);
+      process.stdout.write(`  key       ${body.authority_public_key} (generation ${body.authority_key_generation})\n`);
+      process.stdout.write(`  checkpoint ${body.checkpoint_seq} ${body.checkpoint_hash}\n`);
+      process.stdout.write("  the old authority key is retired; distribute the new designation/checkpoint\n");
+      process.stdout.write("  restart the authority daemon; clients must verify the new epoch/checkpoint\n");
       return;
     }
     if (sub === "status") {
@@ -1944,6 +2190,9 @@ async function commandFederation(flags) {
           expectedAuthorityNodeId: node.identity.node_id,
           expectedAuthorityPublicKey: node.identity.public_key,
           expectedAuthorityEpoch: loaded.designation.epoch,
+          expectedAuthorityGenesisPublicKey: loaded.designation.authority_genesis_public_key,
+          expectedAuthorityKeyGeneration: loaded.designation.authority_key_generation,
+          expectedAuthorityRotationChain: loaded.designation.authority_rotation_chain,
           isOperatorAuthorized: operatorAuthorized,
         });
         if (!verifiedCheckpoint.ok || !verifiedCheckpoint.checkpoint) {
@@ -1961,6 +2210,11 @@ async function commandFederation(flags) {
       const checkpoint = runtime.createCoordinationCheckpointFromLedger({
         ledger,
         authorityPublicKey: node.identity.public_key,
+        ...((node.identity.key_generation > 0 || node.identity.rotation_chain.length > 0) ? {
+          authorityGenesisPublicKey: node.identity.genesis_public_key,
+          authorityKeyGeneration: node.identity.key_generation,
+          authorityRotationChain: node.identity.rotation_chain,
+        } : {}),
         operator: node.operator,
         checkpointSeq,
         previousCheckpointHash,

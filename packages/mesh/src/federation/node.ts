@@ -22,7 +22,10 @@ import {
   FEDERATION_PROTOCOL_VERSION,
   FEDERATION_RELAY_PROTOCOL_VERSION,
   type FederationErrorCode,
+  type FederationKeyring,
+  type FederationKeyRotateMessage,
   type FederationPeerStatus,
+  type NodeKeyRotation,
   type FederationRevokeMessage,
   type FederationRuntimeSnapshot,
   type FederationStatus,
@@ -74,6 +77,11 @@ import {
   type FederationRelayClientOptions,
   type RelayTlsOptions,
 } from "./client.js";
+import {
+  keyRotationAcceptedKeys,
+  keyRotationRecordHash,
+  verifyNodeKeyRotationChain,
+} from "./key-rotation.js";
 import { FederationReplicationRuntime } from "./replication-runtime.js";
 import { FederationCoordinationRuntime, loadCoordinationDesignation } from "./coordination-runtime.js";
 import type { CoordinatorLocalPermissionDecision, CoordinatorLocalPermissionInput } from "./coordination.js";
@@ -384,6 +392,51 @@ export class FederationNode {
     return peer && peer.state === "PAIRED" ? peer.public_key : null;
   }
 
+  /** Authorized keys for this node's own stable id at `now`. */
+  identityKeyring(now: number = (this.options.now ?? Date.now)()): FederationKeyring {
+    const chain = verifyNodeKeyRotationChain(this.identity.rotation_chain, {
+      genesisPublicKey: this.identity.genesis_public_key,
+      expectedNodeId: this.identity.node_id,
+    });
+    return {
+      node_id: this.identity.node_id,
+      keys: chain.ok
+        ? keyRotationAcceptedKeys(chain, now).map((entry) => ({
+          key_id: entry.key_id,
+          public_key: entry.public_key,
+        }))
+        : [{ key_id: this.identity.key_id, public_key: this.identity.public_key }],
+    };
+  }
+
+  /**
+   * Authorized peer keys from the verified stable-id chain at `now`: the current
+   * key plus retired keys still inside their grace window. Fails closed (null)
+   * if the stored chain cannot be verified against pinned operator keys.
+   */
+  peerKeyring(nodeId: string, now: number = (this.options.now ?? Date.now)()): FederationKeyring | null {
+    const state = this.store.load();
+    if (!state) return null;
+    const peer = findPeer(state, nodeId);
+    if (!peer || peer.state !== "PAIRED" || isRevoked(state, peer.node_id) || isDistrusted(state, peer.node_id)) {
+      return null;
+    }
+    const chain = verifyNodeKeyRotationChain(peer.rotation_chain ?? [], {
+      genesisPublicKey: peer.genesis_public_key ?? peer.public_key,
+      expectedNodeId: peer.node_id,
+      expectedWorkspaceId: peer.workspace_id,
+      isOperatorAuthorized: (operatorPublicKey) => isOperatorPinned(state, operatorPublicKey, peer.workspace_id),
+    });
+    if (!chain.ok) return null;
+    return {
+      node_id: peer.node_id,
+      keys: keyRotationAcceptedKeys(chain, now).map((entry) => ({
+        key_id: entry.key_id,
+        public_key: entry.public_key,
+      })),
+    };
+  }
+
   private log(entry: Record<string, unknown>): void {
     this.options.log?.({ ...entry, node_id: this.identity.node_id });
   }
@@ -671,6 +724,9 @@ export class FederationNode {
         return;
       case "relay.revocation":
         return;
+      case "key.rotate":
+        this.handleKeyRotation(message as FederationKeyRotateMessage, now);
+        return;
       case "federation.revoke_ack":
         this.handleRevokeAck(message as RelayRevokeAckMessage);
         return;
@@ -702,6 +758,68 @@ export class FederationNode {
         this.recordRefusal("federation_invalid_message", "unknown federated message type", message.type);
         return;
     }
+  }
+
+  private handleKeyRotation(message: FederationKeyRotateMessage, now: number): void {
+    const state = this.store.load();
+    if (!state || !state.workspace_id || message.workspace_id !== state.workspace_id) return;
+    if (typeof message.node_id !== "string" || !isNodeId(message.node_id)) return;
+    const peer = findPeer(state, message.node_id);
+    if (!peer || peer.state !== "PAIRED") return;
+    if (isRevoked(state, peer.node_id) || isDistrusted(state, peer.node_id)) return;
+    const genesis = peer.genesis_public_key ?? peer.public_key;
+    if (message.genesis_public_key !== genesis) {
+      this.recordRefusal("federation_key_chain_invalid", "key.rotate genesis does not match the paired peer", "key.rotate");
+      return;
+    }
+    const verified = verifyNodeKeyRotationChain(message.rotation_chain, {
+      genesisPublicKey: genesis,
+      expectedNodeId: peer.node_id,
+      expectedWorkspaceId: state.workspace_id,
+      isOperatorAuthorized: (operatorPublicKey) => isOperatorPinned(state, operatorPublicKey, state.workspace_id!),
+    });
+    if (!verified.ok) {
+      this.recordRefusal(verified.code ?? "federation_key_chain_invalid", verified.detail, "key.rotate");
+      return;
+    }
+    if (verified.generation !== message.key_generation || verified.current_public_key === null) return;
+    const currentGeneration = peer.key_generation ?? 0;
+    if (verified.generation < currentGeneration) {
+      this.recordRefusal("federation_key_rotation_stale", "key.rotate is below the stored peer key generation", "key.rotate");
+      return;
+    }
+    let existingHead: string | null = null;
+    if (currentGeneration > 0) {
+      const existingRecord = (peer.rotation_chain ?? [])[currentGeneration - 1];
+      if (!existingRecord) {
+        this.recordRefusal("federation_key_chain_invalid", "stored peer chain is missing its head record", "key.rotate");
+        return;
+      }
+      existingHead = keyRotationRecordHash(existingRecord as NodeKeyRotation);
+    }
+    if (verified.generation === currentGeneration) {
+      if (existingHead !== verified.chain_head_hash || peer.public_key !== verified.current_public_key) {
+        this.recordRefusal("federation_key_rotation_fork", "key.rotate forks the stored peer key chain", "key.rotate");
+      }
+      return;
+    }
+    if (currentGeneration > 0) {
+      const prefix = (message.rotation_chain as NodeKeyRotation[])[currentGeneration - 1];
+      if (!prefix || keyRotationRecordHash(prefix) !== existingHead) {
+        this.recordRefusal("federation_key_rotation_fork", "key.rotate does not extend the stored peer key chain", "key.rotate");
+        return;
+      }
+    }
+    this.store.update((current) => {
+      const target = findPeer(current, peer.node_id);
+      if (!target || target.state !== "PAIRED") return;
+      target.public_key = verified.current_public_key!;
+      target.key_id = verified.current_key_id!;
+      target.key_generation = verified.generation;
+      target.genesis_public_key = genesis;
+      target.rotation_chain = message.rotation_chain;
+      target.updated_at = isoNow(now);
+    });
   }
 
   private handleRevokeAck(message: RelayRevokeAckMessage): void {
@@ -773,6 +891,9 @@ export class FederationNode {
           requester_public_key: request.requester_public_key,
           operator_id: request.operator_id,
           operator_public_key: request.operator_public_key,
+          requester_genesis_public_key: request.requester_genesis_public_key ?? null,
+          requester_key_generation: request.requester_key_generation ?? null,
+          requester_rotation_chain: request.requester_rotation_chain,
         });
         current.state = current.state === "REVOKED" ? "REVOKED" : deriveNodeState(current, true);
       }
@@ -854,6 +975,12 @@ export class FederationNode {
         updated_at: pairedAt,
         pairing_token_hash: current.token_hash,
         last_seen_at: pairedAt,
+        ...(approval.approver_rotation_chain && approval.approver_rotation_chain.length > 0 ? {
+          genesis_public_key: approval.approver_genesis_public_key ?? approval.approver_public_key,
+          key_generation: approval.approver_key_generation ?? approval.approver_rotation_chain.length,
+          key_id: nodeIdFromPublicKeyB64(approval.approver_public_key).key_id,
+          rotation_chain: approval.approver_rotation_chain,
+        } : {}),
       });
       pinOperatorKey(state, {
         operator_id: approval.operator_id,
@@ -906,9 +1033,10 @@ export class FederationNode {
       this.recordRefusal("federation_distrusted", "revocation from a locally distrusted peer", "federation.revoke");
       return;
     }
-    const trusted = record.by_node_id === this.identity.node_id
-      || (findPeer(state, record.by_node_id)?.state === "PAIRED"
-        && findPeer(state, record.by_node_id)?.public_key === record.by_public_key);
+    const signerKeyring = record.by_node_id === this.identity.node_id
+      ? this.identityKeyring(now)
+      : this.peerKeyring(record.by_node_id, now);
+    const trusted = signerKeyring?.keys.some((key) => key.public_key === record.by_public_key) ?? false;
     if (!trusted) {
       this.recordRefusal("federation_not_paired", "revocation signer is not a paired peer", "federation.revoke");
       return;
@@ -932,6 +1060,7 @@ export class FederationNode {
       isOperatorAuthorized: (operatorPublicKey, workspaceId) =>
         isOperatorPinned(state, operatorPublicKey, workspaceId)
         || this.operator?.public_key === operatorPublicKey,
+      signerKeyring,
     });
     if (!verified.ok) {
       this.recordRefusal(verified.code, verified.detail, "federation.revoke");
@@ -1160,9 +1289,26 @@ export class FederationNode {
     if (!matched.requester_public_key) {
       throw new FederationError("federation_pairing_token_invalid", "pending request has no requester key");
     }
-    const derivedRequester = nodeIdFromPublicKeyB64(matched.requester_public_key);
-    if (derivedRequester.node_id !== matched.requester_node_id) {
-      throw new FederationError("federation_not_paired", "pending request requester key does not match its node id");
+    const requesterGeneration = matched.requester_key_generation ?? 0;
+    const requesterChain = matched.requester_rotation_chain ?? [];
+    if (requesterGeneration > 0 || requesterChain.length > 0) {
+      if (!matched.requester_genesis_public_key || requesterChain.length !== requesterGeneration) {
+        throw new FederationError("federation_key_rotation_invalid", "pending request rotation chain is incomplete");
+      }
+      const chain = verifyNodeKeyRotationChain(requesterChain, {
+        genesisPublicKey: matched.requester_genesis_public_key,
+        expectedNodeId: matched.requester_node_id,
+        expectedWorkspaceId: matched.workspace_id,
+        isOperatorAuthorized: (operatorPublicKey) => operatorPublicKey === matched.operator_public_key,
+      });
+      if (!chain.ok || chain.current_public_key !== matched.requester_public_key) {
+        throw new FederationError(chain.code ?? "federation_key_rotation_invalid", chain.detail || "pending request rotation chain does not verify");
+      }
+    } else {
+      const derivedRequester = nodeIdFromPublicKeyB64(matched.requester_public_key);
+      if (derivedRequester.node_id !== matched.requester_node_id) {
+        throw new FederationError("federation_not_paired", "pending request requester key does not match its node id");
+      }
     }
     if (isRevoked(state, matched.requester_node_id)) {
       throw new FederationError("federation_revoked", "the requester is revoked");
@@ -1179,6 +1325,9 @@ export class FederationNode {
       operator_id: matched.operator_id ?? "",
       operator_public_key: matched.operator_public_key ?? "",
       operator_signature: "",
+      requester_genesis_public_key: matched.requester_genesis_public_key ?? undefined,
+      requester_key_generation: matched.requester_key_generation ?? undefined,
+      requester_rotation_chain: matched.requester_rotation_chain,
     };    const approval = createPairingApproval({ identity: this.identity, operator, request, now });
     this.ensureOwnOperatorPinned();
 
@@ -1222,6 +1371,12 @@ export class FederationNode {
         updated_at: pairedAt,
         pairing_token_hash: record.token_hash,
         last_seen_at: pairedAt,
+        ...(record.requester_rotation_chain && record.requester_rotation_chain.length > 0 ? {
+          genesis_public_key: record.requester_genesis_public_key ?? record.requester_public_key!,
+          key_generation: record.requester_key_generation ?? record.requester_rotation_chain.length,
+          key_id: nodeIdFromPublicKeyB64(record.requester_public_key!).key_id,
+          rotation_chain: record.requester_rotation_chain,
+        } : {}),
       });
       current.state = deriveNodeState(current, true);
       prunePairingTokens(current);

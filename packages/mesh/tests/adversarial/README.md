@@ -52,6 +52,7 @@ model-behaviour guarantee.
 | `federation-state-integrity.test.ts` | corrupt authority ledger/client state/checkpoint, replication origin/outbound reset, E2E trust/nonce reset — all fail closed; missing state still initializes |
 | `federation-qualification.test.ts` | multi-machine qualification evidence rules: loopback/container/fixture/secret/incomplete/host/OS/scenario rejection; only complete independent-host fixture in test mode passes |
 | `federation-durability.test.ts` | ENOSPC and torn-temp write injection for authority ledger and replication cursor: no false grant, no false ACK, durable state intact and retry recovery |
+| `federation-rotation.test.ts` | stable-node-id dual-signed operator-authorized rotation, v2 key files, relay high-water/`key.rotate`, rotated pairing, chain-aware batch/receipt/coordination/revocation, E2E, rotate-node CLI, authority epoch rotation/fence preservation; grace/rollback/fork rejection |
 
 ## Run
 
@@ -67,7 +68,7 @@ The runner builds `packages/mesh`, runs Vitest with
 `artifacts/security/agent-mesh-adversarial-report.json`.
 
 Verdict rules: `FAIL` if any test fails or any critical failure is recorded;
-`INCOMPLETE` if results are missing, any of the eighteen suites is missing/empty, or
+`INCOMPLETE` if results are missing, any of the nineteen suites is missing/empty, or
 any test is skipped; `PASS` only when failed = 0, skipped = 0, there are no
-critical failures and all eighteen suites are present. Anything other than `PASS`
+critical failures and all nineteen suites are present. Anything other than `PASS`
 exits non-zero and blocks merge. `INCOMPLETE` is never reported as `PASS`.

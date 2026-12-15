@@ -17,6 +17,7 @@ export const FEDERATION_PROTOCOL_VERSION = "usb-mesh-federation/v1";
 export const FEDERATION_RELAY_PROTOCOL_VERSION = "usb-mesh-relay/v1";
 export const FEDERATION_STATE_SCHEMA = "usb-mesh-federation-state/v1";
 export const FEDERATION_NODE_KEY_SCHEMA = "usb-mesh-federation-node-key/v1";
+export const FEDERATION_NODE_KEY_SCHEMA_V2 = "usb-mesh-federation-node-key/v2";
 export const FEDERATION_NODE_ID_PREFIX = "usb-mesh-node:";
 export const FEDERATION_RELAY_ID_PREFIX = "usb-mesh-relay:";
 export const FEDERATION_PAIRING_TOKEN_SCHEMA = "usb-mesh-federation-pairing-token/v1";
@@ -38,6 +39,10 @@ export const FEDERATION_COORDINATION_GRANT_SCHEMA = "usb-mesh-coordination-lock-
 export const FEDERATION_COORDINATION_OPERATOR_SCOPE_SCHEMA = "usb-mesh-coordination-operator-scope/v1";
 export const FEDERATION_COORDINATION_CHECKPOINT_SCHEMA = "usb-mesh-coordination-checkpoint/v1";
 export const FEDERATION_COORDINATION_ENFORCEMENT_REGISTRY_SCHEMA = "usb-mesh-coordination-enforcement/v1";
+export const FEDERATION_NODE_KEY_ROTATION_SCHEMA = "usb-mesh-federation-key-rotation/v1";
+export const FEDERATION_NODE_KEY_ROTATION_SCOPE_SCHEMA = "usb-mesh-federation-key-rotation-scope/v1";
+export const FEDERATION_NODE_KEY_ROTATION_MAX_CHAIN = 64;
+export const FEDERATION_NODE_KEY_ROTATION_MAX_GRACE_MS = 24 * 60 * 60_000;
 export const FEDERATION_COORDINATION_REQUEST_ID_RE = /^cr_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_COORDINATION_TASK_ID_RE = /^task_[0-9A-HJKMNP-TV-Z]{26}$/;
 export const FEDERATION_COORDINATION_ATTEMPT_ID_RE = /^att_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -167,7 +172,13 @@ export type FederationErrorCode =
   | "federation_task_reconciliation_required"
   | "federation_task_fence_stale"
   | "federation_permission_required"
-  | "federation_fence_unenforceable";
+  | "federation_fence_unenforceable"
+  | "federation_key_rotation_invalid"
+  | "federation_key_rotation_stale"
+  | "federation_key_rotation_fork"
+  | "federation_key_chain_invalid"
+  | "federation_key_retired"
+  | "federation_key_unknown";
 
 export class FederationError extends Error {
   readonly code: FederationErrorCode;
@@ -268,6 +279,51 @@ export interface OperatorSignature {
   value: string;
 }
 
+/**
+ * Stable-node-id key rotation (7.4 A). The node id is derived from the genesis
+ * key and does not change; each rotation authorizes a successor Ed25519 signing
+ * key in a monotonic, hash-linked, dual-signed and operator-authorized chain.
+ */
+export interface NodeKeyRotationScope {
+  schema: typeof FEDERATION_NODE_KEY_ROTATION_SCOPE_SCHEMA;
+  workspace_id: string;
+  target_node_id: string;
+  action: "rotate";
+  generation: number;
+  old_key_id: string;
+  new_key_id: string;
+  not_before: string;
+  not_after: string;
+  issued_at: string;
+  expires_at: string;
+  nonce: string;
+}
+
+/** Authorized signing keys for one stable node id at a point in time. */
+export interface FederationKeyring {
+  node_id: string;
+  keys: Array<{ key_id: string; public_key: string }>;
+}
+
+export interface NodeKeyRotation {
+  schema: typeof FEDERATION_NODE_KEY_ROTATION_SCHEMA;
+  workspace_id: string;
+  node_id: string;
+  generation: number;
+  old_key_id: string;
+  old_public_key: string;
+  new_key_id: string;
+  new_public_key: string;
+  previous_record_hash: string | null;
+  not_before: string;
+  not_after: string;
+  reason: string;
+  operator_scope: NodeKeyRotationScope;
+  operator_signature: OperatorSignature;
+  old_key_signature: string;
+  new_key_signature: string;
+}
+
 export interface PairRequestBody {
   workspace_id: string;
   requester_node_id: string;
@@ -281,6 +337,10 @@ export interface PairRequestBody {
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
+  /** Present when the requester has rotated its stable-id signing key. */
+  requester_genesis_public_key?: string;
+  requester_key_generation?: number;
+  requester_rotation_chain?: NodeKeyRotation[];
 }
 
 export interface PairRequestMessage extends BaseMessage, PairRequestBody {
@@ -302,6 +362,10 @@ export interface PairApproveBody {
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
+  /** Present when the target has rotated its stable-id signing key. */
+  approver_genesis_public_key?: string;
+  approver_key_generation?: number;
+  approver_rotation_chain?: NodeKeyRotation[];
 }
 
 export interface PairApproveMessage extends BaseMessage, PairApproveBody {
@@ -364,6 +428,15 @@ export interface RelayRevocationMessage extends BaseMessage {
   relay_id: string;
   revocation: RelayRevocationSnapshot;
   signature: string;
+}
+
+export interface FederationKeyRotateMessage extends BaseMessage {
+  type: "key.rotate";
+  node_id: string;
+  workspace_id: string;
+  genesis_public_key: string;
+  key_generation: number;
+  rotation_chain: NodeKeyRotation[];
 }
 
 export interface RelayRevokeAckMessage extends BaseMessage {
@@ -630,6 +703,14 @@ export interface CoordinationAuthorityDesignation {
   operator_id: string;
   operator_public_key: string;
   signature: string;
+  /** Present when the stable authority node has rotated its signing key. */
+  authority_genesis_public_key?: string;
+  authority_key_generation?: number;
+  authority_rotation_chain?: NodeKeyRotation[];
+  /** Explicit operator-signed epoch transition metadata for a rotated authority. */
+  previous_epoch?: number;
+  previous_authority_node_id?: string;
+  previous_authority_public_key?: string;
 }
 
 export type RelayToNodeMessage =
@@ -650,6 +731,7 @@ export type RelayToNodeMessage =
   | FederationRelayReceiptMessage
   | FederationDestinationReceiptMessage
   | FederationResyncMessage
+  | FederationKeyRotateMessage
   | CoordinationRequestMessage
   | CoordinationResponseMessage
   | { type: "pong"; protocol_version: string; issued_at: string };

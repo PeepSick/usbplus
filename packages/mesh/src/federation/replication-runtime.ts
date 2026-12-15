@@ -175,6 +175,7 @@ export class FederationReplicationRuntime {
     const auth = this.node.authorizePeer(origin);
     const result = this.engine.receiveBatch(batch, {
       originPublicKey: this.node.peerPublicKey(origin),
+      originKeyring: this.node.peerKeyring(origin) ?? undefined,
       authorized: auth.ok
         ? { ok: true }
         : { ok: false, code: auth.code, detail: auth.detail },
@@ -233,6 +234,7 @@ export class FederationReplicationRuntime {
     const state = this.node.store.load();
     const verified = verifyDestinationReceipt(receipt, {
       recipientPublicKey: peer.public_key,
+      recipientKeyring: this.node.peerKeyring(receipt.recipient_node_id) ?? undefined,
       expected: {
         originNodeId: this.node.identity.node_id,
         workspaceId: state?.workspace_id ?? undefined,

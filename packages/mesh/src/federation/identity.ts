@@ -17,14 +17,23 @@ import {
   FederationError,
   FEDERATION_NODE_ID_PREFIX,
   FEDERATION_NODE_ID_RE,
+  FEDERATION_NODE_KEY_SCHEMA_V2,
   FEDERATION_RELAY_ID_PREFIX,
   FEDERATION_RELAY_ID_RE,
+  type NodeKeyRotation,
 } from "./protocol.js";
 import { canonicalJson } from "../protocol/canonical.js";
 import { encodeBase32 } from "../protocol/ids.js";
 import { atomicWriteFile0600, readJsonFile } from "../store/fsutil.js";
 import { ensureFederationDir, nodeKeyPath } from "./paths.js";
 import { assertPrivateKeyPermissions, hardenPrivateKeyFile, inspectPrivateKeyPermissions } from "./keyfile.js";
+import {
+  createNodeKeyRotationRecord,
+  keyRotationRecordHash,
+  nodeIdFromGenesisPublicKeyB64,
+  verifyNodeKeyRotationChain,
+} from "./key-rotation.js";
+import type { OperatorIdentity } from "./operator.js";
 
 export const NODE_KEY_SCHEMA = "usb-mesh-federation-node-key/v1";
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -36,9 +45,15 @@ export interface NodeIdentity {
   public_key: string;
   privateKey: crypto.KeyObject;
   publicKey: crypto.KeyObject;
+  /** Genesis-anchored signing key generation; 0 for a never-rotated node. */
+  key_generation: number;
+  /** Full operator-authorized rotation chain; empty for a v1/never-rotated node. */
+  rotation_chain: NodeKeyRotation[];
+  /** Genesis public key whose hash is the stable node_id. */
+  genesis_public_key: string;
 }
 
-export interface NodeKeyFile {
+export interface NodeKeyFileV1 {
   schema: typeof NODE_KEY_SCHEMA;
   node_id: string;
   fingerprint: string;
@@ -47,6 +62,21 @@ export interface NodeKeyFile {
   private_key_pem: string;
   created_at: string;
 }
+
+export interface NodeKeyFileV2 {
+  schema: typeof FEDERATION_NODE_KEY_SCHEMA_V2;
+  node_id: string;
+  fingerprint: string;
+  genesis_public_key: string;
+  key_generation: number;
+  key_id: string;
+  public_key: string;
+  private_key_pem: string;
+  created_at: string;
+  rotation_chain: NodeKeyRotation[];
+}
+
+export type NodeKeyFile = NodeKeyFileV1 | NodeKeyFileV2;
 
 export function rawPublicKey(key: crypto.KeyObject): Buffer {
   const der = key.export({ type: "spki", format: "der" }) as Buffer;
@@ -107,6 +137,9 @@ export function identityFromKeys(publicKey: crypto.KeyObject, privateKey: crypto
     public_key: publicKeyB64,
     privateKey,
     publicKey,
+    key_generation: 0,
+    rotation_chain: [],
+    genesis_public_key: publicKeyB64,
   };
 }
 
@@ -116,19 +149,34 @@ export function generateNodeIdentity(): NodeIdentity {
 }
 
 export function nodeIdentityToFile(identity: NodeIdentity): NodeKeyFile {
+  const private_key_pem = identity.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  if (identity.key_generation === 0 && identity.rotation_chain.length === 0) {
+    return {
+      schema: NODE_KEY_SCHEMA,
+      node_id: identity.node_id,
+      fingerprint: identity.fingerprint,
+      key_id: identity.key_id,
+      public_key: identity.public_key,
+      private_key_pem,
+      created_at: new Date().toISOString(),
+    };
+  }
   return {
-    schema: NODE_KEY_SCHEMA,
+    schema: FEDERATION_NODE_KEY_SCHEMA_V2,
     node_id: identity.node_id,
     fingerprint: identity.fingerprint,
+    genesis_public_key: identity.genesis_public_key,
+    key_generation: identity.key_generation,
     key_id: identity.key_id,
     public_key: identity.public_key,
-    private_key_pem: identity.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    private_key_pem,
     created_at: new Date().toISOString(),
+    rotation_chain: identity.rotation_chain,
   };
 }
 
 export function nodeIdentityFromFile(file: NodeKeyFile): NodeIdentity {
-  if (file.schema !== NODE_KEY_SCHEMA) {
+  if (!file || (file.schema !== NODE_KEY_SCHEMA && file.schema !== FEDERATION_NODE_KEY_SCHEMA_V2)) {
     throw new FederationError("federation_node_key_invalid", "node key file schema mismatch");
   }
   let privateKey: crypto.KeyObject;
@@ -138,14 +186,55 @@ export function nodeIdentityFromFile(file: NodeKeyFile): NodeIdentity {
     throw new FederationError("federation_node_key_invalid", "node key file is not a readable PEM key");
   }
   const publicKey = crypto.createPublicKey(privateKey);
-  const identity = identityFromKeys(publicKey, privateKey);
-  if (identity.node_id !== file.node_id) {
-    throw new FederationError("federation_node_key_invalid", "node key file node_id does not match its private key");
-  }
-  if (identity.public_key !== file.public_key) {
+  const current = identityFromKeys(publicKey, privateKey);
+  if (current.public_key !== file.public_key) {
     throw new FederationError("federation_node_key_invalid", "node key file public key does not match its private key");
   }
-  return identity;
+  if (file.schema === NODE_KEY_SCHEMA) {
+    if (current.node_id !== file.node_id) {
+      throw new FederationError("federation_node_key_invalid", "node key file node_id does not match its private key");
+    }
+    if (current.key_id !== file.key_id) {
+      throw new FederationError("federation_node_key_invalid", "node key file key_id does not match its private key");
+    }
+    return current;
+  }
+  const generation = file.key_generation;
+  const chain = file.rotation_chain;
+  if (!Number.isSafeInteger(generation) || generation < 0 || !Array.isArray(chain) || chain.length !== generation) {
+    throw new FederationError("federation_key_chain_invalid", "rotated node key file generation/chain is inconsistent");
+  }
+  let genesisDerived: { node_id: string; fingerprint: string; key_id: string };
+  try {
+    genesisDerived = nodeIdFromGenesisPublicKeyB64(file.genesis_public_key);
+  } catch {
+    throw new FederationError("federation_key_chain_invalid", "rotated node genesis key is invalid");
+  }
+  if (genesisDerived.node_id !== file.node_id || genesisDerived.fingerprint !== file.fingerprint) {
+    throw new FederationError("federation_key_chain_invalid", "rotated node node_id/fingerprint does not match the genesis key");
+  }
+  const verified = verifyNodeKeyRotationChain(chain, {
+    genesisPublicKey: file.genesis_public_key,
+    expectedNodeId: file.node_id,
+  });
+  if (!verified.ok) {
+    throw new FederationError(verified.code ?? "federation_key_chain_invalid", verified.detail);
+  }
+  if (verified.current_public_key !== file.public_key || verified.current_key_id !== file.key_id
+    || verified.generation !== generation) {
+    throw new FederationError("federation_key_chain_invalid", "rotated node key file does not match the chain head");
+  }
+  if (current.key_id !== file.key_id) {
+    throw new FederationError("federation_key_chain_invalid", "rotated node key_id does not match the current private key");
+  }
+  return {
+    ...current,
+    node_id: file.node_id,
+    fingerprint: file.fingerprint,
+    key_generation: generation,
+    rotation_chain: chain,
+    genesis_public_key: file.genesis_public_key,
+  };
 }
 
 /** POSIX owner-only mode and Windows owner-only ACL; see keyfile.ts. */
@@ -167,6 +256,72 @@ export function nodeKeyPermissionReport(stateRoot: string): ReturnType<typeof in
   const file = nodeKeyPath(stateRoot);
   if (!fs.existsSync(file)) return null;
   return inspectPrivateKeyPermissions(file);
+}
+
+export function writeNodeIdentity(stateRoot: string, identity: NodeIdentity): string {
+  ensureFederationDir(stateRoot);
+  const destination = nodeKeyPath(stateRoot);
+  atomicWriteFile0600(destination, `${JSON.stringify(nodeIdentityToFile(identity), null, 2)}\n`);
+  hardenPrivateKeyFile(destination);
+  return destination;
+}
+
+export interface CreateRotatedNodeIdentityOptions {
+  current: NodeIdentity;
+  newKey: NodeIdentity;
+  operator: OperatorIdentity;
+  workspaceId: string;
+  now?: number;
+  notBefore?: number;
+  notAfter?: number;
+  reason?: string;
+  nonce?: string;
+}
+
+/**
+ * Local dual-signed rotation: the current key signs the transition to the new
+ * key and the operator authorizes the scope. The stable node id/fingerprint are
+ * preserved; the caller persists the returned identity with writeNodeIdentity.
+ */
+export function createRotatedNodeIdentity(options: CreateRotatedNodeIdentityOptions): {
+  identity: NodeIdentity;
+  record: NodeKeyRotation;
+} {
+  const current = options.current;
+  if (current.node_id !== nodeIdFromGenesisPublicKeyB64(current.genesis_public_key).node_id) {
+    throw new FederationError("federation_key_chain_invalid", "current node identity is not anchored to its genesis key");
+  }
+  if (options.newKey.public_key === current.public_key) {
+    throw new FederationError("federation_key_rotation_invalid", "new rotation key is identical to the current key");
+  }
+  const previousRecordHash = current.rotation_chain.length > 0
+    ? keyRotationRecordHash(current.rotation_chain[current.rotation_chain.length - 1])
+    : null;
+  const record = createNodeKeyRotationRecord({
+    operator: options.operator,
+    workspaceId: options.workspaceId,
+    nodeId: current.node_id,
+    generation: current.key_generation + 1,
+    previousRecordHash,
+    oldKey: { public_key: current.public_key, privateKey: current.privateKey },
+    newKey: { public_key: options.newKey.public_key, privateKey: options.newKey.privateKey },
+    notBefore: options.notBefore ?? options.now,
+    notAfter: options.notAfter,
+    reason: options.reason,
+    now: options.now,
+    nonce: options.nonce,
+  });
+  return {
+    identity: {
+      ...options.newKey,
+      node_id: current.node_id,
+      fingerprint: current.fingerprint,
+      key_generation: current.key_generation + 1,
+      rotation_chain: [...current.rotation_chain, record],
+      genesis_public_key: current.genesis_public_key,
+    },
+    record,
+  };
 }
 
 export interface LoadOrCreateNodeIdentityResult {

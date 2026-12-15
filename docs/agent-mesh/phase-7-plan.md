@@ -206,3 +206,11 @@ Relay-visible metadata is inventoried; relay logs/state no longer include
 action/payload data and a 7.3 sentinel check covers task-description leakage.
 Full confidentiality from the relay process remains open (no coordination E2E
 envelope); threat-model residual is documented and gate remains BLOCKED.
+
+### Phase 7.4 A node-key and authority rotation status (appended 2026-12-15)
+
+Stable-node-id rotation is implemented across key files, relay high-water,
+pairing, batches/receipts/coordination/revocation, E2E, CLI and chain-aware
+authority designation/checkpoint/response verification with operator-signed
+epoch rotation and fence/token preservation. Real multi-host authority restart/
+partition and mixed-version qualification remain open; gate remains BLOCKED.

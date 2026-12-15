@@ -11,10 +11,10 @@
  *
  * Verdict rules (never relaxed to make CI green):
  *   - FAIL       any failed test or any critical failure;
- *   - INCOMPLETE no results, any of the eighteen suites missing/empty, or any
+ *   - INCOMPLETE no results, any of the nineteen suites missing/empty, or any
  *                skipped test;
  *   - PASS       only when failed = 0, skipped = 0, no critical failures, all
- *                eighteen suites present with at least one test each.
+ *                nineteen suites present with at least one test each.
  * Exit code is non-zero for everything except PASS. INCOMPLETE is never printed
  * or recorded as PASS.
  *
@@ -68,6 +68,9 @@ const REQUIRED_SUITES = [
   // Phase 7.4 durability: ENOSPC/torn writes must not create false grants or
   // ACKs, and the last durable state must remain recoverable.
   "federation-durability",
+  // Phase 7.4 A: stable-node-id rotation chain, pairing, relay, CLI, batch/
+  // receipt/coordination/revocation, E2E and authority epoch rotation.
+  "federation-rotation",
 ];
 
 const FALLBACK_PROTOCOL_VERSION = "usb-mesh-protocol/v1";

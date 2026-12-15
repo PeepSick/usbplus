@@ -21,6 +21,7 @@ import {
   FederationError,
   FEDERATION_COORDINATION_GRANT_SCHEMA,
   type CoordinationEnforcementRequest,
+  type NodeKeyRotation,
 } from "./protocol.js";
 import {
   createCoordinationEnforcementRegistry,
@@ -28,6 +29,7 @@ import {
   type CoordinationLockRecord,
 } from "./coordination.js";
 import { nodeIdFromPublicKeyB64, verifyNodePayload } from "./identity.js";
+import { verifyNodeKeyRotationChain } from "./key-rotation.js";
 import { parseResourceId } from "../resources/resource-id.js";
 import { sha256Hex } from "../store/fsutil.js";
 
@@ -62,6 +64,9 @@ export interface FencedKvAdapterOptions {
   workspaceId: string;
   authorityNodeId: string;
   authorityPublicKey: string;
+  authorityGenesisPublicKey?: string;
+  authorityKeyGeneration?: number;
+  authorityRotationChain?: NodeKeyRotation[];
   adapterId?: string;
   lockTimeoutMs?: number;
   now?: () => number;
@@ -132,9 +137,31 @@ export class FencedKvAdapter {
     this.authorityPublicKey = options.authorityPublicKey;
     this.lockTimeoutMs = Math.max(50, options.lockTimeoutMs ?? 2_000);
     this.now = options.now ?? Date.now;
-    const derived = nodeIdFromPublicKeyB64(options.authorityPublicKey);
-    if (derived.node_id !== options.authorityNodeId) {
-      throw new FederationError("federation_fence_unenforceable", "adapter authority key does not derive to authorityNodeId");
+    const hasRotation = options.authorityRotationChain !== undefined
+      || options.authorityGenesisPublicKey !== undefined
+      || options.authorityKeyGeneration !== undefined;
+    if (hasRotation) {
+      const generation = options.authorityKeyGeneration;
+      const chain = options.authorityRotationChain;
+      if (typeof options.authorityGenesisPublicKey !== "string"
+        || !Number.isSafeInteger(generation) || (generation as number) < 0
+        || !Array.isArray(chain) || chain.length !== generation) {
+        throw new FederationError("federation_fence_unenforceable", "adapter authority rotation fields are missing or inconsistent");
+      }
+      const verified = verifyNodeKeyRotationChain(chain, {
+        genesisPublicKey: options.authorityGenesisPublicKey,
+        expectedNodeId: options.authorityNodeId,
+        expectedWorkspaceId: options.workspaceId,
+      });
+      if (!verified.ok || verified.current_public_key !== options.authorityPublicKey
+        || verified.generation !== generation) {
+        throw new FederationError("federation_fence_unenforceable", "adapter authority rotation chain does not verify");
+      }
+    } else {
+      const derived = nodeIdFromPublicKeyB64(options.authorityPublicKey);
+      if (derived.node_id !== options.authorityNodeId) {
+        throw new FederationError("federation_fence_unenforceable", "adapter authority key does not derive to authorityNodeId");
+      }
     }
     fs.mkdirSync(options.dataDir, { recursive: true, mode: 0o700 });
     this.dataDir = fs.realpathSync(options.dataDir);
