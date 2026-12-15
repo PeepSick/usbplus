@@ -33,44 +33,38 @@ The runner performs:
 3. Evidence bundle checksum verification (SHA-256 of every listed file) and a
    secret-marker scan of `evidence/federation/**` (private-key blocks, operator
    token values, pairing-code values, `operator_token` values).
-4. Physical multi-machine gate: validates any
+4. Physical multi-machine gate: validates every
    `evidence/federation/*multimachine*/evidence.json` through
-   `validateFederationQualification`. The current bundle directory has only a
-   NOT_RUN README, so the result is `NOT_RUN`.
-5. Open-blocker scan: node-key/authority rotation implementation presence and
-   the documented metadata/ENOSPC/soak gaps.
+   `validateFederationQualification`. The 2026-12-15 independent-host bundle is
+   `PASS` (`independent_hosts`, `physical_multi_machine: true`).
+5. Open-blocker scan: rotation implementation presence, the documented metadata
+   residual, soak evidence and the separate final approval.
 6. Separate final release approval is always required and is not implied by a
    READY_FOR_APPROVAL internal verdict.
 
 ## Latest full run
 
-Full run on 2026-12-14 (Windows, sequential): all 11 checks passed — 7.1
-(74/74), 7.1 hardening (39/39), 7.2 (49/49), 7.3 (76/76), 17-suite adversarial
-(116 tests, 0 skipped), vectors/schemas (19/19), check-mesh-6 (84/84), evidence
-integrity (4 bundles, 8 files), evidence secret scan, artifact presence. The
-physical multi-machine gate is **NOT_RUN** and the verdict is **BLOCKED** for
-the blockers below. A PASS of these checks does not approve a release.
+Full run on 2026-12-15 (Mac checkout of product commit `8a9c86c` with the D
+evidence copied in): all heavy checks passed — 7.1 (81/81), 7.1 hardening
+(38/38), 7.2 (49/49), 7.3 (77/77), 19-suite adversarial (131 tests, 0 skipped),
+vectors/schemas (19/19), check-mesh-6 (84/84), evidence integrity (5 bundles,
+28 files), evidence secret scan, artifact presence, and the physical
+multi-machine gate **PASS**. The verdict remains **BLOCKED** for the blockers
+below. A PASS of these checks does not approve a release.
 
 ## Current blockers
 
-1. **Physical multi-machine evidence NOT RUN as a complete bundle.** Windows,
-   macOS and Linux hosts are reachable and host attestations plus a real 3-host
-   concurrent-lock smoke exist, but the full required scenario set has not been
-   executed and validated on one final release-candidate commit. Loopback/
-   container/CI are separate classes and cannot pass.
-2. **Node-key/authority rotation** is implemented in draft PR #112
-   (stable-node-id chains, relay high-water/`key.rotate`, rotated pairing,
-   chain-aware verification, authority epoch rotation and replacement paths).
-   The release blocker stays until the PR is merged and its final multi-host/
-   mixed-version qualification passes.
-3. **Coordination metadata confidentiality** is open: coordination frames are
-   signed but readable by the relay. DIRECT content remains E2E-only.
-4. **ENOSPC fault injection is implemented and the 1h soak completed**, but the
-   required 24h soak and a final release-candidate scope/evaluation are not yet
-   complete. The soak commit/config is recorded in evidence; results from an
-   older commit are not counted automatically for a newer one.
-5. **Final release approval** is a separate human decision; this gate does not
+1. **Coordination metadata confidentiality** is open: coordination frames are
+   signed but readable by the relay process. DIRECT content remains E2E-only.
+2. **Long-duration soak evidence on the final release candidate** is still in
+   progress: the B 1h soak completed and B 24h is running; a final-candidate
+   `8a9c86c` 1h+24h soak is running after an earlier attempt was interrupted by
+   host sleep (not counted). Soak commit/config/results must be attached.
+3. **Final release approval** is a separate human decision; this gate does not
    grant it.
+
+The previous physical multi-machine blocker and node-key/authority rotation
+blocker are closed on `8a9c86c`.
 
 ## Advisory/enforced boundary checks
 
@@ -81,8 +75,9 @@ the blockers below. A PASS of these checks does not approve a release.
   assessment is in the 7.4.2 documentation.
 - No claim of global exactly-once, global ordering, automatic failover,
   quorum/consensus, or general filesystem/process protection is permitted.
-- Physical multi-machine qualification must not be shown as PASS until a real
-  bundle validates; current gate output explicitly says NOT_RUN.
+- Physical multi-machine qualification is shown as PASS only because the
+  2026-12-15 real independent-host bundle validates; loopback/CI evidence is
+  still never accepted for it.
 
 ## What would unblock
 
