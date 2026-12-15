@@ -75,6 +75,7 @@ class Host {
     this.repoPath = cfg.repoPath;
     this.nodePath = cfg.nodePath;
     this.stateBase = cfg.stateBase;
+    this.address = cfg.address ?? null;
     this.runBase = this.join(this.stateBase, `run-${runId}`);
     this.caPath = this.join(this.runBase, "relay-ca.pem");
     this.certPath = cfg.certPath ?? null;
@@ -511,15 +512,15 @@ async function startRelay() {
   }
   artifact("relay-port-preflight.json", { host: relayConfig.host, port: relayConfig.port, publicHost: relayConfig.publicHost, listeners, blocked, checked_at: new Date().toISOString() });
   await relayHostObj.mkdirp(relayStateDir);
-  const logFile = path.join(relayHostObj.runBase, "relay.log");
-  const pidFile = path.join(relayHostObj.runBase, "relay.pid");
+  const logFile = relayHostObj.join(relayHostObj.runBase, "relay.log");
+  const pidFile = relayHostObj.join(relayHostObj.runBase, "relay.pid");
   const command = [
-    "cd", shellQuote(relayHostObj.repoPath), "&&",
+    "cd", shellQuote(relayHostObj.repoPath), ";",
     `nohup ${shellQuote(relayHostObj.nodePath)} packages/mesh-relay/bin/usb-mesh-relay.mjs`,
     "--port", String(relayConfig.port), "--host", relayConfig.bindHost ?? relayConfig.publicHost,
     "--tls-cert", shellQuote(relayConfig.certPath), "--tls-key", shellQuote(relayConfig.keyPath),
     "--state", shellQuote(relayStateDir), "--json", "--max-messages-per-minute", "6000",
-    `> ${shellQuote(logFile)} 2>&1 & echo $! > ${shellQuote(pidFile)}`,
+    `</dev/null > ${shellQuote(logFile)} 2>&1 & echo $! > ${shellQuote(pidFile)}; exit 0`,
   ].join(" ");
   await relayHostObj.sshScript(command, { timeoutMs: 30_000 });
   relayPid = Number((await relayHostObj.readFile(pidFile)).trim());

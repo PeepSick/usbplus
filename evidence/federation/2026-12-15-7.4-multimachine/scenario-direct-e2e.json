@@ -1,0 +1,20 @@
+{
+  "id": "direct-e2e",
+  "passed": true,
+  "summary": "an encrypted DIRECT event was queued by the relay as ciphertext, delivered after the macOS receiver reconnected, and decrypted only on that receiver",
+  "details": {
+    "batch_id": "fb_01M9W5BT5WYWRGZ3XVE45SXP6Y",
+    "sender_node_id": "usb-mesh-node:AF3ORS3CDSV5POST3UDDBZKYMKAYRIHZIR7SR5TWJAUBKXXDGFQQ",
+    "receiver_node_id": "usb-mesh-node:YA5CANOMH23YYRQFDKNQBRPEMF7X3RSKLTYODXLP7NUE7Y5JY4OQ",
+    "pairing": {
+      "initiator_node_id": "usb-mesh-node:AF3ORS3CDSV5POST3UDDBZKYMKAYRIHZIR7SR5TWJAUBKXXDGFQQ",
+      "target_node_id": "usb-mesh-node:YA5CANOMH23YYRQFDKNQBRPEMF7X3RSKLTYODXLP7NUE7Y5JY4OQ",
+      "approved_peer_node_id": "usb-mesh-node:AF3ORS3CDSV5POST3UDDBZKYMKAYRIHZIR7SR5TWJAUBKXXDGFQQ",
+      "pair_state": "PAIRED",
+      "workspace_id": "ws_01J0000000000000000000000C"
+    },
+    "relay_plaintext_absent": true,
+    "receiver_plaintext_sha256": "sha256:a4e5a5d8b1ff4a556e97b0dcec03c71ab72f91d972f340919e994b14d7e914e2",
+    "receiver_plaintext_length": 25
+  }
+}

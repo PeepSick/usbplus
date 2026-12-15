@@ -1,0 +1,10 @@
+{
+  "host": "linux",
+  "port": 443,
+  "publicHost": "62.83.78.83",
+  "listeners": [
+    "LISTEN 0      4096   10.66.0.2:443 0.0.0.0:*"
+  ],
+  "blocked": [],
+  "checked_at": "2026-12-15T06:13:37.315Z"
+}

@@ -1,0 +1,19 @@
+{
+  "expected_commit": "8a9c86c59f8414acedd58b99258d62a2c354c1ec",
+  "harness": {
+    "agent_sha256": "de428fc5d2f4ec889d56e7b1f9ecc8d10ddc6a5c7f76eb6203444d4fc7d4141c",
+    "controller_sha256": "6f3768ddcf0f7accab83e8275e455f12ca0b5855929f8bcf791c8697eb2b16c9",
+    "worker_placement": "untracked scripts/federation-qualification-agent.mjs beside the checked-out tested commit"
+  },
+  "hosts": {
+    "win": {
+      "commit": "8a9c86c59f8414acedd58b99258d62a2c354c1ec"
+    },
+    "mac": {
+      "commit": "8a9c86c59f8414acedd58b99258d62a2c354c1ec"
+    },
+    "linux": {
+      "commit": "8a9c86c59f8414acedd58b99258d62a2c354c1ec"
+    }
+  }
+}
