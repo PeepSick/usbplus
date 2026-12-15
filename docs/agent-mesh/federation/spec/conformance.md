@@ -113,7 +113,7 @@ The USB+ reference repository additionally runs:
 - `check-federation-7.2.mjs` (batches/receipts/E2E/local-first);
 - `check-federation-7.3.mjs` (single authority/locks/tasks/enforcement/
   checkpoint bootstrap and corruption handling);
-- the 17-suite adversarial runner (`scripts/run-mesh-adversarial.mjs`).
+- the 18-suite adversarial runner (`scripts/run-mesh-adversarial.mjs`).
 
 Passing these reference suites is evidence for the reference implementation,
 not proof that an independent implementation conforms.

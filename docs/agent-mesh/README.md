@@ -26,7 +26,7 @@ gate from the product requirements.
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
 | [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
-| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
+| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate, durability/soak work): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
@@ -145,3 +145,10 @@ keep final release approval separate. Physical multi-machine evidence is still
 NOT_RUN; node-key rotation, coordination metadata confidentiality and
 ENOSPC/soak remain open. See
 [federation/phase-7.4-release-gate.md](federation/phase-7.4-release-gate.md).
+## Phase 7.4 durability/soak work (appended 2026-12-15)
+
+ENOSPC/torn-write injection and authority no-false-grant recovery tests are
+added (18th adversarial suite); a loopback soak harness samples latency, RSS,
+disk/queue growth and controlled relay/authority/node/partition events. The 1h
+and 24h soak results are still outstanding; final release remains unapproved.
+See [federation/phase-7.4-durability.md](federation/phase-7.4-durability.md).

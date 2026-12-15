@@ -158,7 +158,7 @@ async function main() {
   runHeavy("regression: 7.1 hardening", "check-federation-7.1-hardening.mjs");
   runHeavy("regression: 7.2 batches/receipts/E2E", "check-federation-7.2.mjs");
   runHeavy("regression: 7.3 authority/locks/tasks", "check-federation-7.3.mjs");
-  runHeavy("regression: 17-suite adversarial", "run-mesh-adversarial.mjs");
+  runHeavy("regression: 18-suite adversarial", "run-mesh-adversarial.mjs");
   runHeavy("regression: vectors/schemas", "check-federation-vectors.mjs");
   runHeavy("regression: check-mesh-6/evidence", "check-mesh-6.mjs");
 

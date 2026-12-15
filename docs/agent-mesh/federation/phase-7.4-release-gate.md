@@ -27,7 +27,7 @@ The runner performs:
    - `check-federation-7.1-hardening.mjs` (operator authority/high-water)
    - `check-federation-7.2.mjs` (batches/receipts/E2E/durability)
    - `check-federation-7.3.mjs` (single authority/locks/tasks/enforcement)
-   - `run-mesh-adversarial.mjs` (17 suites)
+   - `run-mesh-adversarial.mjs` (18 suites)
    - `check-federation-vectors.mjs` (vectors + schemas)
    - `check-mesh-6.mjs` (phase-6/adapter/evidence suite)
 3. Evidence bundle checksum verification (SHA-256 of every listed file) and a

@@ -298,7 +298,7 @@ than delivering a delayed grant later.
   real relay + authority daemon + two node clients, asymmetric partition, relay
   outage, authority restart, local WRITE bypass refusal, live revocation.
 - `packages/mesh/tests/adversarial/federation-coordination.test.ts` — 13
-  adversarial cases at 7.3 time; the full runner now requires 17 suites
+  adversarial cases at 7.3 time; the full runner now requires 18 suites
   (0 skips required).
 - Same-host loopback only: this is **not** physical multi-machine validation.
   Two-host operation remains a separate release exercise.

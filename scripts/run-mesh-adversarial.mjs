@@ -11,10 +11,10 @@
  *
  * Verdict rules (never relaxed to make CI green):
  *   - FAIL       any failed test or any critical failure;
- *   - INCOMPLETE no results, any of the seventeen suites missing/empty, or any
+ *   - INCOMPLETE no results, any of the eighteen suites missing/empty, or any
  *                skipped test;
  *   - PASS       only when failed = 0, skipped = 0, no critical failures, all
- *                seventeen suites present with at least one test each.
+ *                eighteen suites present with at least one test each.
  * Exit code is non-zero for everything except PASS. INCOMPLETE is never printed
  * or recorded as PASS.
  *
@@ -65,6 +65,9 @@ const REQUIRED_SUITES = [
   // Phase 7.4.4: multi-machine qualification evidence rules; loopback/container/
   // fixture/incomplete evidence can never produce gate PASS.
   "federation-qualification",
+  // Phase 7.4 durability: ENOSPC/torn writes must not create false grants or
+  // ACKs, and the last durable state must remain recoverable.
+  "federation-durability",
 ];
 
 const FALLBACK_PROTOCOL_VERSION = "usb-mesh-protocol/v1";
