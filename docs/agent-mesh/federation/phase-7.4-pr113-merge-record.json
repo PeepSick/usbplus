@@ -84,5 +84,30 @@
     "evidence/federation/2026-12-17-7.4-soak/soak-final-24h-analysis.json": "0e409959e9fa0aaada70fa905d905653e1009356087ec0d36229edb642a0c7a7",
     "evidence/federation/2026-12-17-7.4-soak/soak-final-24h.json": "19ec4f24715d36532e41f7d4141999fbf00bf7396daf451c8077d71e27427b9f",
     "evidence/federation/2026-12-17-7.4-soak/soak-final-status.json": "245011ece61a6e0864bf28046a44c51173567a79ac02a19afd0f6e27fe9c6401"
+  },
+  "post_merge_main_checks": {
+    "recorded_at": "2026-12-17T04:38:45.866Z",
+    "workflows": [
+      {
+        "name": "CI",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "CodeQL",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Code scanning",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Live site checks",
+        "status": "completed",
+        "conclusion": "success"
+      }
+    ]
   }
 }
