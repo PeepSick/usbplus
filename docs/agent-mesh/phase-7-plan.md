@@ -190,16 +190,17 @@ multi-machine evidence remain outstanding.
 ### Phase 7.4.6 status (appended 2026-12-14)
 
 Release-gate verification script/checklist added; current verdict BLOCKED.
-Physical multi-machine evidence NOT_RUN, node-key/authority rotation implemented
-in draft PR #112 but pending final qualification, coordination metadata
-relay-readable and final-commit soak evidence incomplete. Final release still
-requires separate approval; Phase 8 not started.
+Physical multi-machine qualification and final-candidate 1h+24h soak are
+complete on `8a9c86c`; node-key/authority rotation is merged (#112). Remaining
+blockers are the documented relay-readable coordination metadata residual and
+separate final release approval. Phase 8 not started.
 ### Phase 7.4 durability/soak status (appended 2026-12-15)
 
 ENOSPC/torn-write tests and a soak harness are implemented. Authority persist
 failure now reloads the durable ledger and cannot return a successful grant.
-The required 1h then 24h soak runs are pending; test flake observations are
-recorded in the federation flaky register.
+B and final-candidate 1h then 24h soak runs are complete with 0 errors; evidence
+is in `evidence/federation/2026-12-17-7.4-soak/`; test flake observations are in
+the federation flaky register.
 
 ### Phase 7.4 coordination metadata status (appended 2026-12-15)
 

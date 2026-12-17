@@ -275,12 +275,11 @@ still NOT_RUN.
 ## 7.4 hardening — 7.4.6 release gate (appended 2026-12-14)
 
 Release-gate verification is added as a local runner and checklist. Current
-verdict is **BLOCKED** and final release is **NOT approved**: physical
-multi-machine evidence is NOT_RUN, node-key/authority rotation is implemented
-in draft PR #112 but still requires final qualification, coordination metadata
-is relay-readable, and final-commit soak validation is incomplete. A separate
-human release approval is always required. See
-[phase-7.4-release-gate.md](phase-7.4-release-gate.md).
+verdict is **BLOCKED** and final release is **NOT approved**: the final
+multi-machine qualification and long-duration soak are complete on `8a9c86c`,
+and node-key/authority rotation is merged (#112). Remaining blockers are the
+documented relay-readable coordination metadata residual and the separate human
+release approval. See [phase-7.4-release-gate.md](phase-7.4-release-gate.md).
 ## 7.4 hardening — durability and soak (appended 2026-12-15)
 
 ENOSPC/torn-write fault injection now covers the authority ledger and
@@ -288,9 +287,11 @@ replication origin: failed persistence cannot leave a false grant/cached
 success or apply/ACK an uncommitted batch, and durable state recovers on retry.
 A local soak harness (`scripts/run-federation-7.4-soak.mjs`) keeps a real relay,
 authority ledger/coordinator and two clients alive and measures latency, RSS,
-disk, queue, replica growth and controlled restart/partition behavior. The
-required 1h and 24h soak runs are **not completed yet**; the gate stays BLOCKED.
-See [phase-7.4-durability.md](phase-7.4-durability.md).
+disk, queue, replica growth and controlled restart/partition behavior. B and
+final-candidate (`8a9c86c`) 1h and 24h soak runs are complete with 0 errors;
+evidence is in `evidence/federation/2026-12-17-7.4-soak/`. The release gate
+remains BLOCKED for the coordination metadata residual and separate human
+approval. See [phase-7.4-durability.md](phase-7.4-durability.md).
 
 ## 7.4 hardening — coordination metadata (appended 2026-12-15)
 

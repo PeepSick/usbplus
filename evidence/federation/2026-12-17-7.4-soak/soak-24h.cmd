@@ -1,0 +1,1 @@
+node scripts/run-federation-7.4-soak.mjs --duration-ms 86400000 --interval-ms 5000 --task-every-ms 60000 --authority-restart-every-ms 14400000 --partition-every-ms 18000000 --restart-every-ms 21600000 --partition-ms 5000 --sample-every-ms 60000 --out /tmp/usbplus-qual/soak-24h.json --label same-host-loopback-soak-24h 

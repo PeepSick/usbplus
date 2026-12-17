@@ -56,15 +56,12 @@ below. A PASS of these checks does not approve a release.
 
 1. **Coordination metadata confidentiality** is open: coordination frames are
    signed but readable by the relay process. DIRECT content remains E2E-only.
-2. **Long-duration soak evidence on the final release candidate** is still in
-   progress: the B 1h soak completed and B 24h is running; a final-candidate
-   `8a9c86c` 1h+24h soak is running after an earlier attempt was interrupted by
-   host sleep (not counted). Soak commit/config/results must be attached.
-3. **Final release approval** is a separate human decision; this gate does not
+2. **Final release approval** is a separate human decision; this gate does not
    grant it.
 
-The previous physical multi-machine blocker and node-key/authority rotation
-blocker are closed on `8a9c86c`.
+The physical multi-machine, node-key/authority rotation and long-duration soak
+blockers are closed on `8a9c86c`. B 1h+24h and final-candidate `8a9c86c` 1h+24h
+all completed with 0 errors; see `evidence/federation/2026-12-17-7.4-soak/`.
 
 ## Advisory/enforced boundary checks
 

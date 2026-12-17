@@ -158,13 +158,13 @@ CI.
 ## Addendum — node-key and authority rotation (2026-12-15)
 
 Stable-node-id node signing-key rotation and operator-signed authority epoch
-rotation are implemented in draft PR #112 (dual-signed chains, relay high-water,
-rotated pairing, chain-aware batch/receipt/coordination/revocation verification,
-v2 key files/CLI, authority designation/checkpoint/response chains, fence/token
-preservation and the stale-authority fail-closed guard). The original audit
-finding remains a release blocker until that PR is merged and the final
-multi-host/mixed-version qualification passes; this addendum does not approve a
-release.
+rotation are implemented and merged in #112 (dual-signed chains, relay
+high-water, rotated pairing, chain-aware batch/receipt/coordination/revocation
+verification, v2 key files/CLI, authority designation/checkpoint/response
+chains, fence/token preservation and the stale-authority fail-closed guard).
+The final independent-host qualification passed on `8a9c86c`; the original
+rotation blocker is closed. This addendum does not approve a release; the
+documented coordination metadata residual and separate human approval remain.
 
 ## Addendum — coordination metadata minimization (2026-12-15)
 

@@ -84,6 +84,31 @@ function verifyEvidenceIntegrity() {
   return { ok: verifiedBundles > 0, detail: `${verifiedBundles} bundle(s), ${verifiedFiles} file(s)` };
 }
 
+function soakEvidenceComplete() {
+  if (!fs.existsSync(evidenceRoot)) return false;
+  const bundles = fs.readdirSync(evidenceRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(evidenceRoot, entry.name));
+  for (const dir of bundles) {
+    const statusFile = path.join(dir, "soak-final-status.json");
+    if (!fs.existsSync(statusFile)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(statusFile, "utf8"));
+      if (parsed.phase === "complete"
+        && Array.isArray(parsed.errors)
+        && parsed.errors.length === 0
+        && parsed.b_check?.completed === true
+        && parsed.run_1h?.completed === true
+        && parsed.run_24h?.completed === true) {
+        return true;
+      }
+    } catch {
+      // A malformed evidence file must not close the blocker.
+    }
+  }
+  return false;
+}
+
 function scanEvidenceSecrets() {
   const pattern = /-----BEGIN [A-Z ]*PRIVATE KEY-----|USB_MESH_OPERATOR_TOKEN\s*=|"operator_token"\s*:\s*"[^"]+"|"pairing_code"\s*:\s*"[^"]+"/;
   const hits = [];
@@ -172,7 +197,7 @@ async function main() {
   const blockers = [];
   if (!nodeKeyRotationPresent()) blockers.push("node-key rotation is not implemented (open audit blocker)");
   blockers.push("coordination metadata is readable by the relay (open audit gap)");
-  blockers.push("long-duration soak evidence for the final release candidate is not complete or validated (ENOSPC fault injection exists)");
+  if (!soakEvidenceComplete()) blockers.push("long-duration soak evidence for the final release candidate is not complete or validated (ENOSPC fault injection exists)");
   if (multi.gate !== "PASS") blockers.push("physical multi-machine evidence is not PASS");
   blockers.push("separate human approval for final federation release is required");
 
