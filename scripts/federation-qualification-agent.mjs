@@ -103,11 +103,14 @@ function writeCapture() {
 }
 function buildDesignation(options = {}) {
   const authority = mesh.loadNodeIdentity(stateRoot);
+  const e2e = node.coordinationE2ePublicKey();
   return mesh.createCoordinationAuthorityDesignation({
     operator: operator(),
     workspaceId,
     authorityNodeId: authority.node_id,
     authorityPublicKey: authority.public_key,
+    authorityE2ePublicKey: e2e.public_key,
+    authorityE2eKeyId: e2e.key_id,
     epoch: options.epoch ?? 1,
     generation: options.generation ?? 1,
     now: options.now ?? Date.now(),

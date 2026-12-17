@@ -19,6 +19,7 @@ import {
   FederationError,
   createCoordinationAuthorityDesignation,
   createCoordinationCheckpointFromLedger,
+  generateCoordinationE2eKeyEntry,
   generateNodeIdentity,
   generateOperatorIdentity,
   readCoordinationCheckpointConfig,
@@ -85,12 +86,25 @@ function fakeNode(identity: ReturnType<typeof generateNodeIdentity>, stateRoot: 
   } as never;
 }
 
+const e2eByNode = new Map<string, ReturnType<typeof generateCoordinationE2eKeyEntry>>();
+function e2eFor(authority: ReturnType<typeof generateNodeIdentity>) {
+  let entry = e2eByNode.get(authority.node_id);
+  if (!entry) {
+    entry = generateCoordinationE2eKeyEntry(BASE_NOW);
+    e2eByNode.set(authority.node_id, entry);
+  }
+  return entry;
+}
+
 function designationFor(operator: ReturnType<typeof generateOperatorIdentity>, authority: ReturnType<typeof generateNodeIdentity>) {
+  const e2e = e2eFor(authority);
   return createCoordinationAuthorityDesignation({
     operator,
     workspaceId: WORKSPACE,
     authorityNodeId: authority.node_id,
     authorityPublicKey: authority.public_key,
+    authorityE2ePublicKey: e2e.public_key,
+    authorityE2eKeyId: e2e.key_id,
     epoch: 1,
     now: BASE_NOW,
   });
@@ -329,6 +343,7 @@ describe("phase 7.4.1 safe authority bootstrap and checkpoint continuity", () =>
       identity: authorityIdentity,
       authorityEpoch: 1,
       ledgerPath,
+      coordinationE2eKey: e2eFor(authorityIdentity),
       now: () => BASE_NOW,
     });
     authority.ledger.fences["file:local.ts"] = { fence_high_water: 5, lease_generation_high_water: 5 };

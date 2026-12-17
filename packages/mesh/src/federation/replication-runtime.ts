@@ -249,6 +249,29 @@ export class FederationReplicationRuntime {
     if (!recorded.ok) this.engine.recordRefusal(recorded.code ?? "federation_receipt_invalid", recorded.detail, receipt.recipient_node_id);
   }
 
+  /**
+   * Read-only retention diagnostics for soak/memory measurement. These counters
+   * expose intended bounded state; they do not force GC or restart anything.
+   */
+  diagnostics(): {
+    replica_events: number;
+    replica_event_index: number;
+    outbound_queued: number;
+    outbound_sent: number;
+    outbound_destination_receipts: number;
+    outbound_relay_receipts: number;
+  } {
+    const outbound = this.engine.outboundState();
+    return {
+      replica_events: this.replicaStore.eventCount,
+      replica_event_index: this.replicaStore.eventByIdCount,
+      outbound_queued: outbound.queued.length,
+      outbound_sent: outbound.sent.length,
+      outbound_destination_receipts: outbound.destination_receipts,
+      outbound_relay_receipts: outbound.relay_receipts,
+    };
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

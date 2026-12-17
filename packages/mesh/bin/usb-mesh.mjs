@@ -1950,6 +1950,12 @@ async function commandFederation(flags) {
           authorityRotationChain = peer.rotation_chain;
         }
       }
+      const authorityE2e = flags.node === node.identity.node_id
+        ? node.coordinationE2ePublicKey()
+        : node.peerCoordinationE2ePublicKey(flags.node);
+      if (!authorityE2e) {
+        fail("the paired authority has no coordination E2E key; re-pair it before designating it");
+      }
       const rawExisting = runtime.readCoordinationAuthorityConfig(stateRoot);
       const existing = rawExisting && typeof rawExisting === "object" ? rawExisting : null;
       const previousEpoch = existing && Number.isSafeInteger(existing.epoch) ? existing.epoch : 0;
@@ -1962,6 +1968,8 @@ async function commandFederation(flags) {
         workspaceId: state.workspace_id,
         authorityNodeId: flags.node,
         authorityPublicKey,
+        authorityE2ePublicKey: authorityE2e.public_key,
+        authorityE2eKeyId: authorityE2e.key_id,
         epoch,
         generation: previousGeneration + 1,
         now: Date.now(),
@@ -2022,6 +2030,12 @@ async function commandFederation(flags) {
         fail("authority rotate must run on the designated authority node");
       }
       const current = loaded.designation;
+      const ownE2e = node.coordinationE2ePublicKey(now);
+      if (current.authority_e2e_public_key !== undefined
+        && (current.authority_e2e_public_key !== ownE2e.public_key
+          || current.authority_e2e_key_id !== ownE2e.key_id)) {
+        fail("authority coordination E2E key does not match the active designation; re-pair/re-issue before rotating");
+      }
       const paths = runtime.coordinationPaths(stateRoot);
       let ledger;
       try {
@@ -2077,6 +2091,8 @@ async function commandFederation(flags) {
         workspaceId: state.workspace_id,
         authorityNodeId: node.identity.node_id,
         authorityPublicKey: rotated.identity.public_key,
+        authorityE2ePublicKey: ownE2e.public_key,
+        authorityE2eKeyId: ownE2e.key_id,
         epoch: newEpoch,
         generation: current.generation + 1,
         now,

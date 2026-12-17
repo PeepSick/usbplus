@@ -51,6 +51,7 @@ function latency(values) {
     avg: Math.round(values.reduce((sum, value) => sum + value, 0) / values.length),
   };
 }
+const memorySeries = (getter) => samples.map(getter).filter((value) => typeof value === "number" && Number.isFinite(value));
 const rss = numbers("process_rss_bytes");
 const relayRss = numbers("relay_rss_bytes");
 const disk = numbers("disk_bytes");
@@ -86,8 +87,25 @@ const summary = {
   },
   samples: samples.length,
   connected_all_samples: connectedSamples,
+  final_summary_rss_bytes: typeof metrics.summary?.final_rss_bytes === "number" ? metrics.summary.final_rss_bytes : null,
   trends: {
     process_rss_bytes: stats(rss),
+    heap_used_bytes: stats(memorySeries((sample) => sample.heap_used_bytes)),
+    heap_total_bytes: stats(memorySeries((sample) => sample.heap_total_bytes)),
+    external_bytes: stats(memorySeries((sample) => sample.external_bytes)),
+    array_buffers_bytes: stats(memorySeries((sample) => sample.array_buffers_bytes)),
+    heap_size_limit_bytes: stats(memorySeries((sample) => sample.heap_size_limit_bytes)),
+    malloced_memory_bytes: stats(memorySeries((sample) => sample.malloced_memory_bytes)),
+    peak_malloced_memory_bytes: stats(memorySeries((sample) => sample.peak_malloced_memory_bytes)),
+    native_contexts: stats(memorySeries((sample) => sample.native_contexts)),
+    detached_contexts: stats(memorySeries((sample) => sample.detached_contexts)),
+    old_space_used_bytes: stats(memorySeries((sample) => sample.heap_spaces?.old_space)),
+    large_object_space_used_bytes: stats(memorySeries((sample) => sample.heap_spaces?.large_object_space)),
+    code_space_used_bytes: stats(memorySeries((sample) => sample.heap_spaces?.code_space)),
+    new_space_used_bytes: stats(memorySeries((sample) => sample.heap_spaces?.new_space)),
+    gc_cycles: stats(memorySeries((sample) => sample.gc_cycles)),
+    gc_major_cycles: stats(memorySeries((sample) => sample.gc_major_cycles)),
+    gc_total_ms: stats(memorySeries((sample) => sample.gc_total_ms)),
     relay_rss_bytes: stats(relayRss),
     disk_bytes: stats(disk),
     relay_queue: stats(relayQueue),
@@ -95,6 +113,19 @@ const summary = {
     relay_fds: stats(relayFds),
     replica_b_events: stats(replicaB),
     replica_c_events: stats(replicaC),
+    authority_locks: stats(memorySeries((sample) => sample.retention?.authority?.locks)),
+    authority_tasks: stats(memorySeries((sample) => sample.retention?.authority?.tasks)),
+    authority_fences: stats(memorySeries((sample) => sample.retention?.authority?.fences)),
+    authority_seen_requests: stats(memorySeries((sample) => sample.retention?.authority?.seen_requests)),
+    authority_events: stats(memorySeries((sample) => sample.retention?.authority?.events)),
+    source_a_events: stats(memorySeries((sample) => sample.retention?.source_a?.events)),
+    source_a_event_index: stats(memorySeries((sample) => sample.retention?.source_a?.event_index)),
+    replica_b_index: stats(memorySeries((sample) => sample.retention?.replication?.B?.replica_event_index)),
+    replica_c_index: stats(memorySeries((sample) => sample.retention?.replication?.C?.replica_event_index)),
+    coordinator_b_known_tasks: stats(memorySeries((sample) => sample.retention?.coordinator?.B?.known_tasks)),
+    coordinator_c_known_tasks: stats(memorySeries((sample) => sample.retention?.coordinator?.C?.known_tasks)),
+    coordinator_b_pending: stats(memorySeries((sample) => sample.retention?.coordinator?.B?.pending)),
+    coordinator_c_pending: stats(memorySeries((sample) => sample.retention?.coordinator?.C?.pending)),
   },
   latency_ms: {
     lock: latency(metrics.latencies_ms?.lock),
@@ -103,7 +134,8 @@ const summary = {
   },
   notes: [
     "Same-host loopback soak; this is durability/soak evidence, not physical multi-machine qualification.",
-    "RSS/disk growth includes retained replication events and bounded ledger state; inspect trends across the 24h run before calling a leak.",
+    "RSS/disk growth includes retained replication events and bounded ledger state; inspect heapUsed, external, ArrayBuffers, GC activity and retention counters before calling a leak.",
+    "The last sample RSS and summary.final_rss_bytes can differ; both are recorded (trend last vs final_summary_rss_bytes).",
     "No old-commit soak result is counted as PASS for a newer product commit.",
   ],
 };

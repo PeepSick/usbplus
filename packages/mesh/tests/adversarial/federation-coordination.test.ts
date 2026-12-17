@@ -23,6 +23,9 @@ import {
   FederationError,
   createCoordinationAuthorityDesignation,
   createCoordinationOperatorAuthorization,
+  decryptCoordinationE2ePayload,
+  encryptCoordinationE2ePayload,
+  generateCoordinationE2eKeyEntry,
   generateNodeIdentity,
   generateOperatorIdentity,
   signCoordinationRequest,
@@ -34,6 +37,8 @@ import {
   readCoordinationClientState,
   coordinationResponseSigningPayload,
   canonicalCoordinationResource,
+  requestE2eContext,
+  signCoordinationResponse,
 } from "../../dist/index.js";
 
 const WORKSPACE = "ws_01J0000000000000000000000A";
@@ -61,12 +66,14 @@ function setup(clock: Clock, ledgerPath = path.join(tempRoot(), "ledger.json")) 
     [nodeC.node_id, nodeC],
   ]);
   const revoked = new Set<string>();
+  const authorityE2e = generateCoordinationE2eKeyEntry(clock.now);
   const authority = new CoordinationAuthority({
     workspaceId: WORKSPACE,
     authorityNodeId: authorityIdentity.node_id,
     identity: authorityIdentity,
     authorityEpoch: 1,
     ledgerPath,
+    coordinationE2eKey: authorityE2e,
     now: () => clock.now,
     resolveRequester: (nodeId) => {
       if (revoked.has(nodeId)) return { ok: false, code: "federation_revoked", detail: "node revoked", publicKey: null };
@@ -112,7 +119,7 @@ function setup(clock: Clock, ledgerPath = path.join(tempRoot(), "ledger.json")) 
       protocol_version: FEDERATION_PROTOCOL_VERSION,
     }, identity);
   }
-  return { authority, authorityIdentity, nodeA, nodeB, nodeC, operator, identities, revoked, request, ledgerPath, clock };
+  return { authority, authorityE2e, authorityIdentity, nodeA, nodeB, nodeC, operator, identities, revoked, request, ledgerPath, clock };
 }
 
 function ok(response: ReturnType<CoordinationAuthority["handleRequest"]>) {
@@ -315,6 +322,7 @@ describe("authority clock and state rollback", () => {
       identity: env.authorityIdentity,
       authorityEpoch: 1,
       ledgerPath: env.ledgerPath,
+      coordinationE2eKey: env.authorityE2e,
       now: () => clock.now,
       resolveRequester: (nodeId) => ({ ok: true, publicKey: (env.identities.get(nodeId) as { public_key: string }).public_key }),
       isOperatorAuthorized: () => true,
@@ -324,6 +332,8 @@ describe("authority clock and state rollback", () => {
       workspaceId: WORKSPACE,
       authorityNodeId: env.authorityIdentity.node_id,
       authorityPublicKey: env.authorityIdentity.public_key,
+      authorityE2ePublicKey: env.authorityE2e.public_key,
+      authorityE2eKeyId: env.authorityE2e.key_id,
       epoch: 1,
       now: clock.now,
     });
@@ -591,6 +601,8 @@ describe("distributed tasks: authority transitions, attempts and ambiguity", () 
       workspaceId: WORKSPACE,
       authorityNodeId: env.authorityIdentity.node_id,
       authorityPublicKey: env.authorityIdentity.public_key,
+      authorityE2ePublicKey: env.authorityE2e.public_key,
+      authorityE2eKeyId: env.authorityE2e.key_id,
       epoch: 1,
       now: clock.now,
     });
@@ -739,6 +751,8 @@ describe("idempotent delivery and partition fail-closed", () => {
       workspaceId: WORKSPACE,
       authorityNodeId: env.authorityIdentity.node_id,
       authorityPublicKey: env.authorityIdentity.public_key,
+      authorityE2ePublicKey: env.authorityE2e.public_key,
+      authorityE2eKeyId: env.authorityE2e.key_id,
       epoch: 1,
       now: clock.now,
     });
@@ -773,5 +787,264 @@ describe("idempotent delivery and partition fail-closed", () => {
     await expect(coordinator.acquireLock({
       resource: "file:partition.txt", mode: "WRITE", agentId: "agent-b",
     })).rejects.toMatchObject({ code: "federation_authority_unavailable" });
+  });
+});
+
+describe("coordination payload/result E2E confidentiality (7.4 C)", () => {
+  function designationWithE2e(env: ReturnType<typeof setup>, includeE2e = true) {
+    return createCoordinationAuthorityDesignation({
+      operator: env.operator,
+      workspaceId: WORKSPACE,
+      authorityNodeId: env.authorityIdentity.node_id,
+      authorityPublicKey: env.authorityIdentity.public_key,
+      ...(includeE2e ? {
+        authorityE2ePublicKey: env.authorityE2e.public_key,
+        authorityE2eKeyId: env.authorityE2e.key_id,
+      } : {}),
+      epoch: 1,
+      now: env.clock.now,
+    });
+  }
+
+  function requestMetadata(env: ReturnType<typeof setup>, requestId: string, requestSeq: number, action = "lock.acquire") {
+    return {
+      schema: FEDERATION_COORDINATION_REQUEST_SCHEMA,
+      request_id: requestId,
+      request_seq: requestSeq,
+      workspace_id: WORKSPACE,
+      authority_node_id: env.authorityIdentity.node_id,
+      requester_node_id: env.nodeB.node_id,
+      action,
+      payload: {},
+      issued_at: new Date(env.clock.now).toISOString(),
+      expires_at: new Date(env.clock.now + 60_000).toISOString(),
+      protocol_version: FEDERATION_PROTOCOL_VERSION,
+    };
+  }
+
+  function encryptedRequest(
+    env: ReturnType<typeof setup>,
+    entry: ReturnType<typeof generateCoordinationE2eKeyEntry>,
+    requestId: string,
+    requestSeq: number,
+    payload: Record<string, unknown>,
+    action = "lock.acquire",
+  ) {
+    const metadata = requestMetadata(env, requestId, requestSeq, action);
+    const envelope = encryptCoordinationE2ePayload({
+      kind: "request",
+      context: requestE2eContext(metadata),
+      sender: entry,
+      recipientPublicKey: env.authorityE2e.public_key,
+      recipientKeyId: env.authorityE2e.key_id,
+      plaintext: JSON.stringify(payload),
+      now: env.clock.now,
+    });
+    return signCoordinationRequest({ ...metadata, payload_e2e: envelope }, env.nodeB);
+  }
+
+  it("binds payload/result envelopes to signed metadata and rejects tamper, wrong keys and wrong kind", () => {
+    const env = setup({ now: BASE_NOW });
+    const entry = generateCoordinationE2eKeyEntry(BASE_NOW);
+    const requestId = `cr_${ulid(BASE_NOW)}`;
+    const metadata = requestMetadata(env, requestId, 1);
+    const sentinel = "COORD-E2E-PAYLOAD-SENTINEL-4f3a";
+    const envelope = encryptCoordinationE2ePayload({
+      kind: "request",
+      context: requestE2eContext(metadata),
+      sender: entry,
+      recipientPublicKey: env.authorityE2e.public_key,
+      recipientKeyId: env.authorityE2e.key_id,
+      plaintext: JSON.stringify({ sentinel }),
+      now: BASE_NOW,
+    });
+    expect(JSON.stringify(envelope)).not.toContain(sentinel);
+    const opened = decryptCoordinationE2ePayload({
+      envelope,
+      kind: "request",
+      context: requestE2eContext(metadata),
+      recipient: env.authorityE2e,
+    });
+    expect(JSON.parse(opened.toString("utf8"))).toEqual({ sentinel });
+
+    const wrongContext = requestE2eContext({ ...metadata, action: "task.create" });
+    expect(() => decryptCoordinationE2ePayload({
+      envelope, kind: "request", context: wrongContext, recipient: env.authorityE2e,
+    })).toThrowError(/federation_decrypt_failed/);
+    const tamperedCiphertext = Buffer.from(envelope.ciphertext, "base64url");
+    tamperedCiphertext[0] ^= 0x01;
+    const tampered = { ...envelope, ciphertext: tamperedCiphertext.toString("base64url") };
+    expect(() => decryptCoordinationE2ePayload({
+      envelope: tampered, kind: "request", context: requestE2eContext(metadata), recipient: env.authorityE2e,
+    })).toThrowError(/federation_decrypt_failed/);
+    const wrongRecipient = generateCoordinationE2eKeyEntry(BASE_NOW + 1);
+    expect(() => decryptCoordinationE2ePayload({
+      envelope, kind: "request", context: requestE2eContext(metadata), recipient: wrongRecipient,
+    })).toThrowError(/federation_decrypt_failed/);
+    expect(() => decryptCoordinationE2ePayload({
+      envelope, kind: "response", context: requestE2eContext(metadata), recipient: env.authorityE2e,
+    })).toThrowError(/federation_decrypt_failed/);
+    expect(() => decryptCoordinationE2ePayload({
+      envelope, kind: "request", context: requestE2eContext(metadata), recipient: env.authorityE2e,
+      expectedSenderPublicKey: generateCoordinationE2eKeyEntry(BASE_NOW + 2).public_key,
+    })).toThrowError(/federation_coordination_e2e_key_mismatch/);
+  });
+
+  it("wraps payload and result so the wire carries no sentinel; cached retries re-encrypt a fresh response", () => {
+    const env = setup({ now: BASE_NOW });
+    const sentinel = "COORD-E2E-WIRE-SENTINEL-91b7";
+    const payload = {
+      resource: "file:secret-project/plan.md",
+      mode: "WRITE",
+      agent_id: `agent-${sentinel}`,
+      lease_ms: 10_000,
+    };
+    const requestId = `cr_${ulid(BASE_NOW)}`;
+    const entry = generateCoordinationE2eKeyEntry(BASE_NOW);
+    const request = encryptedRequest(env, entry, requestId, 1, payload);
+    const response = env.authority.handleRequest(request, { requireE2e: true });
+    expect(response.ok).toBe(false);
+    expect(response.result).toBeNull();
+    expect(response.result_e2e).toBeDefined();
+    expect(JSON.stringify(request)).not.toContain(sentinel);
+    expect(JSON.stringify(response)).not.toContain(sentinel);
+    const inner = JSON.parse(decryptCoordinationE2ePayload({
+      envelope: response.result_e2e!,
+      kind: "response",
+      context: {
+        kind: "response",
+        schema: FEDERATION_COORDINATION_RESPONSE_SCHEMA,
+        workspace_id: response.workspace_id,
+        protocol_version: response.protocol_version,
+        request_id: response.request_id,
+        request_seq: response.request_seq,
+        action: response.action,
+        authority_node_id: response.authority_node_id,
+        requester_node_id: response.requester_node_id,
+        authority_epoch: response.authority_epoch,
+        issued_at: response.issued_at,
+      },
+      recipient: entry,
+      expectedSenderPublicKey: env.authorityE2e.public_key,
+      expectedSenderKeyId: env.authorityE2e.key_id,
+    }).toString("utf8"));
+    expect(inner.ok).toBe(true);
+    expect((inner.result.lock as { holder_agent_id: string }).holder_agent_id).toBe(`agent-${sentinel}`);
+    expect(Object.keys(env.authority.ledger.locks)).toHaveLength(1);
+    expect(JSON.stringify(request.payload)).toBe("{}");
+
+    // A retry gets the same cached grant but a fresh ephemeral key and fresh
+    // ciphertext; the authority never stores or returns the plaintext on wire.
+    const retryEntry = generateCoordinationE2eKeyEntry(BASE_NOW + 1);
+    const retry = encryptedRequest(env, retryEntry, requestId, 1, payload);
+    const retryResponse = env.authority.handleRequest(retry, { requireE2e: true });
+    expect(retryResponse.result_e2e).toBeDefined();
+    expect(retryResponse.result_e2e!.ciphertext).not.toBe(response.result_e2e!.ciphertext);
+    const retryInner = JSON.parse(decryptCoordinationE2ePayload({
+      envelope: retryResponse.result_e2e!,
+      kind: "response",
+      context: {
+        kind: "response",
+        schema: FEDERATION_COORDINATION_RESPONSE_SCHEMA,
+        workspace_id: retryResponse.workspace_id,
+        protocol_version: retryResponse.protocol_version,
+        request_id: retryResponse.request_id,
+        request_seq: retryResponse.request_seq,
+        action: retryResponse.action,
+        authority_node_id: retryResponse.authority_node_id,
+        requester_node_id: retryResponse.requester_node_id,
+        authority_epoch: retryResponse.authority_epoch,
+        issued_at: retryResponse.issued_at,
+      },
+      recipient: retryEntry,
+      expectedSenderPublicKey: env.authorityE2e.public_key,
+      expectedSenderKeyId: env.authorityE2e.key_id,
+    }).toString("utf8"));
+    expect(retryInner.ok).toBe(true);
+    expect(Object.keys(env.authority.ledger.locks)).toHaveLength(1);
+  });
+
+  it("fails closed on plaintext requests, missing designation E2E keys and plaintext responses", async () => {
+    const env = setup({ now: BASE_NOW });
+    const slack = env.request(env.nodeB, "lock.acquire", {
+      resource: "file:plaintext.txt", mode: "WRITE", agent_id: "agent-b", lease_ms: 10_000,
+    });
+    const rejected = env.authority.handleRequest(slack, { requireE2e: true });
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error?.code).toBe("federation_coordination_e2e_required");
+    expect(Object.keys(env.authority.ledger.locks)).toHaveLength(0);
+
+    const malformed = signCoordinationRequest({
+      ...requestMetadata(env, `cr_${ulid(env.clock.now + 1)}`, 2),
+      payload: {},
+      payload_e2e: { schema: "not-a-coordination-e2e-envelope" } as never,
+    }, env.nodeB);
+    const malformedResponse = env.authority.handleRequest(malformed, { requireE2e: true });
+    expect(malformedResponse.ok).toBe(false);
+    expect(malformedResponse.error?.code).toBe("federation_decrypt_failed");
+    expect(Object.keys(env.authority.ledger.locks)).toHaveLength(0);
+
+    expect(() => new FederationCoordinator({
+      node: fakeNode(env.nodeB, tempRoot(), env.clock),
+      workspaceId: WORKSPACE,
+      designation: designationWithE2e(env, false),
+      localAuthority: env.authority,
+      now: () => env.clock.now,
+    })).toThrowError(expect.objectContaining({ code: "federation_coordination_e2e_required" }));
+
+    const designation = designationWithE2e(env);
+    const legacyAuthority = {
+      authorityNodeId: env.authorityIdentity.node_id,
+      workspaceId: WORKSPACE,
+      ledger: { authority_epoch: 1, fences: {}, tasks: {}, locks: {}, seen_requests: [] },
+      handleRequest(request: { request_id: string; request_seq: number; requester_node_id: string; action: "lock.acquire" }) {
+        return signCoordinationResponse({
+          schema: FEDERATION_COORDINATION_RESPONSE_SCHEMA,
+          request_id: request.request_id,
+          request_seq: request.request_seq,
+          workspace_id: WORKSPACE,
+          authority_node_id: env.authorityIdentity.node_id,
+          requester_node_id: request.requester_node_id,
+          action: request.action,
+          ok: true,
+          result: {
+            lock: {
+              lock_id: "lck_fake",
+              canonical_resource_id: "file:plaintext-response.txt",
+              fence: 1,
+              holder_agent_id: "agent-b",
+            },
+          },
+          error: null,
+          authority_epoch: 1,
+          issued_at: new Date(env.clock.now).toISOString(),
+          protocol_version: FEDERATION_PROTOCOL_VERSION,
+        }, env.authorityIdentity);
+      },
+    };
+    const root = tempRoot();
+    writeCoordinationClientState(root, {
+      schema: "usb-mesh-coordination-cache/v1",
+      workspace_id: WORKSPACE,
+      node_id: env.nodeB.node_id,
+      authority_node_id: env.authorityIdentity.node_id,
+      next_request_seq: 1,
+      authority_epoch_high_water: 1,
+      fence_high_water: {},
+      task_claim_fence_high_water: {},
+      last_sync_at: null,
+    });
+    const coordinator = new FederationCoordinator({
+      node: fakeNode(env.nodeB, root, env.clock),
+      workspaceId: WORKSPACE,
+      designation,
+      localAuthority: legacyAuthority as never,
+      now: () => env.clock.now,
+      authorizeLocalAgent: () => ({ ok: true }),
+    });
+    await expect(coordinator.acquireLock({
+      resource: "file:plaintext-response.txt", mode: "WRITE", agentId: "agent-b",
+    })).rejects.toMatchObject({ code: "federation_coordination_e2e_required" });
+    expect(readCoordinationClientState(root)?.fence_high_water).toEqual({});
   });
 });

@@ -91,6 +91,7 @@ import {
   nodeIdFromPublicKeyB64,
   type NodeIdentity,
 } from "./identity.js";
+import { ensureCoordinationE2eKeyEntry } from "./coordination-e2e.js";
 import {
   loadOperatorIdentity,
   type OperatorIdentity,
@@ -390,6 +391,21 @@ export class FederationNode {
     if (!state) return null;
     const peer = findPeer(state, nodeId);
     return peer && peer.state === "PAIRED" ? peer.public_key : null;
+  }
+
+  /** This node's signed-pairing coordination E2E public key (X25519). */
+  coordinationE2ePublicKey(now: number = (this.options.now ?? Date.now)()): { public_key: string; key_id: string } {
+    const entry = ensureCoordinationE2eKeyEntry(this.stateRoot, this.identity.node_id, now);
+    return { public_key: entry.public_key, key_id: entry.key_id };
+  }
+
+  /** Paired peer's announced coordination E2E public key, or null (fail closed). */
+  peerCoordinationE2ePublicKey(nodeId: string): { public_key: string; key_id: string } | null {
+    const state = this.store.load();
+    if (!state) return null;
+    const peer = findPeer(state, nodeId);
+    if (!peer || peer.state !== "PAIRED" || !peer.e2e_public_key || !peer.e2e_key_id) return null;
+    return { public_key: peer.e2e_public_key, key_id: peer.e2e_key_id };
   }
 
   /** Authorized keys for this node's own stable id at `now`. */
@@ -889,6 +905,8 @@ export class FederationNode {
           request_nonce: request.nonce,
           relay_url: current.relay_url,
           requester_public_key: request.requester_public_key,
+          requester_e2e_public_key: request.requester_e2e_public_key ?? null,
+          requester_e2e_key_id: request.requester_e2e_key_id ?? null,
           operator_id: request.operator_id,
           operator_public_key: request.operator_public_key,
           requester_genesis_public_key: request.requester_genesis_public_key ?? null,
@@ -975,6 +993,10 @@ export class FederationNode {
         updated_at: pairedAt,
         pairing_token_hash: current.token_hash,
         last_seen_at: pairedAt,
+        ...(approval.approver_e2e_public_key && approval.approver_e2e_key_id ? {
+          e2e_public_key: approval.approver_e2e_public_key,
+          e2e_key_id: approval.approver_e2e_key_id,
+        } : {}),
         ...(approval.approver_rotation_chain && approval.approver_rotation_chain.length > 0 ? {
           genesis_public_key: approval.approver_genesis_public_key ?? approval.approver_public_key,
           key_generation: approval.approver_key_generation ?? approval.approver_rotation_chain.length,
@@ -1174,6 +1196,7 @@ export class FederationNode {
     let client: FederationRelayClient | null = null;
     try {
       client = await this.connect();
+      const e2e = this.coordinationE2ePublicKey(now);
       const request = createPairingRequest({
         identity: this.identity,
         operator,
@@ -1181,6 +1204,8 @@ export class FederationNode {
         targetNodeId: token.target_node_id,
         tokenHash: token.token_hash,
         expiresAt: token.expires_at,
+        e2ePublicKey: e2e.public_key,
+        e2eKeyId: e2e.key_id,
         now,
       });
       this.store.update((current) => {
@@ -1322,13 +1347,24 @@ export class FederationNode {
       issued_at: matched.created_at,
       expires_at: matched.expires_at,
       requester_public_key: matched.requester_public_key,
+      requester_e2e_public_key: matched.requester_e2e_public_key ?? undefined,
+      requester_e2e_key_id: matched.requester_e2e_key_id ?? undefined,
       operator_id: matched.operator_id ?? "",
       operator_public_key: matched.operator_public_key ?? "",
       operator_signature: "",
       requester_genesis_public_key: matched.requester_genesis_public_key ?? undefined,
       requester_key_generation: matched.requester_key_generation ?? undefined,
       requester_rotation_chain: matched.requester_rotation_chain,
-    };    const approval = createPairingApproval({ identity: this.identity, operator, request, now });
+    };
+    const ownE2e = this.coordinationE2ePublicKey(now);
+    const approval = createPairingApproval({
+      identity: this.identity,
+      operator,
+      request,
+      now,
+      e2ePublicKey: ownE2e.public_key,
+      e2eKeyId: ownE2e.key_id,
+    });
     this.ensureOwnOperatorPinned();
 
     const wasConnected = this.connected;
@@ -1371,6 +1407,10 @@ export class FederationNode {
         updated_at: pairedAt,
         pairing_token_hash: record.token_hash,
         last_seen_at: pairedAt,
+        ...(record.requester_e2e_public_key && record.requester_e2e_key_id ? {
+          e2e_public_key: record.requester_e2e_public_key,
+          e2e_key_id: record.requester_e2e_key_id,
+        } : {}),
         ...(record.requester_rotation_chain && record.requester_rotation_chain.length > 0 ? {
           genesis_public_key: record.requester_genesis_public_key ?? record.requester_public_key!,
           key_generation: record.requester_key_generation ?? record.requester_rotation_chain.length,

@@ -32,6 +32,7 @@ export const FEDERATION_E2E_KEY_SCHEMA = "usb-mesh-federation-e2e-key/v1";
 /** Phase 7.3 — signed coordination authority frames (locks + tasks). */
 export const FEDERATION_COORDINATION_REQUEST_SCHEMA = "usb-mesh-coordination-request/v1";
 export const FEDERATION_COORDINATION_RESPONSE_SCHEMA = "usb-mesh-coordination-response/v1";
+export const FEDERATION_COORDINATION_E2E_SCHEMA = "usb-mesh-coordination-e2e/v1";
 export const FEDERATION_COORDINATION_AUTHORITY_SCHEMA = "usb-mesh-coordination-authority/v1";
 export const FEDERATION_COORDINATION_LEDGER_SCHEMA = "usb-mesh-coordination-ledger/v1";
 export const FEDERATION_COORDINATION_CACHE_SCHEMA = "usb-mesh-coordination-cache/v1";
@@ -138,6 +139,9 @@ export type FederationErrorCode =
   | "federation_receipt_invalid"
   | "federation_e2e_key_untrusted"
   | "federation_nonce_reused"
+  | "federation_coordination_e2e_required"
+  | "federation_coordination_e2e_unavailable"
+  | "federation_coordination_e2e_key_mismatch"
   | "federation_queue_full"
   | "federation_storage_limit"
   | "federation_resync_required"
@@ -337,6 +341,9 @@ export interface PairRequestBody {
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
+  /** Node-held X25519 key for coordination payload/result E2E (public half only). */
+  requester_e2e_public_key?: string;
+  requester_e2e_key_id?: string;
   /** Present when the requester has rotated its stable-id signing key. */
   requester_genesis_public_key?: string;
   requester_key_generation?: number;
@@ -362,6 +369,9 @@ export interface PairApproveBody {
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
+  /** Node-held X25519 key for coordination payload/result E2E (public half only). */
+  approver_e2e_public_key?: string;
+  approver_e2e_key_id?: string;
   /** Present when the target has rotated its stable-id signing key. */
   approver_genesis_public_key?: string;
   approver_key_generation?: number;
@@ -582,10 +592,39 @@ export interface CoordinationSignature {
 }
 
 /**
+ * Payload/result confidentiality envelope for a signed coordination frame. The
+ * outer coordination metadata and this envelope are both covered by the node
+ * signature; the envelope is additionally bound to the outer metadata through
+ * its AEAD associated data. The relay sees only this envelope and routing
+ * metadata, never the protected coordination plaintext.
+ */
+export interface CoordinationE2eEnvelope {
+  schema: typeof FEDERATION_COORDINATION_E2E_SCHEMA;
+  kind: "request" | "response";
+  content_alg: "AES-256-GCM";
+  sender_key_id: string;
+  sender_public_key: string;
+  recipient_key_id: string;
+  recipient_public_key: string;
+  salt: string;
+  nonce: string;
+  wrapped_key: string;
+  tag: string;
+  payload_nonce: string;
+  ciphertext: string;
+  payload_tag: string;
+}
+
+/**
  * A node-authenticated coordination request. `request_seq` is a durable,
  * monotonic per-requester sequence; the authority rejects a replayed sequence
  * and returns the cached response for an exact duplicate request id. The
  * request signature covers every field except `signature`.
+ *
+ * For wire coordination the sensitive payload is carried in `payload_e2e` and
+ * `payload` is an empty object. Both are signed. A signed plaintext request is
+ * only accepted by the low-level local authority API; the relay-facing handler
+ * requires `payload_e2e`.
  */
 export interface CoordinationRequest {
   schema: typeof FEDERATION_COORDINATION_REQUEST_SCHEMA;
@@ -596,6 +635,8 @@ export interface CoordinationRequest {
   requester_node_id: string;
   action: CoordinationAction;
   payload: Record<string, unknown>;
+  /** Present on wire coordination requests; protected payload. */
+  payload_e2e?: CoordinationE2eEnvelope;
   issued_at: string;
   expires_at: string;
   protocol_version: string;
@@ -613,6 +654,8 @@ export interface CoordinationResponse {
   ok: boolean;
   result: Record<string, unknown> | null;
   error: { code: string; detail: string } | null;
+  /** Present on wire coordination responses; protected result and/or error. */
+  result_e2e?: CoordinationE2eEnvelope;
   /** Durable authority incarnation. A lower value than a client has seen is a rollback. */
   authority_epoch: number;
   issued_at: string;
@@ -704,6 +747,9 @@ export interface CoordinationAuthorityDesignation {
   operator_public_key: string;
   signature: string;
   /** Present when the stable authority node has rotated its signing key. */
+  /** Node-held X25519 key for coordination payload/result E2E (public half only). */
+  authority_e2e_public_key?: string;
+  authority_e2e_key_id?: string;
   authority_genesis_public_key?: string;
   authority_key_generation?: number;
   authority_rotation_chain?: NodeKeyRotation[];

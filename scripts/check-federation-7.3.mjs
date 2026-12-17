@@ -196,12 +196,14 @@ function directSetup() {
   const operator = mesh.generateOperatorIdentity();
   const ledgerPath = path.join(sandbox, `ledger-${Math.random().toString(36).slice(2)}.json`);
   const revoked = new Set();
+  const authorityE2e = mesh.generateCoordinationE2eKeyEntry(clock.now);
   const authority = new mesh.CoordinationAuthority({
     workspaceId: WORKSPACE,
     authorityNodeId: authorityIdentity.node_id,
     identity: authorityIdentity,
     authorityEpoch: 1,
     ledgerPath,
+    coordinationE2eKey: authorityE2e,
     now: () => clock.now,
     resolveRequester: (nodeId) => {
       if (revoked.has(nodeId)) return { ok: false, code: "federation_revoked", detail: "revoked", publicKey: null };
@@ -242,7 +244,7 @@ function directSetup() {
       protocol_version: mesh.FEDERATION_PROTOCOL_VERSION,
     }, identity);
   };
-  return { clock, authority, authorityIdentity, nodeA, nodeB, nodeC, operator, revoked, request, ledgerPath };
+  return { clock, authority, authorityE2e, authorityIdentity, nodeA, nodeB, nodeC, operator, revoked, request, ledgerPath };
 }
 
 function ok(response) {
@@ -293,6 +295,8 @@ async function main() {
     workspaceId: WORKSPACE,
     authorityNodeId: envA.authorityIdentity.node_id,
     authorityPublicKey: envA.authorityIdentity.public_key,
+    authorityE2ePublicKey: envA.authorityE2e.public_key,
+    authorityE2eKeyId: envA.authorityE2e.key_id,
     epoch: 1,
     now: envA.clock.now,
   });
@@ -415,6 +419,7 @@ async function main() {
     identity: envA.authorityIdentity,
     authorityEpoch: 1,
     ledgerPath: envA.ledgerPath,
+    coordinationE2eKey: envA.authorityE2e,
     now: () => envA.clock.now,
     resolveRequester: (nodeId) => ({ ok: true, publicKey: nodeId === envA.authorityIdentity.node_id ? envA.authorityIdentity.public_key : envA.nodeB.public_key }),
     isOperatorAuthorized: () => true,
@@ -595,11 +600,20 @@ async function main() {
   // The operator on A designates A as the one authority; the same signed
   // designation is installed on B and C and verified there against pinned keys.
   const operatorA = mesh.loadOperatorIdentity(nodeA);
+  const authorityE2e = mesh.ensureCoordinationE2eKeyEntry(nodeA, infoA.node_id);
+  const peerE2eB = nodeBInstance.peerCoordinationE2ePublicKey(infoA.node_id);
+  const peerE2eC = nodeCInstance.peerCoordinationE2ePublicKey(infoA.node_id);
+  check("signed pairing exchanges the authority coordination E2E key to peers", peerE2eB?.public_key === authorityE2e.public_key
+    && peerE2eB?.key_id === authorityE2e.key_id
+    && peerE2eC?.public_key === authorityE2e.public_key
+    && peerE2eC?.key_id === authorityE2e.key_id);
   const realDesignation = mesh.createCoordinationAuthorityDesignation({
     operator: operatorA,
     workspaceId: WORKSPACE,
     authorityNodeId: infoA.node_id,
     authorityPublicKey: mesh.loadNodeIdentity(nodeA).public_key,
+    authorityE2ePublicKey: authorityE2e.public_key,
+    authorityE2eKeyId: authorityE2e.key_id,
     epoch: 1,
   });
   for (const nodeRoot of [nodeA, nodeB, nodeC]) {
@@ -1008,14 +1022,15 @@ async function main() {
   check("logs and status contain no private keys or operator/key tokens",
     !combinedLogs.includes("PRIVATE KEY") && !JSON.stringify(status(nodeA)).includes("PRIVATE KEY"));
 
-  // 7.4 C metadata minimization: the relay routes coordination frames in memory
-  // but must not log/persist their task/resource payload. The frame itself is
-  // still relay-readable until a coordination E2E envelope exists (residual).
+  // 7.4 C: coordination payload/result are carried in the signed E2E envelope;
+  // the relay routes only ciphertext + routing metadata. Its logs and durable
+  // state must contain no plaintext sentinel. Relay process-heap leakage is
+  // checked with a heap snapshot in the final multi-host qualification.
   const relayLogs = artifacts.relays.map((entry) => entry.child.stdoutText).join("\n");
   const relayStateText = artifacts.relays.map((entry) => {
     try { return fs.readFileSync(path.join(entry.stateDir, "relay.json"), "utf8"); } catch { return ""; }
   }).join("\n");
-  check("relay logs and durable state contain no coordination task payload sentinel",
+  check("relay logs and durable state contain no coordination payload/result plaintext sentinel",
     !relayLogs.includes(COORDINATION_METADATA_SENTINEL)
       && !relayStateText.includes(COORDINATION_METADATA_SENTINEL));
 

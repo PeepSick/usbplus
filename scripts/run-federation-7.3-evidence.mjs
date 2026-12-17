@@ -168,11 +168,14 @@ async function main() {
 
   const operatorA = mesh.loadOperatorIdentity(nodeA);
   const authorityIdentity = mesh.loadNodeIdentity(nodeA);
+  const authorityE2e = mesh.ensureCoordinationE2eKeyEntry(nodeA, infoA.node_id);
   const designation = mesh.createCoordinationAuthorityDesignation({
     operator: operatorA,
     workspaceId: WORKSPACE,
     authorityNodeId: infoA.node_id,
     authorityPublicKey: authorityIdentity.public_key,
+    authorityE2ePublicKey: authorityE2e.public_key,
+    authorityE2eKeyId: authorityE2e.key_id,
     epoch: 1,
   });
   for (const nodeRoot of [nodeA, nodeB, nodeC]) {
