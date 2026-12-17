@@ -1164,6 +1164,7 @@ async function runCoordinationE2eRelayConfidentiality() {
     `grep -a -F -c ${shellQuote(marker)} ${shellQuote(snapshotPath)}`,
     { allowFailure: true, timeoutMs: 120_000 },
   );
+  assert(grepResult.status === 0 || grepResult.status === 1, "relay heap snapshot search failed");
   const heapContains = Number(grepResult.stdout.trim()) > 0;
   await relayHostObj.sshScript(`rm -f ${shellQuote(snapshotPath)}`, { allowFailure: true });
   const pass = !relayLogContains && !relayStateContains && !heapContains;
