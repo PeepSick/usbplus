@@ -519,11 +519,10 @@ async function startRelay() {
   const pidFile = relayHostObj.join(relayHostObj.runBase, "relay.pid");
   const command = [
     "cd", shellQuote(relayHostObj.repoPath), ";",
-    `nohup ${shellQuote(relayHostObj.nodePath)} packages/mesh-relay/bin/usb-mesh-relay.mjs`,
+    `nohup ${shellQuote(relayHostObj.nodePath)} --heapsnapshot-signal=SIGUSR2 --diagnostic-dir=${shellQuote(heapDir)} packages/mesh-relay/bin/usb-mesh-relay.mjs`,
     "--port", String(relayConfig.port), "--host", relayConfig.bindHost ?? relayConfig.publicHost,
     "--tls-cert", shellQuote(relayConfig.certPath), "--tls-key", shellQuote(relayConfig.keyPath),
     "--state", shellQuote(relayStateDir), "--json", "--max-messages-per-minute", "6000",
-    "--heapsnapshot-signal=SIGUSR2", `--diagnostic-dir=${shellQuote(heapDir)}`,
     `</dev/null > ${shellQuote(logFile)} 2>&1 & echo $! > ${shellQuote(pidFile)}; exit 0`,
   ].join(" ");
   await relayHostObj.sshScript(command, { timeoutMs: 30_000 });
