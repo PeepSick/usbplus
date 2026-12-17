@@ -1,0 +1,151 @@
+{
+  "schema": "usb-mesh-federation-soak-evidence/v1",
+  "tested_commit": "8a9c86c59f8414acedd58b99258d62a2c354c1ec",
+  "label": "final-release-candidate-soak-1h",
+  "topology": "same-host-loopback (NOT physical multi-machine)",
+  "protocol_version": "usb-mesh-federation/v1",
+  "started_at": "2026-12-16T01:04:42.465Z",
+  "finished_at": "2026-12-16T02:04:42.676Z",
+  "completed_duration": true,
+  "planned_duration_ms": 3600000,
+  "interval_ms": 1000,
+  "run": {
+    "iterations": 3578,
+    "events_replicated": 3578,
+    "locks_attempted": 7156,
+    "locks_acquired": 3578,
+    "lock_conflicts": 3578,
+    "tasks_completed": 59,
+    "restarts": {
+      "relay": 2,
+      "authority": 5,
+      "node": 3,
+      "partition": 1,
+      "designation_renewals": 7
+    },
+    "errors": []
+  },
+  "samples": 120,
+  "connected_all_samples": 120,
+  "trends": {
+    "process_rss_bytes": {
+      "count": 120,
+      "first": 79994880,
+      "last": 353726464,
+      "min": 79994880,
+      "max": 399200256,
+      "avg": 245325926,
+      "p50": 242118656,
+      "p95": 363044864,
+      "p99": 387002368
+    },
+    "relay_rss_bytes": {
+      "count": 120,
+      "first": 65081344,
+      "last": 75968512,
+      "min": 65081344,
+      "max": 77185024,
+      "avg": 75196518,
+      "p50": 75657216,
+      "p95": 77037568,
+      "p99": 77045760
+    },
+    "disk_bytes": {
+      "count": 120,
+      "first": 27681,
+      "last": 17308878,
+      "min": 27681,
+      "max": 17308878,
+      "avg": 9751837,
+      "p50": 9764987,
+      "p95": 16850898,
+      "p99": 17200252
+    },
+    "relay_queue": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "outbound_queued_a": {
+      "count": 119,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "relay_fds": {
+      "count": 120,
+      "first": 25,
+      "last": 25,
+      "min": 25,
+      "max": 25,
+      "avg": 25,
+      "p50": 25,
+      "p95": 25,
+      "p99": 25
+    },
+    "replica_b_events": {
+      "count": 120,
+      "first": 0,
+      "last": 3580,
+      "min": 0,
+      "max": 3580,
+      "avg": 1784,
+      "p50": 1767,
+      "p95": 3418,
+      "p99": 3540
+    },
+    "replica_c_events": {
+      "count": 120,
+      "first": 0,
+      "last": 3580,
+      "min": 0,
+      "max": 3580,
+      "avg": 1784,
+      "p50": 1767,
+      "p95": 3418,
+      "p99": 3540
+    }
+  },
+  "latency_ms": {
+    "lock": {
+      "count": 3578,
+      "p50": 80,
+      "p95": 130,
+      "p99": 153,
+      "max": 256,
+      "avg": 81
+    },
+    "task": {
+      "count": 59,
+      "p50": 276,
+      "p95": 396,
+      "p99": 445,
+      "max": 452,
+      "avg": 271
+    },
+    "replication": {
+      "count": 3578,
+      "p50": 120,
+      "p95": 151,
+      "p99": 166,
+      "max": 195,
+      "avg": 120
+    }
+  },
+  "notes": [
+    "Same-host loopback soak; this is durability/soak evidence, not physical multi-machine qualification.",
+    "RSS/disk growth includes retained replication events and bounded ledger state; inspect trends across the 24h run before calling a leak.",
+    "No old-commit soak result is counted as PASS for a newer product commit."
+  ]
+}

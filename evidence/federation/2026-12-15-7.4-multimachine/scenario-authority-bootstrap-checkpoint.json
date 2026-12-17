@@ -1,0 +1,18 @@
+{
+  "id": "authority-bootstrap-checkpoint",
+  "passed": true,
+  "summary": "a fresh client refused coordination until an operator checkpoint was installed, then acquired a lock",
+  "details": {
+    "bootstrap_refusal_code": "federation_authority_bootstrap_required",
+    "checkpoint_seq": 1,
+    "boot_node_id": "usb-mesh-node:YYMFDK4GS2ZPS3XS2YD7TCVW3KTO73RJ3XX6UR6WCGVJJD46MJ6A",
+    "pairing": {
+      "initiator_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+      "target_node_id": "usb-mesh-node:YYMFDK4GS2ZPS3XS2YD7TCVW3KTO73RJ3XX6UR6WCGVJJD46MJ6A",
+      "approved_peer_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+      "pair_state": "PAIRED",
+      "workspace_id": "ws_01J0000000000000000000000C"
+    },
+    "post_bootstrap_fence": 1
+  }
+}

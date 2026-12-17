@@ -114,6 +114,57 @@ driver derived from them) and collect:
 If a scenario needs a destructive action, use a disposable workspace/state
 root. Do not reuse production operator/node keys for qualification.
 
+### 3.1 Automated independent-host controller
+
+`scripts/run-federation-7.4-multimachine.mjs` drives
+`scripts/federation-qualification-agent.mjs` workers on the three hosts through
+a local (non-committed) host config. The controller verifies every checkout is
+the recorded `expected_commit`, builds the mesh/relay packages on each host,
+starts the real WSS relay, initializes fresh state, pairs through the relay,
+distributes the operator designation/checkpoint, runs all eight required
+scenarios, and writes an evidence bundle with checksums. The authority/node
+protocol handlers run in the long-lived worker processes using the production
+federation runtime; the relay is a real WSS process on the Linux host. The test
+worker is placed untracked beside each checked-out release-candidate commit so
+the protocol code under test remains exactly that commit.
+
+Example host config (local, contains no private key material):
+
+```json
+{
+  "workspace": "ws_01J0000000000000000000000C",
+  "run_id": "20261215",
+  "expected_commit": "<final release-candidate git sha>",
+  "relay": {
+    "kind": "ssh", "host": "linux",
+    "publicHost": "<vps-public-ip>", "bindHost": "<vps-public-ip>", "port": 443,
+    "certificate": "<controller-local CA cert>",
+    "certPath": "<remote relay cert>", "keyPath": "<remote relay key>",
+    "stateDir": "<remote run state>/relay"
+  },
+  "roles": { "windows": "win", "macos": "mac", "linux": "linux", "e2e": "win", "bootstrap": "mac" },
+  "hosts": {
+    "win":  { "kind": "local", "repoPath": "C:\\\\worktree", "nodePath": "C:\\\\Program Files\\\\nodejs\\\\node.exe", "stateBase": "C:\\\\qual-state", "address": "192.168.1.246" },
+    "mac":  { "kind": "ssh", "target": "user@mac", "sshKey": "C:\\\\Users\\\\...\\\\.ssh\\\\id_ed25519", "repoPath": "/Users/user/repo", "nodePath": "/Users/user/node/bin/node", "stateBase": "/Users/user/qual-state" },
+    "linux": { "kind": "ssh", "target": "vps", "repoPath": "/tmp/qualified-repo", "nodePath": "node", "stateBase": "/tmp/qual-state" }
+  }
+}
+```
+
+Run:
+
+```bash
+node scripts/run-federation-7.4-multimachine.mjs --config <local-hosts.json> \
+  --out evidence/federation/<date>-7.4-multimachine
+```
+
+The controller refuses port conflicts (without changing firewall/TLS/convenience
+services), refuses non-`wss://` relay URLs, fails a scenario on the first
+unmet assertion, and only writes a passing `evidence.json`/`checksums.json`
+bundle when `validateFederationQualification` returns PASS. `--setup-only`
+runs preflight/attestation/pairing/designation setup for a smoke test.
+`--skip-build` is only for a previously built checkout.
+
 ## 4. Evidence bundle format
 
 ```json
@@ -178,23 +229,30 @@ The validator returns PASS only when:
 
 ## 5. Current status
 
-**Host access is now available; the full qualification bundle is still NOT RUN.**
-The Windows PC, Mac Mini (SSH/Remote Login, Node 24.22.2 and repository clone
-prepared with explicit approval) and Linux VPS were attested as three distinct
-hosts; a real three-host concurrent-lock smoke was observed through a temporary
-WSS relay. Host attestations and the smoke are inputs only, not a qualification
-bundle or gate PASS.
+**PASS on release-candidate product commit `8a9c86c`.** The automated
+independent-host bundle is at
+`evidence/federation/2026-12-15-7.4-multimachine/` and was produced from the
+Windows PC (Windows 11, x64), Mac Mini (macOS arm64, host fingerprint
+`F8D9A610-026D-52C3-9513-4E2732EB08DD`) and Linux VPS, over the real WSS relay
+`wss://62.83.78.83:443`. The validator returns `gate: PASS`,
+`classification: independent_hosts`, `physical_multi_machine: true`; all eight
+required scenarios are `runtime_observed` PASS. The bundle carries host
+attestations, relay-start/preflight data, authority designation/checkpoint and
+ledger metadata, replication receipts, E2E ciphertext capture, scenario
+assertions, checksums and a README. No private keys, pairing codes, operator
+tokens or E2E plaintext are present (evidence secret scan clean).
 
-The remaining required action is to execute all eight scenario rows above on the
-Windows, Mac Mini and Linux VPS against the **same final release-candidate
-commit**, collect the host attestations, relay/node/authority logs and assertion
-artifacts, and validate a complete `independent_hosts` bundle. Public-port use
-must be conflict-checked first; no production/reverse-proxy/firewall/TLS changes
-are authorized; temporary relay/daemon processes must be stopped afterwards.
+Before relay start the public 443 check saw only the unrelated
+`10.66.0.2:443` listener; the temporary relay bound `62.83.78.83:443` with the
+existing test certificate. No production service, reverse proxy, firewall or TLS
+configuration was changed. Qualification worker/relay processes were stopped
+after the run. The first attempt failed before qualification because the Mac was
+unreachable; the later run completed after Mac access was restored.
 
-After real runs, place the validated bundle under
-`evidence/federation/<date>-7.4-multimachine/` with checksums and a README
-stating OS/version/topology. Do not copy fixture data into that directory.
+Remaining release conditions are the final-candidate 1h+24h soak,
+relay-readable coordination metadata residual (documented), and a separate
+human release approval. This qualification PASS is not a final federation
+release approval.
 
 ## 6. Authority-node self-request / local dispatch evaluation
 
@@ -209,7 +267,11 @@ and high-water acceptance path. The only difference is transport: it does not
 loop through the relay. The request is not treated as pre-authorized merely
 because the caller is the authority node.
 
-This is a code-path inspection, not a separate physical-host scenario. The
-multi-machine evidence bundle still must prove the authority's observed state
-and the corresponding client/fence behavior; never use a local self-request as
-a substitute for the required remote-host scenarios.
+The 2026-12-15 independent-host run exercised this path: the authority's own
+local coordinator created and assigned the task, while the macOS host claimed,
+acknowledged, progressed and completed it with attempt fencing
+(`scenario-distributed-task.json`, final state `COMPLETED`). That is runtime
+evidence, not just code inspection; all required remote-host scenarios were
+also run, and a local self-request was never substituted for them. Assignment
+remains not local execution permission, and the authority self-request did not
+bypass owner/attempt/fence checks.

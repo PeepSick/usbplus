@@ -1,0 +1,18 @@
+{
+  "id": "concurrent-lock",
+  "passed": true,
+  "summary": "two independent hosts raced for one WRITE lock; one won, the stale loser was refused and later received a higher fence",
+  "details": {
+    "winner": {
+      "host": "mac",
+      "fence": 1,
+      "lock_id": "lck_01M9W5AZJ6BD74G14QZQP70KVE"
+    },
+    "loser": {
+      "host": "win",
+      "code": "federation_lock_conflict",
+      "retry_fence": 2,
+      "retry_after_release": true
+    }
+  }
+}

@@ -1,7 +1,8 @@
 # Phase 7.4 durability and soak
 
-Status: fault-injection tests implemented; 1h and 24h soak runs are **not
-completed yet** (the harness is ready and a short validation run passed).
+Status: fault-injection tests implemented; B and final-candidate (`8a9c86c`)
+1h and 24h soak runs are **complete with 0 errors**. Evidence:
+`evidence/federation/2026-12-17-7.4-soak/`.
 
 This work is same-host loopback durability validation, not physical
 multi-machine qualification. It does not change the final-release approval
@@ -91,8 +92,11 @@ Metrics recorded in JSON:
 A short local validation run (30s, no restarts) completed with 0 errors and
 produced the expected 1-winner/1-conflict behavior per iteration. A 25s run with
 short restart/renewal/partition intervals exercised all restart paths with 0
-errors. These are harness validation runs only; the required 1h and 24h runs
-remain outstanding.
+errors. The required runs were then executed on the Linux VPS: B 1h (3,573
+iterations, 116 tasks, 0 errors), B 24h (17,260 iterations, 1,329 tasks, 0
+errors), final-candidate 1h (3,578 iterations, 59 tasks, 0 errors) and
+final-candidate 24h (17,259 iterations, 1,329 tasks, 0 errors); raw metrics,
+trend analyses, status/config and checksums are in the evidence bundle.
 
 ## 4. Interpretation and limits
 
@@ -107,5 +111,6 @@ remain outstanding.
 - Designation renewal is part of the harness because the operator authority
   designation has a 10-minute maximum TTL. Production operators must renew it
   before expiry; no silent extension exists.
-- The 1h and 24h results must be recorded before claiming the durability/soak
-  blocker closed. Until then the release gate remains BLOCKED.
+- The 1h and 24h results are recorded in the evidence bundle. Remaining release
+  blockers are independently tracked (coordination metadata residual and the
+  separate human release approval); the soak result itself is complete.

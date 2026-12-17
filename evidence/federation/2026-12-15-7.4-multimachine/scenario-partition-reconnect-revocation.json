@@ -1,0 +1,15 @@
+{
+  "id": "partition-reconnect-revocation",
+  "passed": true,
+  "summary": "the macOS node was partitioned past its lease; another host won with a higher fence, the stale renewal was refused, duplicate frames were offered for a relay-queued event, and the event applied exactly once after reconnect",
+  "details": {
+    "partitioned_host": "mac",
+    "old_fence": 1,
+    "replacement_fence": 2,
+    "replacement_host": "win",
+    "stale_renewal_code": "federation_lock_expired",
+    "queued_event": "evt_01M9W5B79CCZZWGTS28WA0M6WH",
+    "duplicate_frames_sent": 2,
+    "replica_copies_of_queued_event": 1
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "schema": "usb-mesh-federation-qualification/v1",
+  "generated_at": "2026-12-15T06:13:48.564Z",
+  "evidence_kind": "runtime_observed",
+  "fixture": false,
+  "classification": "independent_hosts",
+  "hosts": [
+    {
+      "host_id": "win",
+      "host_fingerprint": "e2ffba35-4bda-484d-bca4-23a053a47703",
+      "os": "windows",
+      "os_version": "Windows 11 Pro",
+      "arch": "x64",
+      "non_loopback_address": "192.168.1.246",
+      "node_id": "usb-mesh-node:NZNMYANY4XECE73HTDMRGINWLDUQP3E7GXONO5Z7XUNZ7MVAA53Q",
+      "node_key_fingerprint": "6e5acc01b8e5c8227f6798d91321b658e907ec9f35dcd7773fbd1b9fb2a00777"
+    },
+    {
+      "host_id": "mac",
+      "host_fingerprint": "F8D9A610-026D-52C3-9513-4E2732EB08DD",
+      "os": "darwin",
+      "os_version": "Darwin Kernel Version 27.3.0: Sat Nov 14 16:57:33 PST 2026; root:xnu-13432.61.2~6/RELEASE_ARM64_T8152",
+      "arch": "arm64",
+      "non_loopback_address": "192.168.1.34",
+      "node_id": "usb-mesh-node:YA5CANOMH23YYRQFDKNQBRPEMF7X3RSKLTYODXLP7NUE7Y5JY4OQ",
+      "node_key_fingerprint": "c03a2035cc3eb78c46051a9b00c5e4617f7dc64a5cf0e1dd6ffb684fe3a9c71d"
+    },
+    {
+      "host_id": "linux",
+      "host_fingerprint": "2dda12cdd8b94c39ab9c504ca28581f4",
+      "os": "linux",
+      "os_version": "#147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026",
+      "arch": "x64",
+      "non_loopback_address": "62.83.78.83",
+      "node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+      "node_key_fingerprint": "eb90eb4664661d1d80696a955331709b7b15f45e624da13ed1789d96731b2275"
+    }
+  ],
+  "relay": {
+    "relay_url": "wss://62.83.78.83:443",
+    "relay_host_id": "linux",
+    "relay_host_fingerprint": "2dda12cdd8b94c39ab9c504ca28581f4"
+  },
+  "scenarios": [
+    {
+      "id": "replicated-events-receipts",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:18.928Z",
+      "summary": "real WSS relay delivered signed batches to Windows and macOS with destination receipts and advanced cursors",
+      "evidence_refs": [
+        "scenario-replicated-events-receipts.json",
+        "replication-outbound-authority.json",
+        "host-attestation-windows.json",
+        "host-attestation-macos.json"
+      ]
+    },
+    {
+      "id": "concurrent-lock",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:19.189Z",
+      "summary": "two independent hosts raced for one WRITE lock; one won, the stale loser was refused and later received a higher fence",
+      "evidence_refs": [
+        "scenario-concurrent-lock.json"
+      ]
+    },
+    {
+      "id": "distributed-task",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:19.645Z",
+      "summary": "the authority (local self-request path) created/assigned a task and the macOS host claimed, acknowledged, progressed and completed it with attempt fencing",
+      "evidence_refs": [
+        "scenario-distributed-task.json"
+      ]
+    },
+    {
+      "id": "partition-reconnect-revocation",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:28.811Z",
+      "summary": "the macOS node was partitioned past its lease; another host won with a higher fence, the stale renewal was refused, duplicate frames were offered for a relay-queued event, and the event applied exactly once after reconnect",
+      "evidence_refs": [
+        "scenario-partition-reconnect-revocation.json"
+      ]
+    },
+    {
+      "id": "restart-continuity",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:42.330Z",
+      "summary": "authority, relay and client were restarted; the authority refused work while down, kept fences across restart, relay reconnect succeeded, and the restarted client retained coordination state",
+      "evidence_refs": [
+        "scenario-restart-continuity.json"
+      ]
+    },
+    {
+      "id": "authority-bootstrap-checkpoint",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:43.901Z",
+      "summary": "a fresh client refused coordination until an operator checkpoint was installed, then acquired a lock",
+      "evidence_refs": [
+        "scenario-authority-bootstrap-checkpoint.json"
+      ]
+    },
+    {
+      "id": "direct-e2e",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:47.777Z",
+      "summary": "an encrypted DIRECT event was queued by the relay as ciphertext, delivered after the macOS receiver reconnected, and decrypted only on that receiver",
+      "evidence_refs": [
+        "scenario-direct-e2e.json",
+        "e2e-relay-capture.json"
+      ]
+    },
+    {
+      "id": "identity-pairing-revocation",
+      "status": "PASS",
+      "runtime_observed": true,
+      "observed_at": "2026-12-15T06:13:48.563Z",
+      "summary": "three hosts paired through the real relay; the authority operator revoked a target and the target could no longer connect",
+      "evidence_refs": [
+        "scenario-identity-pairing-revocation.json",
+        "pairing.json"
+      ]
+    }
+  ],
+  "secrets": {
+    "private_keys_in_bundle": false,
+    "tokens_in_bundle": false,
+    "pairing_codes_in_bundle": false
+  },
+  "collected_by": "usbplus phase 7.4 qualification controller",
+  "tested_commit": "8a9c86c59f8414acedd58b99258d62a2c354c1ec",
+  "notes": "Three independent hosts; real WSS relay; authority/node protocol handlers run in long-lived qualification worker processes. Loopback/CI evidence is separate."
+}

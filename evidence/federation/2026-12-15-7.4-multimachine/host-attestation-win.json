@@ -1,0 +1,24 @@
+{
+  "schema": "usb-mesh-federation-host-attestation/v1",
+  "host_id": "win",
+  "host_fingerprint": "e2ffba35-4bda-484d-bca4-23a053a47703",
+  "hostname": "LeoSis",
+  "os": "windows",
+  "os_version": "Windows 11 Pro",
+  "arch": "x64",
+  "non_loopback_addresses": [
+    "172.25.112.1",
+    "192.168.1.246",
+    "192.168.160.1"
+  ],
+  "node": {
+    "state_root": "C:\\usbv2-qual-d\\run-20261215f\\node-win",
+    "node_id": "usb-mesh-node:NZNMYANY4XECE73HTDMRGINWLDUQP3E7GXONO5Z7XUNZ7MVAA53Q",
+    "node_key_fingerprint": "6e5acc01b8e5c8227f6798d91321b658e907ec9f35dcd7773fbd1b9fb2a00777",
+    "key_generation": 0,
+    "workspace_id": "ws_01J0000000000000000000000C",
+    "state": "UNPAIRED",
+    "relay_url": "wss://62.83.78.83:443",
+    "relay_fingerprint": "usb-mesh-relay:TTUY4HFZBZEB4CXGS2XHGEJA4Z5HV67XJRK6IEPSMO3Z6SHOX7LA"
+  }
+}

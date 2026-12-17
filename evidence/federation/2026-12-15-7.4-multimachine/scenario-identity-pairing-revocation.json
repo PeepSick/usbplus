@@ -1,0 +1,35 @@
+{
+  "id": "identity-pairing-revocation",
+  "passed": true,
+  "summary": "three hosts paired through the real relay; the authority operator revoked a target and the target could no longer connect",
+  "details": {
+    "pairing": {
+      "authority_to_windows": {
+        "initiator_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+        "target_node_id": "usb-mesh-node:NZNMYANY4XECE73HTDMRGINWLDUQP3E7GXONO5Z7XUNZ7MVAA53Q",
+        "approved_peer_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+        "pair_state": "PAIRED",
+        "workspace_id": "ws_01J0000000000000000000000C"
+      },
+      "authority_to_macos": {
+        "initiator_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+        "target_node_id": "usb-mesh-node:YA5CANOMH23YYRQFDKNQBRPEMF7X3RSKLTYODXLP7NUE7Y5JY4OQ",
+        "approved_peer_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+        "pair_state": "PAIRED",
+        "workspace_id": "ws_01J0000000000000000000000C"
+      },
+      "authority_to_revocation_target": {
+        "initiator_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+        "target_node_id": "usb-mesh-node:AF3ORS3CDSV5POST3UDDBZKYMKAYRIHZIR7SR5TWJAUBKXXDGFQQ",
+        "approved_peer_node_id": "usb-mesh-node:5OIOWRTEMYOR3ADJNKKVGMLQTN5RL5C6MJG2CPWRPCOZM4Y3EJ2Q",
+        "pair_state": "PAIRED",
+        "workspace_id": "ws_01J0000000000000000000000C"
+      }
+    },
+    "revoked_node_id": "usb-mesh-node:AF3ORS3CDSV5POST3UDDBZKYMKAYRIHZIR7SR5TWJAUBKXXDGFQQ",
+    "revocation_broadcast": "sent",
+    "revocation_generation": 1,
+    "target_state": "REVOKED",
+    "reconnect_code": "federation_revoked"
+  }
+}
