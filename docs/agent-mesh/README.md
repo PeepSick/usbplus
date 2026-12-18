@@ -9,6 +9,24 @@ resource leases, tasks, decisions and an operator Command Center.
 
 Status: **phases 1-7 implemented; Phase 7 closed; federation is experimental and off by default; Phase 8 not started.** This directory began as the design record and now indexes the implemented runtime and its phase evidence.
 
+## Quick start: Command Center and Claude Code
+
+```bash
+usb mesh init
+usb mesh up
+
+# in the project Claude Code should coordinate
+usb mesh bind --agent claude-code --project .
+
+# in this repo, another terminal
+npm run dev
+# open http://localhost:3000/mesh
+```
+
+Binding writes `.mcp.json` with an entry that starts `usb mesh mcp --agent claude-code`. **Reload or restart Claude Code after binding**; an already-running session does not reload MCP configuration automatically. The agent appears in the Command Center after Claude calls a `mesh_*` tool (for example `mesh_register` / `mesh_heartbeat`); simply having Claude Code open does not register it. The MCP server exposes 23 `mesh_*` tools and the daemon stays local on `127.0.0.1`.
+
+The `mesh` verb ships in this repository's CLI. If an installed `@peepsick/usb-cli` predates it, update the package or use the repo CLI; see packaging issue [#120](https://github.com/PeepSick/usbplus/issues/120).
+
 ## Read in this order
 
 | Document | What it decides |
