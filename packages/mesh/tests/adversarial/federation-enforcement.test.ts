@@ -24,6 +24,7 @@ import {
   createEnforcementRegistryForAdapter,
   FencedKvAdapter,
   fencingTokenSigningPayload,
+  generateCoordinationE2eKeyEntry,
   generateNodeIdentity,
   generateOperatorIdentity,
   signCoordinationRequest,
@@ -58,6 +59,7 @@ function setup() {
   const authorityIdentity = generateNodeIdentity();
   const operator = generateOperatorIdentity();
   const root = tempRoot();
+  const authorityE2e = generateCoordinationE2eKeyEntry(BASE_NOW);
   const adapter = new FencedKvAdapter({
     dataDir: path.join(root, "kv"),
     workspaceId: WORKSPACE,
@@ -88,6 +90,7 @@ function setup() {
     identity: authorityIdentity,
     authorityEpoch: 1,
     ledgerPath: path.join(root, "ledger.json"),
+    coordinationE2eKey: authorityE2e,
     now: () => BASE_NOW,
     verifyEnforcement: coordinationEnforcementVerifier(registry),
   });
@@ -96,6 +99,8 @@ function setup() {
     workspaceId: WORKSPACE,
     authorityNodeId: authorityIdentity.node_id,
     authorityPublicKey: authorityIdentity.public_key,
+    authorityE2ePublicKey: authorityE2e.public_key,
+    authorityE2eKeyId: authorityE2e.key_id,
     epoch: 1,
     now: BASE_NOW,
   });

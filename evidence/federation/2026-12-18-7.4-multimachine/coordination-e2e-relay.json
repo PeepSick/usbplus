@@ -1,0 +1,11 @@
+{
+  "marker_sha256": "sha256:90faa8173c53a4b48f5526c24cd17171682f624afad61036dbc5887a108c724b",
+  "successful_coordination": true,
+  "error_path_code": "federation_authority_unavailable",
+  "relay_log_contains_marker": false,
+  "relay_state_contains_marker": false,
+  "relay_heap_snapshot_checked": true,
+  "relay_heap_snapshot_bytes": 7524553,
+  "relay_heap_contains_marker": false,
+  "snapshot_signal": "SIGUSR2"
+}

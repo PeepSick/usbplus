@@ -1,0 +1,106 @@
+﻿{
+  "schema": "usb-mesh-federation-release-gate/v1",
+  "generated_at": "2026-12-18T16:19:29.684Z",
+  "protocol_version": "usb-mesh-federation/v1",
+  "verdict": "BLOCKED",
+  "release_approved": false,
+  "checks": [
+    {
+      "name": "artifact: public spec",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "artifact: wire schemas",
+      "status": "PASS",
+      "detail": "9 schemas"
+    },
+    {
+      "name": "artifact: vectors",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "artifact: multi-machine runbook/validator",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "regression: 7.1 relay/pairing",
+      "status": "PASS",
+      "detail": "  checks   80;   failed   0"
+    },
+    {
+      "name": "regression: 7.1 hardening",
+      "status": "PASS",
+      "detail": "  checks   39;   failed   0"
+    },
+    {
+      "name": "regression: 7.2 batches/receipts/E2E",
+      "status": "PASS",
+      "detail": "  checks   49;   failed   0"
+    },
+    {
+      "name": "regression: 7.3 authority/locks/tasks",
+      "status": "PASS",
+      "detail": "  checks   78;   failed   0"
+    },
+    {
+      "name": "regression: 19-suite adversarial",
+      "status": "PASS",
+      "detail": "  tests      134 total, 134 passed, 0 failed, 0 skipped;   verdict    PASS"
+    },
+    {
+      "name": "regression: vectors/schemas",
+      "status": "PASS",
+      "detail": "  checks 19;   failed 0"
+    },
+    {
+      "name": "regression: check-mesh-6/evidence",
+      "status": "PASS",
+      "detail": "  checks     84;   failed     0"
+    },
+    {
+      "name": "evidence integrity",
+      "status": "PASS",
+      "detail": "8 bundle(s), 67 file(s)"
+    },
+    {
+      "name": "evidence secret scan",
+      "status": "PASS",
+      "detail": "no secret markers in evidence"
+    },
+    {
+      "name": "physical multi-machine gate",
+      "status": "PASS",
+      "detail": "evidence\\federation\\2026-12-15-7.4-multimachine\\evidence.json=PASS; evidence\\federation\\2026-12-18-7.4-multimachine\\evidence.json=PASS"
+    }
+  ],
+  "evidence_integrity": {
+    "ok": true,
+    "detail": "8 bundle(s), 67 file(s)"
+  },
+  "evidence_secret_scan": {
+    "ok": true,
+    "detail": "no secret markers in evidence"
+  },
+  "physical_multi_machine": {
+    "gate": "PASS",
+    "detail": "evidence\\federation\\2026-12-15-7.4-multimachine\\evidence.json=PASS; evidence\\federation\\2026-12-18-7.4-multimachine\\evidence.json=PASS",
+    "results": [
+      {
+        "file": "evidence\\federation\\2026-12-15-7.4-multimachine\\evidence.json",
+        "gate": "PASS",
+        "reasons": []
+      },
+      {
+        "file": "evidence\\federation\\2026-12-18-7.4-multimachine\\evidence.json",
+        "gate": "PASS",
+        "reasons": []
+      }
+    ]
+  },
+  "blockers": [
+    "separate human approval for final federation release is required"
+  ]
+}

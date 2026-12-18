@@ -28,6 +28,8 @@ import {
 import { FederationNode } from "./node.js";
 import { canonicalJson } from "../protocol/canonical.js";
 import { isOperatorPinned, isRevoked } from "./state.js";
+import { coordinationE2eKeyId, ensureCoordinationE2eKeyEntry } from "./coordination-e2e.js";
+import type { E2eKeyEntry } from "./e2e.js";
 
 export interface FederationCoordinationRuntimeOptions {
   node: FederationNode;
@@ -121,6 +123,27 @@ export class FederationCoordinationRuntime {
       throw new FederationError("federation_request_invalid", "coordination workspace id is invalid");
     }
     const isAuthority = options.designation.authority_node_id === options.node.identity.node_id;
+    if (typeof options.designation.authority_e2e_public_key !== "string"
+      || typeof options.designation.authority_e2e_key_id !== "string") {
+      throw new FederationError(
+        "federation_coordination_e2e_required",
+        "authority designation lacks a coordination E2E key; plaintext coordination is refused",
+      );
+    }
+    if (coordinationE2eKeyId(options.designation.authority_e2e_public_key) !== options.designation.authority_e2e_key_id) {
+      throw new FederationError("federation_coordination_e2e_key_mismatch", "authority designation E2E key id is invalid");
+    }
+    let authorityE2eKey: E2eKeyEntry | null = null;
+    if (isAuthority) {
+      authorityE2eKey = ensureCoordinationE2eKeyEntry(options.stateRoot, options.node.identity.node_id);
+      if (authorityE2eKey.public_key !== options.designation.authority_e2e_public_key
+        || authorityE2eKey.key_id !== options.designation.authority_e2e_key_id) {
+        throw new FederationError(
+          "federation_coordination_e2e_key_mismatch",
+          "authority coordination E2E key does not match the operator-signed designation",
+        );
+      }
+    }
     const paths = coordinationPaths(options.stateRoot);
     let authority: CoordinationAuthority | null = null;
     if (isAuthority) {
@@ -189,6 +212,7 @@ export class FederationCoordinationRuntime {
           if (this.node.operator?.public_key === operatorPublicKey) return true;
           return isOperatorPinned(state, operatorPublicKey, options.workspaceId);
         },
+        coordinationE2eKey: authorityE2eKey ?? undefined,
         isCurrent: () => {
           const raw = readCoordinationAuthorityConfig(options.stateRoot);
           if (raw === null) return false;
@@ -206,6 +230,8 @@ export class FederationCoordinationRuntime {
           return current.authority_node_id === options.designation.authority_node_id
             && current.authority_public_key === this.node.identity.public_key
             && current.epoch === options.designation.epoch
+            && current.authority_e2e_public_key === options.designation.authority_e2e_public_key
+            && current.authority_e2e_key_id === options.designation.authority_e2e_key_id
             && current.authority_genesis_public_key === options.designation.authority_genesis_public_key
             && canonicalJson(current.authority_rotation_chain ?? [])
               === canonicalJson(options.designation.authority_rotation_chain ?? []);

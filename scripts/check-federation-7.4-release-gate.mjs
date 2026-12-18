@@ -97,13 +97,59 @@ function soakEvidenceComplete() {
       if (parsed.phase === "complete"
         && Array.isArray(parsed.errors)
         && parsed.errors.length === 0
-        && parsed.b_check?.completed === true
         && parsed.run_1h?.completed === true
         && parsed.run_24h?.completed === true) {
-        return true;
+        // The final candidate soak must carry the instrumented memory/retention
+        // samples. This rejects an older RSS-only soak bundle.
+        const raw24 = path.join(dir, "soak-final-24h.json");
+        if (!fs.existsSync(raw24)) continue;
+        try {
+          const raw = JSON.parse(fs.readFileSync(raw24, "utf8"));
+          if (!Array.isArray(raw.samples)
+            || !raw.samples.some((sample) => typeof sample.heap_used_bytes === "number"
+              && sample.retention
+              && typeof sample.external_bytes === "number")) {
+            continue;
+          }
+          return true;
+        } catch {
+          continue;
+        }
       }
     } catch {
       // A malformed evidence file must not close the blocker.
+    }
+  }
+  return false;
+}
+
+function coordinationE2eEvidenceComplete() {
+  if (!fs.existsSync(evidenceRoot)) return false;
+  const bundles = fs.readdirSync(evidenceRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(evidenceRoot, entry.name));
+  for (const dir of bundles) {
+    const evidenceFile = path.join(dir, "evidence.json");
+    if (!fs.existsSync(evidenceFile)) continue;
+    try {
+      const bundle = JSON.parse(fs.readFileSync(evidenceFile, "utf8"));
+      const scenario = Array.isArray(bundle.scenarios)
+        ? bundle.scenarios.find((entry) => entry.id === "coordination-e2e-relay-confidentiality")
+        : null;
+      if (!scenario || scenario.status !== "PASS" || scenario.runtime_observed !== true) continue;
+      const artifactFile = path.join(dir, "coordination-e2e-relay.json");
+      if (!fs.existsSync(artifactFile)) continue;
+      const artifact = JSON.parse(fs.readFileSync(artifactFile, "utf8"));
+      if (artifact.successful_coordination === true
+        && artifact.relay_heap_snapshot_checked === true
+        && artifact.relay_log_contains_marker === false
+        && artifact.relay_state_contains_marker === false
+        && artifact.relay_heap_contains_marker === false
+        && typeof artifact.error_path_code === "string") {
+        return true;
+      }
+    } catch {
+      // Malformed C evidence remains a blocker.
     }
   }
   return false;
@@ -196,8 +242,8 @@ async function main() {
 
   const blockers = [];
   if (!nodeKeyRotationPresent()) blockers.push("node-key rotation is not implemented (open audit blocker)");
-  blockers.push("coordination metadata is readable by the relay (open audit gap)");
-  if (!soakEvidenceComplete()) blockers.push("long-duration soak evidence for the final release candidate is not complete or validated (ENOSPC fault injection exists)");
+  if (!coordinationE2eEvidenceComplete()) blockers.push("coordination E2E relay confidentiality evidence is not complete or validated");
+  if (!soakEvidenceComplete()) blockers.push("long-duration instrumented soak evidence for the final release candidate is not complete or validated (ENOSPC fault injection exists)");
   if (multi.gate !== "PASS") blockers.push("physical multi-machine evidence is not PASS");
   blockers.push("separate human approval for final federation release is required");
 

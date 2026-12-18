@@ -247,6 +247,11 @@ export class FileStore implements MeshStore {
     return this.events.length;
   }
 
+  /** Read-only diagnostics: retained idempotency map size (not a leak proof). */
+  get eventByIdCount(): number {
+    return this.eventById.size;
+  }
+
   // --- reads and replay -----------------------------------------------------
 
   readAfter(seq: number, limit = 500): MeshEvent[] {

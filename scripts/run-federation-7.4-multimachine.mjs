@@ -35,6 +35,7 @@ if (!/^ws_[0-9A-HJKMNP-TV-Z]{26}$/.test(workspace ?? "")) {
   process.exit(2);
 }
 const runId = config.run_id ?? new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+const coordinationE2eMarker = randomMarker("COORD-E2E-QUAL");
 const hostLabels = config.hosts;
 const relayConfig = config.relay;
 const relayHost = hostLabels[relayConfig.host];
@@ -512,11 +513,13 @@ async function startRelay() {
   }
   artifact("relay-port-preflight.json", { host: relayConfig.host, port: relayConfig.port, publicHost: relayConfig.publicHost, listeners, blocked, checked_at: new Date().toISOString() });
   await relayHostObj.mkdirp(relayStateDir);
+  const heapDir = relayHostObj.join(relayHostObj.runBase, "heap");
+  await relayHostObj.mkdirp(heapDir);
   const logFile = relayHostObj.join(relayHostObj.runBase, "relay.log");
   const pidFile = relayHostObj.join(relayHostObj.runBase, "relay.pid");
   const command = [
     "cd", shellQuote(relayHostObj.repoPath), ";",
-    `nohup ${shellQuote(relayHostObj.nodePath)} packages/mesh-relay/bin/usb-mesh-relay.mjs`,
+    `nohup ${shellQuote(relayHostObj.nodePath)} --heapsnapshot-signal=SIGUSR2 --diagnostic-dir=${shellQuote(heapDir)} packages/mesh-relay/bin/usb-mesh-relay.mjs`,
     "--port", String(relayConfig.port), "--host", relayConfig.bindHost ?? relayConfig.publicHost,
     "--tls-cert", shellQuote(relayConfig.certPath), "--tls-key", shellQuote(relayConfig.keyPath),
     "--state", shellQuote(relayStateDir), "--json", "--max-messages-per-minute", "6000",
@@ -808,7 +811,7 @@ async function runCoordinationScenarios() {
   const win = qualification.windows_label;
   const mac = qualification.macos_label;
   const authority = qualification.authority_label;
-  const lockResource = `custom:qualification/lock-${runId}`;
+  const lockResource = `custom:qualification/lock-${runId}-${coordinationE2eMarker}`;
   const attempts = await Promise.allSettled([
     coord(win, "acquireLock", { resource: lockResource, mode: "WRITE", agentId: "agent-windows", leaseMs: 20_000 }),
     coord(mac, "acquireLock", { resource: lockResource, mode: "WRITE", agentId: "agent-macos", leaseMs: 20_000 }),
@@ -838,7 +841,9 @@ async function runCoordinationScenarios() {
   });
 
   const created = await coord(authority, "createTask", {
-    title: `qualification task ${runId}`, description: "performed across three hosts", agentId: "agent-linux",
+    title: `qualification task ${runId}`,
+    description: `performed across three hosts ${coordinationE2eMarker}`,
+    agentId: "agent-linux",
   });
   const taskId = created.task.task_id;
   const assigned = await coord(authority, "assignTask", {
@@ -857,7 +862,7 @@ async function runCoordinationScenarios() {
   });
   const completed = await coord(mac, "completeTask", {
     taskId, agentId: "agent-macos", attemptId: claimed.attempt.attempt_id, claimFence: claimed.attempt.claim_fence,
-    expectedVersion: progressed.task.version, result: { qualification: true, run_id: runId },
+    expectedVersion: progressed.task.version, result: { qualification: true, run_id: runId, marker: coordinationE2eMarker },
   });
   scenario("distributed-task", completed.task.state === "COMPLETED", "the authority (local self-request path) created/assigned a task and the macOS host claimed, acknowledged, progressed and completed it with attempt fencing", [
     "scenario-distributed-task.json",
@@ -934,7 +939,7 @@ async function runRestartScenario() {
   agents.delete(authority);
   let outageCode = null;
   try {
-    await coord(win, "acquireLock", { resource: `custom:qualification/outage-${runId}`, mode: "WRITE", agentId: "agent-windows", leaseMs: 5_000 });
+    await coord(win, "acquireLock", { resource: `custom:qualification/outage-${runId}-${coordinationE2eMarker}`, mode: "WRITE", agentId: "agent-windows", leaseMs: 5_000 });
   } catch (error) {
     outageCode = error.code ?? error.message;
   }
@@ -1100,11 +1105,100 @@ async function runRevocationScenario() {
     });
 }
 
+async function runCoordinationE2eRelayConfidentiality() {
+  const win = qualification.windows_label;
+  const authority = qualification.authority_label;
+  const marker = coordinationE2eMarker;
+  const markerHash = `sha256:${crypto.createHash("sha256").update(marker, "utf8").digest("hex")}`;
+  assert(!relayHostObj.isLocal && relay?.pid, "coordination E2E relay heap check requires the remote Linux relay");
+  const resource = `custom:qualification/e2e-relay-${runId}-${marker}`;
+  const acquired = await coord(win, "acquireLock", {
+    resource, mode: "WRITE", agentId: "agent-windows", leaseMs: 20_000,
+  });
+  await coord(win, "releaseLock", { resource, lockId: acquired.lock.lock_id, agentId: "agent-windows" });
+
+  // Error path: remove the authority, then send a protected request containing
+  // the same marker. The relay must fail closed without logging/persisting or
+  // retaining the protected plaintext.
+  const authorityAgent = agents.get(authority);
+  assert(authorityAgent, "authority worker is present for the relay error-path check");
+  await authorityAgent.close();
+  agents.delete(authority);
+  await sleep(700);
+  let errorPathCode = null;
+  try {
+    await coord(win, "acquireLock", {
+      resource: `custom:qualification/e2e-relay-error-${runId}-${marker}`,
+      mode: "WRITE",
+      agentId: "agent-windows",
+      leaseMs: 5_000,
+    });
+  } catch (error) {
+    errorPathCode = error?.code ?? error?.message ?? String(error);
+  }
+  assert(errorPathCode !== null, "authority-offline coordination request must fail closed");
+
+  const relayLogText = await relayHostObj.readFile(relay.logFile).catch(() => "");
+  const relayStateText = await relayHostObj.readFile(relayHostObj.join(relayStateDir, "relay.json")).catch(() => "");
+  const relayLogContains = relayLogText.includes(marker);
+  const relayStateContains = relayStateText.includes(marker);
+
+  const heapDir = relayHostObj.join(relayHostObj.runBase, "heap");
+  await relayHostObj.mkdirp(heapDir);
+  await relayHostObj.sshScript(`rm -f ${shellQuote(heapDir)}/Heap.*.heapsnapshot`, { allowFailure: true });
+  await relayHostObj.sshScript(`kill -USR2 ${Number(relay.pid)}`, { timeoutMs: 10_000 });
+  let snapshotPath = null;
+  for (let attempt = 0; attempt < 120 && !snapshotPath; attempt += 1) {
+    const found = await relayHostObj.sshScript(
+      `find ${shellQuote(heapDir)} -maxdepth 1 -type f -name 'Heap.*.heapsnapshot' | head -1`,
+      { allowFailure: true },
+    );
+    snapshotPath = found.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
+    if (!snapshotPath) await sleep(500);
+  }
+  assert(snapshotPath, "relay heap snapshot was not produced");
+  let snapshotBytes = null;
+  const sizeResult = await relayHostObj.sshScript(`stat -c %s ${shellQuote(snapshotPath)}`, { allowFailure: true });
+  if (sizeResult.status === 0) snapshotBytes = Number(sizeResult.stdout.trim()) || null;
+  const grepResult = await relayHostObj.sshScript(
+    `grep -a -F -c ${shellQuote(marker)} ${shellQuote(snapshotPath)}`,
+    { allowFailure: true, timeoutMs: 120_000 },
+  );
+  assert(grepResult.status === 0 || grepResult.status === 1, "relay heap snapshot search failed");
+  const heapContains = Number(grepResult.stdout.trim()) > 0;
+  await relayHostObj.sshScript(`rm -f ${shellQuote(snapshotPath)}`, { allowFailure: true });
+  const pass = !relayLogContains && !relayStateContains && !heapContains;
+  assert(pass, "relay logs/state/heap must not contain protected coordination plaintext");
+  artifact("coordination-e2e-relay.json", {
+    marker_sha256: markerHash,
+    successful_coordination: true,
+    error_path_code: errorPathCode,
+    relay_log_contains_marker: relayLogContains,
+    relay_state_contains_marker: relayStateContains,
+    relay_heap_snapshot_checked: true,
+    relay_heap_snapshot_bytes: snapshotBytes,
+    relay_heap_contains_marker: heapContains,
+    snapshot_signal: "SIGUSR2",
+  });
+  scenario("coordination-e2e-relay-confidentiality", pass,
+    "the relay routed protected coordination payload/result requests, retained no marker in logs or durable state, and a SIGUSR2 heap snapshot after a successful request and an authority-offline relay error path contained no protected plaintext",
+    ["coordination-e2e-relay.json"], {
+      marker_sha256: markerHash,
+      error_path_code: errorPathCode,
+      relay_log_contains_marker: relayLogContains,
+      relay_state_contains_marker: relayStateContains,
+      relay_heap_snapshot_checked: true,
+      relay_heap_snapshot_bytes: snapshotBytes,
+      relay_heap_contains_marker: heapContains,
+    });
+}
+
 async function finalizeEvidence() {
   evidence.generated_at = new Date().toISOString();
   const required = [
     "identity-pairing-revocation", "direct-e2e", "replicated-events-receipts", "concurrent-lock",
     "distributed-task", "partition-reconnect-revocation", "restart-continuity", "authority-bootstrap-checkpoint",
+    "coordination-e2e-relay-confidentiality",
   ];
   for (const id of required) {
     const matches = evidence.scenarios.filter((entry) => entry.id === id);
@@ -1147,6 +1241,7 @@ async function runScenarios() {
   await runBootstrapScenario();
   await runE2eScenario();
   await runRevocationScenario();
+  await runCoordinationE2eRelayConfidentiality();
   await finalizeEvidence();
 }
 

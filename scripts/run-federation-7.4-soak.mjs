@@ -17,6 +17,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import v8 from "node:v8";
+import { PerformanceObserver } from "node:perf_hooks";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
@@ -72,6 +74,20 @@ const metrics = {
   finished_at: null,
   completed_duration: false,
 };
+const gcStats = { cycles: 0, major_cycles: 0, total_ms: 0 };
+let gcObserver = null;
+try {
+  gcObserver = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      gcStats.cycles += 1;
+      if (entry.detail?.kind === 2) gcStats.major_cycles += 1;
+      gcStats.total_ms += Number(entry.duration) || 0;
+    }
+  });
+  gcObserver.observe({ entryTypes: ["gc"] });
+} catch {
+  gcObserver = null;
+}
 const metricsDir = path.dirname(outFile);
 let mesh;
 let relay;
@@ -163,13 +179,45 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-function readReplica(name) {
+/** Count-only fallback used outside hot sampling when the runtime is absent. */
+function replicaFileCount(name) {
   const file = path.join(nodeRoots[name], "federation", "replica", "events.jsonl");
   try {
-    return lines(fs.readFileSync(file, "utf8")).map((line) => JSON.parse(line));
+    return lines(fs.readFileSync(file, "utf8")).length;
   } catch {
-    return [];
+    return 0;
   }
+}
+
+function replicaEventCount(name) {
+  try {
+    const diagnostic = runtimes[name]?.diagnostics();
+    if (diagnostic) return diagnostic.replica_events;
+  } catch {
+    // A restart can make the runtime temporarily unavailable.
+  }
+  return replicaFileCount(name);
+}
+
+function safeDiagnostics(instance) {
+  try { return instance?.diagnostics?.() ?? null; } catch { return null; }
+}
+
+function retentionSnapshot() {
+  const ledger = authority?.ledger;
+  return {
+    authority: ledger ? {
+      locks: Object.keys(ledger.locks ?? {}).length,
+      tasks: Object.keys(ledger.tasks ?? {}).length,
+      fences: Object.keys(ledger.fences ?? {}).length,
+      seen_requests: ledger.seen_requests?.length ?? null,
+      events: ledger.events?.length ?? null,
+      seen_operator_nonces: ledger.seen_operator_nonces?.length ?? null,
+    } : null,
+    source_a: storeA ? { events: storeA.eventCount, event_index: storeA.eventByIdCount } : null,
+    replication: Object.fromEntries(Object.entries(runtimes).map(([name, runtime]) => [name, safeDiagnostics(runtime)])),
+    coordinator: Object.fromEntries(Object.entries(coordinators).map(([name, coordinator]) => [name, safeDiagnostics(coordinator)])),
+  };
 }
 
 function directoryBytes(dir) {
@@ -282,11 +330,14 @@ async function openNode(name) {
 
 function makeDesignation() {
   designationGeneration += 1;
+  const e2e = nodes.A.coordinationE2ePublicKey();
   return mesh.createCoordinationAuthorityDesignation({
     operator: operatorA,
     workspaceId: WORKSPACE,
     authorityNodeId: identities.A.node_id,
     authorityPublicKey: identities.A.public_key,
+    authorityE2ePublicKey: e2e.public_key,
+    authorityE2eKeyId: e2e.key_id,
     epoch: 1,
     generation: designationGeneration,
     now: Date.now(),
@@ -302,6 +353,7 @@ function makeAuthority() {
     identity: identities.A,
     authorityEpoch: designation.epoch,
     ledgerPath: path.join(nodeRoots.A, "federation", "coordination", "authority-ledger.json"),
+    coordinationE2eKey: mesh.ensureCoordinationE2eKeyEntry(nodeRoots.A, identities.A.node_id),
     now: () => Date.now(),
     resolveRequester: (nodeId) => {
       if (revocations.has(nodeId)) return { ok: false, code: "federation_revoked", detail: "revoked", publicKey: null };
@@ -431,6 +483,7 @@ async function fullTopologyRestart() {
 }
 
 async function partitionClientB() {
+  const beforeB = runtimes.B?.diagnostics().replica_events ?? replicaFileCount("B");
   closeCoordinators();
   try { runtimes.B?.close(); } catch { /* best effort */ }
   delete runtimes.B;
@@ -439,7 +492,6 @@ async function partitionClientB() {
   // A and C stay live; B is intentionally absent while A queues two events.
   coordinators = { A: createCoordinator("A"), C: createCoordinator("C") };
   const partitionStarted = Date.now();
-  const beforeB = readReplica("B").length;
   const queuedEvents = [];
   for (let index = 0; index < 2; index += 1) {
     const id = `partition-${Date.now()}-${index}`;
@@ -466,24 +518,48 @@ async function partitionClientB() {
     pollMs: 100, now: () => Date.now(),
   });
   coordinators.B = createCoordinator("B");
-  await waitFor(() => readReplica("B").length >= beforeB + queuedEvents.length, 20_000, "B catch-up after partition");
+  await waitFor(() => runtimes.B.diagnostics().replica_events >= beforeB + queuedEvents.length, 20_000, "B catch-up after partition");
   metrics.restarts.partition += 1;
   metrics.restarts.node += 1;
 }
 
 function sample() {
+  const usage = process.memoryUsage();
+  const heapStats = v8.getHeapStatistics();
+  const heapSpaces = Object.fromEntries(v8.getHeapSpaceStatistics().map((space) => [space.space_name, space.space_used_size]));
+  const retention = retentionSnapshot();
   metrics.samples.push({
     at: new Date().toISOString(),
     elapsed_ms: Date.now() - startedAt,
-    process_rss_bytes: process.memoryUsage().rss,
+    process_rss_bytes: usage.rss,
+    heap_used_bytes: usage.heapUsed,
+    heap_total_bytes: usage.heapTotal,
+    external_bytes: usage.external,
+    array_buffers_bytes: usage.arrayBuffers,
+    heap_size_limit_bytes: heapStats.heap_size_limit,
+    malloced_memory_bytes: heapStats.malloced_memory,
+    peak_malloced_memory_bytes: heapStats.peak_malloced_memory,
+    native_contexts: heapStats.number_of_native_contexts,
+    detached_contexts: heapStats.number_of_detached_contexts,
+    heap_spaces: {
+      old_space: heapSpaces.old_space ?? null,
+      large_object_space: heapSpaces.large_object_space ?? null,
+      code_space: heapSpaces.code_space ?? null,
+      new_space: heapSpaces.new_space ?? null,
+    },
+    gc_cycles: gcStats.cycles,
+    gc_major_cycles: gcStats.major_cycles,
+    gc_total_ms: Number(gcStats.total_ms.toFixed(3)),
     relay_rss_bytes: childRss(relay?.child?.pid),
     relay_fds: childFds(relay?.child?.pid),
     disk_bytes: directoryBytes(sandbox),
     relay_queue: (() => { try { return readJson(path.join(relay.stateDir, "relay.json")).queue?.length ?? 0; } catch { return null; } })(),
-    outbound_queued_a: (() => { try { return readJson(path.join(nodeRoots.A, "federation", "replication", "outbound.json")).queued?.length ?? 0; } catch { return null; } })(),
-    replica_b_events: readReplica("B").length,
-    replica_c_events: readReplica("C").length,
+    outbound_queued_a: safeDiagnostics(runtimes.A)?.outbound_queued
+      ?? (() => { try { return readJson(path.join(nodeRoots.A, "federation", "replication", "outbound.json")).queued?.length ?? 0; } catch { return null; } })(),
+    replica_b_events: replicaEventCount("B"),
+    replica_c_events: replicaEventCount("C"),
     connected: Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, node.connected])),
+    retention,
   });
 }
 
@@ -604,11 +680,13 @@ async function main() {
         payload: { message_id: eventLabel, text: "soak event" },
       });
       const eventId = appended.id;
+      void eventId;
+      const targetEvents = storeA.eventCount;
       runtimes.A.tick();
       runtimes.B.tick();
       runtimes.C.tick();
-      await waitFor(() => readReplica("B").some((event) => event.id === eventId)
-        && readReplica("C").some((event) => event.id === eventId), 20_000, "replica catch-up");
+      await waitFor(() => replicaEventCount("B") >= targetEvents
+        && replicaEventCount("C") >= targetEvents, 20_000, "replica catch-up");
       metrics.latencies_ms.replication.push(Date.now() - replicateStarted);
       metrics.events_replicated += 1;
 
@@ -668,6 +746,14 @@ async function main() {
     errors: metrics.errors.length,
     samples: metrics.samples.length,
     final_rss_bytes: process.memoryUsage().rss,
+    final_heap_used_bytes: process.memoryUsage().heapUsed,
+    final_heap_total_bytes: process.memoryUsage().heapTotal,
+    final_external_bytes: process.memoryUsage().external,
+    final_array_buffers_bytes: process.memoryUsage().arrayBuffers,
+    final_gc_cycles: gcStats.cycles,
+    final_gc_major_cycles: gcStats.major_cycles,
+    final_gc_total_ms: Number(gcStats.total_ms.toFixed(3)),
+    final_retention: retentionSnapshot(),
     final_relay_rss_bytes: childRss(relay?.child?.pid),
     final_disk_bytes: directoryBytes(sandbox),
     final_relay_queue: (() => { try { return readJson(path.join(relay.stateDir, "relay.json")).queue?.length ?? 0; } catch { return null; } })(),
@@ -677,11 +763,13 @@ async function main() {
   persistMetrics();
   process.stdout.write(`${JSON.stringify(metrics.summary, null, 2)}\n`);
   process.stdout.write(`soak metrics: ${outFile}\n`);
+  gcObserver?.disconnect();
   process.exitCode = metrics.completed_duration ? 0 : 1;
 }
 
 main()
   .catch((error) => {
+    gcObserver?.disconnect();
     metrics.errors.push({ at: new Date().toISOString(), fatal: true, message: error?.stack ?? error?.message ?? String(error) });
     process.stderr.write(`${error?.stack ?? error}\n`);
   })

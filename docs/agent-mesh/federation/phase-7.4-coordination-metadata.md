@@ -1,7 +1,9 @@
 # Phase 7.4 coordination metadata inventory and minimization
 
-Status: **inventory + relay log/state minimization implemented; full
-coordination-payload confidentiality from the relay process is still open.**
+Status: **inventory + relay log/state minimization implemented; coordination
+payload/result E2E confidentiality is implemented and documented in
+[phase-7.4-coordination-e2e.md](phase-7.4-coordination-e2e.md).** Relay-visible
+routing/operation metadata remains as documented below.
 
 The relay is transport only. It must route and authenticate frames, but it must
 not persist or log sensitive resource/task content. This document inventories
@@ -80,27 +82,33 @@ and confidentiality and documents traffic/metadata visibility. The relay still
 cannot forge node/operator signatures, receipts, grants, checkpoints or
 membership. These controls are unchanged and re-run by the 7.1–7.4 suites.
 
-## 4. Residual visibility (NOT closed)
+## 4. Residual visibility after coordination E2E
 
-The relay terminates TLS, so its process can read every coordination frame it
-forwards. Until a coordination E2E envelope exists, the relay can inspect:
+The relay terminates TLS and must route the ciphertext envelope. C moved the
+protection against the relay process to signed `payload_e2e` / `result_e2e`
+envelopes (see [phase-7.4-coordination-e2e.md](phase-7.4-coordination-e2e.md)).
+The relay can no longer inspect `payload`, `result`, the actual `ok`/error code
+or error detail, task/resource content, lock/task records, enforcement bindings
+or operator-scoped payload evidence.
 
-- workspace/requester/authority node ids, request id/sequence, action and
-  timestamps;
-- resource paths/canonical resource ids, lock/task titles/descriptions/results,
-  enforcement adapter/identity bindings and operator-scoped destructive-action
-  evidence carried in `payload`;
-- lock/task response results;
-- traffic analysis (who/when/how much), including reconnect/pattern metadata.
+What necessarily remains relay-visible:
 
-The relay cannot use this visibility to mint or alter a valid signed object,
-but it can learn operational details and correlate activity. Removing logging/
-persistence reduces accidental disclosure; it does not provide confidentiality
-from the relay process. Any future coordination E2E design must preserve
-routing fields, forward secrecy/rollback protections, key distribution/pairing
-and offline authority-fail-closed behavior, and must not claim metadata
-confidentiality for the fields it still leaves in the clear.
+- workspace/requester/authority node ids, request id/sequence, action, authority
+  epoch, timestamps and signature;
+- coordination E2E public key ids/public keys, salt, nonces, ciphertext/tags and
+  ciphertext size/timing;
+- traffic analysis (who/when/how often and reconnect/partition patterns);
+- the outer fail-closed response shape (`ok:false`, generic E2E-required error,
+  `result:null`) and the encrypted `result_e2e` envelope.
 
-This residual is an open release-gate blocker. The same conclusion is recorded
-in the security audit and release gate; implementation of the inventory/log
-minimization does not by itself approve the final release.
+The relay still cannot mint or alter a valid signed object. It still learns the
+operation type (`action`), participation and timing; this metadata confidentiality
+is not claimed. Key distribution is by node-signed pairing and operator-signed
+authority designation; an unsupported/old peer is refused rather than silently
+downgraded. The authority ledger remains trusted local state; relay logs/state
+and a heap snapshot are checked for plaintext leakage in the final multi-host
+qualification. Removing logging/persistence still reduces accidental disclosure
+but is no longer the confidentiality mechanism.
+
+The prior open release-gate C blocker is closed by this implementation and its
+tests/evidence; final release approval remains a separate human decision.

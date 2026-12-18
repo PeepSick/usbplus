@@ -1,0 +1,14 @@
+{
+  "id": "coordination-e2e-relay-confidentiality",
+  "passed": true,
+  "summary": "the relay routed protected coordination payload/result requests, retained no marker in logs or durable state, and a SIGUSR2 heap snapshot after a successful request and an authority-offline relay error path contained no protected plaintext",
+  "details": {
+    "marker_sha256": "sha256:90faa8173c53a4b48f5526c24cd17171682f624afad61036dbc5887a108c724b",
+    "error_path_code": "federation_authority_unavailable",
+    "relay_log_contains_marker": false,
+    "relay_state_contains_marker": false,
+    "relay_heap_snapshot_checked": true,
+    "relay_heap_snapshot_bytes": 7524553,
+    "relay_heap_contains_marker": false
+  }
+}

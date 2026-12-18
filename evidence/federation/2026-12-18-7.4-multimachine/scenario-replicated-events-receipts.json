@@ -1,0 +1,45 @@
+{
+  "id": "replicated-events-receipts",
+  "passed": true,
+  "summary": "real WSS relay delivered signed batches to Windows and macOS with destination receipts and advanced cursors",
+  "details": {
+    "event_ids": [
+      "evt_01MA4YNK0BAFR02806BXC628ZV",
+      "evt_01MA4YNK2HYF06D7T9JZGN8WR4"
+    ],
+    "source": {
+      "node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "next_seq": 3,
+      "receipts": [
+        {
+          "recipient_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+          "origin_seq": 1,
+          "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6"
+        },
+        {
+          "recipient_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+          "origin_seq": 1,
+          "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6"
+        },
+        {
+          "recipient_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+          "origin_seq": 2,
+          "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W"
+        },
+        {
+          "recipient_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+          "origin_seq": 2,
+          "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W"
+        }
+      ]
+    },
+    "windows": {
+      "node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+      "has_both": true
+    },
+    "macos": {
+      "node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+      "has_both": true
+    }
+  }
+}

@@ -1,0 +1,32 @@
+[
+  {
+    "host_id": "win",
+    "host_fingerprint": "e2ffba35-4bda-484d-bca4-23a053a47703",
+    "os": "windows",
+    "os_version": "Windows 11 Pro",
+    "arch": "x64",
+    "non_loopback_address": "192.168.1.246",
+    "node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+    "node_key_fingerprint": "8929193aab4b568bf9de422a26cc3e2a9ee9ddb1b56745562f79a316f0d92dda"
+  },
+  {
+    "host_id": "mac",
+    "host_fingerprint": "F8D9A610-026D-52C3-9513-4E2732EB08DD",
+    "os": "darwin",
+    "os_version": "Darwin Kernel Version 27.3.0: Sat Nov 14 16:57:33 PST 2026; root:xnu-13432.61.2~6/RELEASE_ARM64_T8152",
+    "arch": "arm64",
+    "non_loopback_address": "192.168.1.34",
+    "node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+    "node_key_fingerprint": "f82b5d605e34a96063688bd5fd30c79b3224a266a6bc2f78e71e01d678df7212"
+  },
+  {
+    "host_id": "linux",
+    "host_fingerprint": "2dda12cdd8b94c39ab9c504ca28581f4",
+    "os": "linux",
+    "os_version": "#147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026",
+    "arch": "x64",
+    "non_loopback_address": "62.83.78.83",
+    "node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "node_key_fingerprint": "204727de36823096a60077e15a601fb1becc441b86073378316f8c73f59e681a"
+  }
+]

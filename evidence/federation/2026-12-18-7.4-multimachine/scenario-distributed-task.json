@@ -1,0 +1,12 @@
+{
+  "id": "distributed-task",
+  "passed": true,
+  "summary": "the authority (local self-request path) created/assigned a task and the macOS host claimed, acknowledged, progressed and completed it with attempt fencing",
+  "details": {
+    "task_id": "task_01MA4YNMBVYBMSR4K70N7AJHY3",
+    "final_state": "COMPLETED",
+    "authority_self_request": true,
+    "assigned_to": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+    "claim_fence": 1
+  }
+}

@@ -43,6 +43,7 @@ import {
   FEDERATION_WORKSPACE_RE,
   type CoordinationAction,
   type CoordinationAuthorityDesignation,
+  type CoordinationE2eEnvelope,
   type CoordinationEnforcementRegistry,
   type CoordinationEnforcementRegistryEntry,
   type CoordinationEnforcementRequest,
@@ -65,6 +66,15 @@ import { normalizeLeaseMs, DEFAULT_LEASE_MS } from "../resources/locks.js";
 import type { LockMode } from "../protocol/enums.js";
 import { atomicWriteFile0600, ensureDir0700, readJsonFile, sha256Hex } from "../store/fsutil.js";
 import { isOperatorPinned } from "./state.js";
+import type { E2eKeyEntry } from "./e2e.js";
+import {
+  coordinationE2eKeyId,
+  decryptCoordinationE2ePayload,
+  encryptCoordinationE2ePayload,
+  generateCoordinationE2eKeyEntry,
+  requestE2eContext,
+  responseE2eContext,
+} from "./coordination-e2e.js";
 
 export const COORDINATION_DEFAULT_LEASE_MS = DEFAULT_LEASE_MS;
 export const COORDINATION_MAX_LEASE_MS = 3_600_000;
@@ -375,6 +385,7 @@ export function coordinationRequestSigningPayload(request: Omit<CoordinationRequ
     requester_node_id: request.requester_node_id,
     action: request.action,
     payload: request.payload,
+    ...(request.payload_e2e !== undefined ? { payload_e2e: request.payload_e2e } : {}),
     issued_at: request.issued_at,
     expires_at: request.expires_at,
     protocol_version: request.protocol_version,
@@ -393,6 +404,7 @@ export function coordinationResponseSigningPayload(response: Omit<CoordinationRe
     ok: response.ok,
     result: response.result,
     error: response.error,
+    ...(response.result_e2e !== undefined ? { result_e2e: response.result_e2e } : {}),
     authority_epoch: response.authority_epoch,
     issued_at: response.issued_at,
     protocol_version: response.protocol_version,
@@ -467,6 +479,9 @@ export function validateCoordinationRequestShape(request: unknown, expected: {
     return { ok: false, code: "federation_request_invalid", detail: "action is invalid" };
   }
   if (!isRecord(request.payload)) return { ok: false, code: "federation_request_invalid", detail: "payload must be an object" };
+  if (request.payload_e2e !== undefined && !isRecord(request.payload_e2e)) {
+    return { ok: false, code: "federation_request_invalid", detail: "payload_e2e must be an object" };
+  }
   if (parseIso(request.issued_at) === null || parseIso(request.expires_at) === null) {
     return { ok: false, code: "federation_request_invalid", detail: "issued_at/expires_at must be ISO timestamps" };
   }
@@ -610,6 +625,10 @@ export function coordinationAuthoritySigningPayload(designation: Omit<Coordinati
     nonce: designation.nonce,
     operator_id: designation.operator_id,
     operator_public_key: designation.operator_public_key,
+    ...(designation.authority_e2e_public_key !== undefined
+      ? { authority_e2e_public_key: designation.authority_e2e_public_key } : {}),
+    ...(designation.authority_e2e_key_id !== undefined
+      ? { authority_e2e_key_id: designation.authority_e2e_key_id } : {}),
     ...(designation.authority_genesis_public_key !== undefined
       ? { authority_genesis_public_key: designation.authority_genesis_public_key } : {}),
     ...(designation.authority_key_generation !== undefined
@@ -704,6 +723,8 @@ export function createCoordinationAuthorityDesignation(options: {
   now?: number;
   ttlMs?: number;
   nonce?: string;
+  authorityE2ePublicKey?: string;
+  authorityE2eKeyId?: string;
   authorityGenesisPublicKey?: string;
   authorityKeyGeneration?: number;
   authorityRotationChain?: NodeKeyRotation[];
@@ -712,6 +733,13 @@ export function createCoordinationAuthorityDesignation(options: {
   previousAuthorityPublicKey?: string;
 }): CoordinationAuthorityDesignation {
   const now = options.now ?? Date.now();
+  if ((options.authorityE2ePublicKey === undefined) !== (options.authorityE2eKeyId === undefined)) {
+    throw new FederationError("federation_coordination_e2e_key_mismatch", "authority E2E public key and key id must be paired");
+  }
+  if (options.authorityE2ePublicKey !== undefined
+    && coordinationE2eKeyId(options.authorityE2ePublicKey) !== options.authorityE2eKeyId) {
+    throw new FederationError("federation_coordination_e2e_key_mismatch", "authority E2E key id does not derive from its public key");
+  }
   const ttl = Math.min(
     Math.max(options.ttlMs ?? FEDERATION_COORDINATION_OPERATOR_SCOPE_MAX_TTL_MS, 1_000),
     FEDERATION_COORDINATION_OPERATOR_SCOPE_MAX_TTL_MS,
@@ -728,6 +756,8 @@ export function createCoordinationAuthorityDesignation(options: {
     nonce: options.nonce ?? `authn_${ulid(now)}`,
     operator_id: options.operator.operator_id,
     operator_public_key: options.operator.public_key,
+    ...(options.authorityE2ePublicKey !== undefined
+      ? { authority_e2e_public_key: options.authorityE2ePublicKey, authority_e2e_key_id: options.authorityE2eKeyId } : {}),
     ...(options.authorityGenesisPublicKey !== undefined
       ? { authority_genesis_public_key: options.authorityGenesisPublicKey } : {}),
     ...(options.authorityKeyGeneration !== undefined
@@ -767,6 +797,22 @@ export function verifyCoordinationAuthorityDesignation(
     || typeof designation.operator_id !== "string" || typeof designation.operator_public_key !== "string"
     || typeof designation.signature !== "string") {
     return { ok: false, code: "federation_request_invalid", detail: "authority designation fields are invalid" };
+  }
+  const hasE2ePublicKey = designation.authority_e2e_public_key !== undefined;
+  const hasE2eKeyId = designation.authority_e2e_key_id !== undefined;
+  if (hasE2ePublicKey !== hasE2eKeyId) {
+    return { ok: false, code: "federation_coordination_e2e_key_mismatch", detail: "authority designation E2E public key and key id must be paired" };
+  }
+  if (hasE2ePublicKey) {
+    try {
+      if (typeof designation.authority_e2e_public_key !== "string"
+        || typeof designation.authority_e2e_key_id !== "string"
+        || coordinationE2eKeyId(designation.authority_e2e_public_key) !== designation.authority_e2e_key_id) {
+        return { ok: false, code: "federation_coordination_e2e_key_mismatch", detail: "authority designation E2E key id does not derive from its public key" };
+      }
+    } catch {
+      return { ok: false, code: "federation_coordination_e2e_key_mismatch", detail: "authority designation E2E public key is invalid" };
+    }
   }
   const now = options.now ?? Date.now();
   const issued = parseIso(designation.issued_at);
@@ -1475,6 +1521,8 @@ export interface CoordinationAuthorityOptions {
     contractVersion: string;
     canonicalIdentity: string;
   }) => { ok: boolean; detail?: string };
+  /** Authority X25519 key for coordination payload/result E2E. */
+  coordinationE2eKey?: E2eKeyEntry;
 }
 
 interface CoordinationOutcome {
@@ -1497,6 +1545,7 @@ export class CoordinationAuthority {
     contractVersion: string;
     canonicalIdentity: string;
   }) => { ok: boolean; detail?: string }) | null;
+  private readonly coordinationE2eKey: E2eKeyEntry | null;
   private clockRollbackObserved = false;
 
   constructor(options: CoordinationAuthorityOptions) {
@@ -1520,6 +1569,11 @@ export class CoordinationAuthority {
     this.isOperatorAuthorized = options.isOperatorAuthorized ?? (() => false);
     this.isCurrent = options.isCurrent ?? null;
     this.verifyEnforcement = options.verifyEnforcement ?? null;
+    this.coordinationE2eKey = options.coordinationE2eKey ?? null;
+    if (this.coordinationE2eKey
+      && coordinationE2eKeyId(this.coordinationE2eKey.public_key) !== this.coordinationE2eKey.key_id) {
+      throw new FederationError("federation_coordination_e2e_key_mismatch", "authority coordination E2E key id is invalid");
+    }
     this.ledgerPath = options.ledgerPath;
     ensureDir0700(path.dirname(this.ledgerPath));
     const existing = readJsonStateFile<CoordinationLedger>(this.ledgerPath, "authority ledger");
@@ -1889,7 +1943,7 @@ export class CoordinationAuthority {
   }
 
   /** Main entry: verify a signed request, apply it idempotently, sign the response. */
-  handleRequest(rawRequest: unknown): CoordinationResponse {
+  handleRequest(rawRequest: unknown, options: { requireE2e?: boolean } = {}): CoordinationResponse {
     const wallNow = this.now();
     const now = this.effectiveNow();
     this.sweep(now);
@@ -1929,6 +1983,7 @@ export class CoordinationAuthority {
       signature: { alg: "Ed25519", key_id: "", value: "" },
     };
 
+    let e2eRequest: CoordinationRequest | null = null;
     try {
       if (this.isCurrent && !this.isCurrent()) {
         throw new FederationError(
@@ -1943,7 +1998,7 @@ export class CoordinationAuthority {
       if (!shape.ok || !shape.request) {
         throw new FederationError(shape.code ?? "federation_request_invalid", shape.detail);
       }
-      const request = shape.request;
+      let request = shape.request;
       const resolution = this.resolveAuthorizedRequester(request.requester_node_id);
       if (!resolution.ok || !resolution.publicKey) {
         throw new FederationError(resolution.code ?? "federation_not_paired", resolution.detail ?? "requester is not authorized");
@@ -1952,6 +2007,17 @@ export class CoordinationAuthority {
       if (!signature.ok) {
         throw new FederationError(signature.code ?? "federation_signature_invalid", signature.detail);
       }
+      e2eRequest = request;
+      if (options.requireE2e && !request.payload_e2e) {
+        throw new FederationError(
+          "federation_coordination_e2e_required",
+          "coordination requests from the wire must carry an E2E-protected payload",
+        );
+      }
+      if (request.payload_e2e) {
+        const opened = this.openRequestE2e(request);
+        request = opened;
+      }
       const cached = this.ledger.seen_requests.find((entry) => entry.request_id === request.request_id);
       if (cached) {
         if (cached.requester_node_id !== request.requester_node_id
@@ -1959,7 +2025,7 @@ export class CoordinationAuthority {
           || cached.request_seq !== request.request_seq) {
           throw new FederationError("federation_request_replay", "request_id was already used for a different request");
         }
-        return clone(cached.response);
+        return this.protectResponse(e2eRequest, clone(cached.response));
       }
       this.validateFreshness(request, now);
 
@@ -1990,7 +2056,7 @@ export class CoordinationAuthority {
             code: error.code,
           });
           this.persist();
-          return failure;
+          return this.protectResponse(e2eRequest, failure);
         }
         throw error;
       }
@@ -2001,10 +2067,10 @@ export class CoordinationAuthority {
         action: request.action,
       });
       this.persist();
-      return response;
+      return this.protectResponse(e2eRequest, response);
     } catch (error) {
       const failure = this.errorResponse(
-        fallbackRequest,
+        e2eRequest ?? fallbackRequest,
         error instanceof FederationError ? error.code : "federation_request_invalid",
         error instanceof Error ? error.message : "invalid coordination request",
         now,
@@ -2012,8 +2078,86 @@ export class CoordinationAuthority {
       // Persist the monotonic clock observation and any operator nonce consumed
       // before the failure; a malformed/forged request is never cached.
       if (wallNow < this.ledger.last_observed_at_ms || this.clockRollbackObserved) this.persist();
-      return failure;
+      try {
+        return this.protectResponse(e2eRequest, failure);
+      } catch {
+        // A malformed envelope signed by an authorized requester must fail
+        // closed without taking the authority message handler down. The
+        // requester will reject this unprotected error; no grant is issued.
+        return this.errorResponse(
+          fallbackRequest,
+          "federation_decrypt_failed",
+          "coordination E2E response protection failed",
+          now,
+        );
+      }
     }
+  }
+
+  private openRequestE2e(request: CoordinationRequest): CoordinationRequest {
+    const envelope = request.payload_e2e;
+    if (!envelope) return request;
+    if (!this.coordinationE2eKey) {
+      throw new FederationError(
+        "federation_coordination_e2e_unavailable",
+        "authority coordination E2E key is unavailable; plaintext fallback is refused",
+      );
+    }
+    const plaintext = decryptCoordinationE2ePayload({
+      envelope,
+      kind: "request",
+      context: requestE2eContext(request),
+      recipient: this.coordinationE2eKey,
+    });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(plaintext.toString("utf8"));
+    } catch {
+      throw new FederationError("federation_decrypt_failed", "coordination request E2E plaintext is not valid JSON");
+    }
+    if (!isRecord(parsed)) {
+      throw new FederationError("federation_decrypt_failed", "coordination request E2E payload is not an object");
+    }
+    return { ...request, payload: parsed };
+  }
+
+  private protectResponse(request: CoordinationRequest | null, response: CoordinationResponse): CoordinationResponse {
+    if (!request?.payload_e2e) return response;
+    if (!this.coordinationE2eKey) {
+      throw new FederationError(
+        "federation_coordination_e2e_unavailable",
+        "authority coordination E2E key is unavailable; refusing to emit a plaintext result",
+      );
+    }
+    const envelope = request.payload_e2e;
+    const e2eEnvelope = encryptCoordinationE2ePayload({
+      kind: "response",
+      context: responseE2eContext(response),
+      sender: this.coordinationE2eKey,
+      recipientPublicKey: envelope.sender_public_key,
+      recipientKeyId: envelope.sender_key_id,
+      plaintext: canonicalJson({ ok: response.ok, result: response.result, error: response.error }),
+      now: this.now(),
+    });
+    return signCoordinationResponse({
+      schema: FEDERATION_COORDINATION_RESPONSE_SCHEMA,
+      request_id: response.request_id,
+      request_seq: response.request_seq,
+      workspace_id: response.workspace_id,
+      authority_node_id: response.authority_node_id,
+      requester_node_id: response.requester_node_id,
+      action: response.action,
+      ok: false,
+      result: null,
+      error: {
+        code: "federation_coordination_e2e_required",
+        detail: "coordination response is protected end to end; decrypt the E2E envelope",
+      },
+      result_e2e: e2eEnvelope,
+      authority_epoch: response.authority_epoch,
+      issued_at: response.issued_at,
+      protocol_version: response.protocol_version,
+    }, this.signingIdentity());
   }
 
   private cacheResponse(request: CoordinationRequest, response: CoordinationResponse): void {
@@ -2791,6 +2935,7 @@ interface PendingRequest {
   resolve: (response: CoordinationResponse) => void;
   reject: (error: FederationError) => void;
   timer: NodeJS.Timeout;
+  e2eKey: E2eKeyEntry;
   expected: {
     authorityNodeId: string;
     authorityPublicKey: string;
@@ -2835,6 +2980,16 @@ export class FederationCoordinator {
     }));
     if (this.designation.workspace_id !== options.workspaceId) {
       throw new FederationError("federation_workspace_mismatch", "authority designation is for another workspace");
+    }
+    if (typeof this.designation.authority_e2e_public_key !== "string"
+      || typeof this.designation.authority_e2e_key_id !== "string") {
+      throw new FederationError(
+        "federation_coordination_e2e_required",
+        "authority designation lacks a coordination E2E key; re-issue the operator-signed designation",
+      );
+    }
+    if (coordinationE2eKeyId(this.designation.authority_e2e_public_key) !== this.designation.authority_e2e_key_id) {
+      throw new FederationError("federation_coordination_e2e_key_mismatch", "authority designation E2E key id is invalid");
     }
     const existing = readCoordinationClientState(this.node.stateRoot);
     if (existing) {
@@ -3023,7 +3178,14 @@ export class FederationCoordinator {
         // response. The requester times out fail-closed.
         return;
       }
-      const response = this.localAuthority.handleRequest(request);
+      let response: CoordinationResponse;
+      try {
+        response = this.localAuthority.handleRequest(request, { requireE2e: true });
+      } catch {
+        // Fail closed: a malformed protected request produces no forged or
+        // plaintext response. The requester times out and cannot assume a grant.
+        return;
+      }
       if (this.node.sendFrame({
         type: "coordination.response",
         protocol_version: FEDERATION_PROTOCOL_VERSION,
@@ -3043,15 +3205,63 @@ export class FederationCoordinator {
         pending.reject(new FederationError(verified.code ?? "federation_signature_invalid", verified.detail));
         return;
       }
-      const accepted = this.acceptResponse(verified.response);
+      let opened: CoordinationResponse;
+      try {
+        opened = this.openResponse(verified.response, pending.e2eKey);
+      } catch (error) {
+        this.pending.delete(response.request_id);
+        clearTimeout(pending.timer);
+        pending.reject(error instanceof FederationError
+          ? error
+          : new FederationError("federation_decrypt_failed", "coordination response E2E open failed"));
+        return;
+      }
+      const accepted = this.acceptResponse(opened);
       this.pending.delete(response.request_id);
       clearTimeout(pending.timer);
       if (!accepted.ok) {
         pending.reject(new FederationError(accepted.code ?? "federation_authority_rollback", accepted.detail));
         return;
       }
-      pending.resolve(verified.response);
+      pending.resolve(opened);
     }
+  }
+
+  private openResponse(response: CoordinationResponse, e2eKey: E2eKeyEntry): CoordinationResponse {
+    const envelope = response.result_e2e;
+    if (!envelope) {
+      throw new FederationError(
+        "federation_coordination_e2e_required",
+        "coordination response is not E2E-protected; refusing a silent plaintext downgrade",
+      );
+    }
+    const plaintext = decryptCoordinationE2ePayload({
+      envelope,
+      kind: "response",
+      context: responseE2eContext(response),
+      recipient: e2eKey,
+      expectedSenderPublicKey: this.designation.authority_e2e_public_key,
+      expectedSenderKeyId: this.designation.authority_e2e_key_id,
+    });
+    let inner: unknown;
+    try {
+      inner = JSON.parse(plaintext.toString("utf8"));
+    } catch {
+      throw new FederationError("federation_decrypt_failed", "coordination response E2E plaintext is not valid JSON");
+    }
+    if (!isRecord(inner) || typeof inner.ok !== "boolean"
+      || (inner.result !== null && !isRecord(inner.result))
+      || (inner.error !== null && !isRecord(inner.error))) {
+      throw new FederationError("federation_decrypt_failed", "coordination response E2E inner shape is invalid");
+    }
+    const opened: CoordinationResponse = {
+      ...response,
+      ok: inner.ok,
+      result: inner.result as Record<string, unknown> | null,
+      error: inner.error as { code: string; detail: string } | null,
+    };
+    delete opened.result_e2e;
+    return opened;
   }
 
   private acceptResponse(response: CoordinationResponse): { ok: boolean; code?: FederationErrorCode; detail?: string } {
@@ -3103,22 +3313,11 @@ export class FederationCoordinator {
     return { ...payload };
   }
 
-  private buildRequest(action: CoordinationAction, payload: Record<string, unknown>, now: number): CoordinationRequest {
-    const requestId = `cr_${ulid(now)}`;
-    const request: Omit<CoordinationRequest, "signature"> = {
-      schema: FEDERATION_COORDINATION_REQUEST_SCHEMA,
-      request_id: requestId,
-      request_seq: this.client.next_request_seq,
-      workspace_id: this.workspaceId,
-      authority_node_id: this.designation.authority_node_id,
-      requester_node_id: this.node.identity.node_id,
-      action,
-      payload: this.requestPayload(action, payload),
-      issued_at: iso(now),
-      expires_at: iso(now + 60_000),
-      protocol_version: FEDERATION_PROTOCOL_VERSION,
+  private authorityE2eKey(): { public_key: string; key_id: string } {
+    return {
+      public_key: this.designation.authority_e2e_public_key as string,
+      key_id: this.designation.authority_e2e_key_id as string,
     };
-    return signCoordinationRequest(request, this.node.identity);
   }
 
   private ensureOperational(): void {
@@ -3136,28 +3335,13 @@ export class FederationCoordinator {
   async execute(action: CoordinationAction, payload: Record<string, unknown>, options: { operator?: { action: CoordinationOperatorScope["action"]; targetId: string }; bypassRequestTimeout?: boolean } = {}): Promise<CoordinationResponse> {
     this.ensureOperational();
     const now = this.now();
-    let operatorAuth: CoordinationOperatorAuthorization | undefined;
+    const requestId = `cr_${ulid(now)}`;
+    const requestSeq = this.client.next_request_seq;
+    let plaintextPayload = this.requestPayload(action, payload);
     if (options.operator) {
       const operator = this.node.operator;
       if (!operator) throw new FederationError("federation_operator_required", "operator identity is required for this action");
-      const requestId = `cr_${ulid(now)}`;
-      // The operator scope is bound to the request id that will be generated
-      // below; generate it here and reuse it for the request envelope.
-      const requestSeq = this.client.next_request_seq;
-      const unsigned: Omit<CoordinationRequest, "signature"> = {
-        schema: FEDERATION_COORDINATION_REQUEST_SCHEMA,
-        request_id: requestId,
-        request_seq: requestSeq,
-        workspace_id: this.workspaceId,
-        authority_node_id: this.designation.authority_node_id,
-        requester_node_id: this.node.identity.node_id,
-        action,
-        payload: this.requestPayload(action, payload),
-        issued_at: iso(now),
-        expires_at: iso(now + 60_000),
-        protocol_version: FEDERATION_PROTOCOL_VERSION,
-      };
-      operatorAuth = createCoordinationOperatorAuthorization({
+      const operatorAuth: CoordinationOperatorAuthorization = createCoordinationOperatorAuthorization({
         operator,
         workspaceId: this.workspaceId,
         authorityNodeId: this.designation.authority_node_id,
@@ -3166,14 +3350,37 @@ export class FederationCoordinator {
         requestId,
         now,
       });
-      unsigned.payload = { ...unsigned.payload, operator_authorization: operatorAuth };
-      return this.sendRequest(signCoordinationRequest(unsigned, this.node.identity), action, now);
+      plaintextPayload = { ...plaintextPayload, operator_authorization: operatorAuth };
     }
-    const request = this.buildRequest(action, payload, now);
-    return this.sendRequest(request, action, now);
+    const metadata: Omit<CoordinationRequest, "signature" | "payload_e2e"> = {
+      schema: FEDERATION_COORDINATION_REQUEST_SCHEMA,
+      request_id: requestId,
+      request_seq: requestSeq,
+      workspace_id: this.workspaceId,
+      authority_node_id: this.designation.authority_node_id,
+      requester_node_id: this.node.identity.node_id,
+      action,
+      payload: {},
+      issued_at: iso(now),
+      expires_at: iso(now + 60_000),
+      protocol_version: FEDERATION_PROTOCOL_VERSION,
+    };
+    const authorityKey = this.authorityE2eKey();
+    const e2eKey = generateCoordinationE2eKeyEntry(now);
+    const envelope = encryptCoordinationE2ePayload({
+      kind: "request",
+      context: requestE2eContext(metadata),
+      sender: e2eKey,
+      recipientPublicKey: authorityKey.public_key,
+      recipientKeyId: authorityKey.key_id,
+      plaintext: canonicalJson(plaintextPayload),
+      now,
+    });
+    const request = signCoordinationRequest({ ...metadata, payload_e2e: envelope }, this.node.identity);
+    return this.sendRequest(request, action, now, e2eKey);
   }
 
-  private async sendRequest(request: CoordinationRequest, action: CoordinationAction, now: number): Promise<CoordinationResponse> {
+  private async sendRequest(request: CoordinationRequest, action: CoordinationAction, now: number, e2eKey: E2eKeyEntry): Promise<CoordinationResponse> {
     this.client.next_request_seq = Math.max(this.client.next_request_seq + 1, request.request_seq + 1);
     writeCoordinationClientState(this.node.stateRoot, this.client);
     if (this.localAuthority) {
@@ -3193,9 +3400,10 @@ export class FederationCoordinator {
       if (!verified.ok || !verified.response) {
         throw new FederationError(verified.code ?? "federation_signature_invalid", verified.detail);
       }
-      const accepted = this.acceptResponse(verified.response);
+      const opened = this.openResponse(verified.response, e2eKey);
+      const accepted = this.acceptResponse(opened);
       if (!accepted.ok) throw new FederationError(accepted.code ?? "federation_authority_rollback", accepted.detail);
-      return verified.response;
+      return opened;
     }
     if (!this.node.connected) {
       throw new FederationError("federation_authority_unavailable", "authority is unreachable; no cross-node grant was issued");
@@ -3218,7 +3426,7 @@ export class FederationCoordinator {
         reject(new FederationError("federation_authority_unavailable", "authority did not answer; no grant can be assumed"));
       }, this.timeoutMs);
       timer.unref?.();
-      this.pending.set(request.request_id, { resolve, reject, timer, expected });
+      this.pending.set(request.request_id, { resolve, reject, timer, expected, e2eKey });
       const sent = this.node.sendFrame({
         type: "coordination.request",
         protocol_version: FEDERATION_PROTOCOL_VERSION,
@@ -3472,6 +3680,23 @@ export class FederationCoordinator {
 
   pendingRequestIds(): string[] {
     return [...this.pending.keys()];
+  }
+
+  /** Read-only client retention diagnostics for soak/memory measurement. */
+  diagnostics(): {
+    pending: number;
+    known_tasks: number;
+    fence_high_water_entries: number;
+    task_claim_fence_high_water_entries: number;
+    next_request_seq: number;
+  } {
+    return {
+      pending: this.pending.size,
+      known_tasks: this.knownTasks.size,
+      fence_high_water_entries: Object.keys(this.client.fence_high_water).length,
+      task_claim_fence_high_water_entries: Object.keys(this.client.task_claim_fence_high_water).length,
+      next_request_seq: this.client.next_request_seq,
+    };
   }
 
   close(): void {

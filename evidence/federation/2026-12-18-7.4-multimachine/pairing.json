@@ -1,0 +1,205 @@
+{
+  "authority_to_windows": {
+    "initiator_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "target_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+    "approved_peer_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "pair_state": "PAIRED",
+    "workspace_id": "ws_01J0000000000000000000000C"
+  },
+  "authority_to_macos": {
+    "initiator_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "target_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+    "approved_peer_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "pair_state": "PAIRED",
+    "workspace_id": "ws_01J0000000000000000000000C"
+  },
+  "peers": {
+    "linux": {
+      "initialized": true,
+      "node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "fingerprint": "204727de36823096a60077e15a601fb1becc441b86073378316f8c73f59e681a",
+      "state": "PAIRED",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "relay_url": "wss://62.83.78.83:443",
+      "relay_fingerprint": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+      "relay_public_key_known": true,
+      "peers": [
+        {
+          "node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "state": "PAIRED",
+          "paired_at": "2026-12-18T16:09:54.834Z",
+          "updated_at": "2026-12-18T16:09:54.834Z",
+          "remote": true
+        },
+        {
+          "node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "state": "PAIRED",
+          "paired_at": "2026-12-18T16:09:55.431Z",
+          "updated_at": "2026-12-18T16:09:55.431Z",
+          "remote": true
+        }
+      ],
+      "pending_pairings": 0,
+      "revocation_generation": 0,
+      "revocation_high_water": 0,
+      "revocations": [],
+      "distrusts": [],
+      "operator_id": "usb-mesh-operator:X2SOLAQPOJ2325PZ62R5IUNGLGACIXP5VGZTSY5CHEEHMTLAH4BQ",
+      "operator_key_file": "/tmp/usbplus-qual-d/run-20261218d/node-linux/federation/operator.key",
+      "operator_keys": [
+        {
+          "operator_id": "usb-mesh-operator:X2SOLAQPOJ2325PZ62R5IUNGLGACIXP5VGZTSY5CHEEHMTLAH4BQ",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA"
+        },
+        {
+          "operator_id": "usb-mesh-operator:253E557RBC56M42DMMPZU3XFSZ6IDL2EP25BA5ATE3UTIWAYY4OA",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA"
+        },
+        {
+          "operator_id": "usb-mesh-operator:2IAVDJHJIFVEUSSDDAAS67OK3ASNITFKSKQUE76SHIYZH4EOOTSQ",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA"
+        }
+      ],
+      "revocation_freshness": {
+        "verified": true,
+        "code": null,
+        "generation": 0,
+        "issued_at": "2026-12-18T16:09:54.283Z",
+        "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "last_refusal": null,
+      "key_file": "/tmp/usbplus-qual-d/run-20261218d/node-linux/federation/node.key",
+      "state_dir": "/tmp/usbplus-qual-d/run-20261218d/node-linux",
+      "federation_enabled": true,
+      "runtime": null,
+      "connected": true,
+      "agent": {
+        "agent_id": "usb-mesh:UWTJULACICTCYZGVAFDDTRKNU7EU6NWPH7T3I6ISFZDVTZA53CJA",
+        "key_id": "ed25519:UWTJULACICTCYZGVAFDDTRKNU7EU6NWPH7T3I6ISFZDVTZA53CJA",
+        "public_key": "OvFCHHHyrzjgugf_pRjutgddOIKISE4pAvM8-Pg03HI"
+      },
+      "node_public_key": "KJZXtTiTD5Gr7oXk4rhiI46IM7Eki4dOD2g5L52T9bY"
+    },
+    "win": {
+      "initialized": true,
+      "node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+      "fingerprint": "8929193aab4b568bf9de422a26cc3e2a9ee9ddb1b56745562f79a316f0d92dda",
+      "state": "PAIRED",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "relay_url": "wss://62.83.78.83:443",
+      "relay_fingerprint": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+      "relay_public_key_known": true,
+      "peers": [
+        {
+          "node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "state": "PAIRED",
+          "paired_at": "2026-12-18T16:09:55.962Z",
+          "updated_at": "2026-12-18T16:09:55.962Z",
+          "remote": true
+        }
+      ],
+      "pending_pairings": 0,
+      "revocation_generation": 0,
+      "revocation_high_water": 0,
+      "revocations": [],
+      "distrusts": [],
+      "operator_id": "usb-mesh-operator:253E557RBC56M42DMMPZU3XFSZ6IDL2EP25BA5ATE3UTIWAYY4OA",
+      "operator_key_file": "C:\\usbv2-qual-d\\run-20261218d\\node-win\\federation\\operator.key",
+      "operator_keys": [
+        {
+          "operator_id": "usb-mesh-operator:253E557RBC56M42DMMPZU3XFSZ6IDL2EP25BA5ATE3UTIWAYY4OA",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA"
+        },
+        {
+          "operator_id": "usb-mesh-operator:X2SOLAQPOJ2325PZ62R5IUNGLGACIXP5VGZTSY5CHEEHMTLAH4BQ",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA"
+        }
+      ],
+      "revocation_freshness": {
+        "verified": true,
+        "code": null,
+        "generation": 0,
+        "issued_at": "2026-12-18T16:09:53.940Z",
+        "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "last_refusal": null,
+      "key_file": "C:\\usbv2-qual-d\\run-20261218d\\node-win\\federation\\node.key",
+      "state_dir": "C:\\usbv2-qual-d\\run-20261218d\\node-win",
+      "federation_enabled": true,
+      "runtime": null,
+      "connected": true,
+      "agent": {
+        "agent_id": "usb-mesh:WVUKH4LDACGSISWRL7A75LCDDCGUIAFLQSTX3W6CRK7BMCC3ZT2Q",
+        "key_id": "ed25519:WVUKH4LDACGSISWRL7A75LCDDCGUIAFLQSTX3W6CRK7BMCC3ZT2Q",
+        "public_key": "oEnZAkvTuwahCk_SldGCjA0ez0u7mTbi1-qbjRImK0g"
+      },
+      "node_public_key": "1uDnq6BCiqQv5kQJ8i4XyOYmE3UeOr1h7JhBdKxKuEQ"
+    },
+    "mac": {
+      "initialized": true,
+      "node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+      "fingerprint": "f82b5d605e34a96063688bd5fd30c79b3224a266a6bc2f78e71e01d678df7212",
+      "state": "PAIRED",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "relay_url": "wss://62.83.78.83:443",
+      "relay_fingerprint": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+      "relay_public_key_known": true,
+      "peers": [
+        {
+          "node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "state": "PAIRED",
+          "paired_at": "2026-12-18T16:09:55.401Z",
+          "updated_at": "2026-12-18T16:09:55.401Z",
+          "remote": true
+        }
+      ],
+      "pending_pairings": 0,
+      "revocation_generation": 0,
+      "revocation_high_water": 0,
+      "revocations": [],
+      "distrusts": [],
+      "operator_id": "usb-mesh-operator:2IAVDJHJIFVEUSSDDAAS67OK3ASNITFKSKQUE76SHIYZH4EOOTSQ",
+      "operator_key_file": "/Users/peepsick/usbplus-qual-d/run-20261218d/node-mac/federation/operator.key",
+      "operator_keys": [
+        {
+          "operator_id": "usb-mesh-operator:2IAVDJHJIFVEUSSDDAAS67OK3ASNITFKSKQUE76SHIYZH4EOOTSQ",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA"
+        },
+        {
+          "operator_id": "usb-mesh-operator:X2SOLAQPOJ2325PZ62R5IUNGLGACIXP5VGZTSY5CHEEHMTLAH4BQ",
+          "workspace_id": "ws_01J0000000000000000000000C",
+          "source_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA"
+        }
+      ],
+      "revocation_freshness": {
+        "verified": true,
+        "code": null,
+        "generation": 0,
+        "issued_at": "2026-12-18T16:09:54.193Z",
+        "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "last_refusal": null,
+      "key_file": "/Users/peepsick/usbplus-qual-d/run-20261218d/node-mac/federation/node.key",
+      "state_dir": "/Users/peepsick/usbplus-qual-d/run-20261218d/node-mac",
+      "federation_enabled": true,
+      "runtime": null,
+      "connected": true,
+      "agent": {
+        "agent_id": "usb-mesh:43HQBYA72JMWXDRNWCCY5LBZPUCBENCQCTZW4V727IVESQP5GWDQ",
+        "key_id": "ed25519:43HQBYA72JMWXDRNWCCY5LBZPUCBENCQCTZW4V727IVESQP5GWDQ",
+        "public_key": "qUKPrpeSl_MHO3AeSuaaCONX8_6sI6sxpgnVGg_LAKg"
+      },
+      "node_public_key": "4YNC-1t1u8kFCpSXa5hQAE3U2DHOjCaOX9bKVmRG9oM"
+    }
+  }
+}

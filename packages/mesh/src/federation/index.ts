@@ -44,6 +44,7 @@ export * from "./revocation.js";
 export * from "./client.js";
 export * from "./batch.js";
 export * from "./e2e.js";
+export * from "./coordination-e2e.js";
 export * from "./replication.js";
 export * from "./replication-runtime.js";
 export * from "./node.js";

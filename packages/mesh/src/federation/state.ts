@@ -39,6 +39,9 @@ export interface FederationPeerRecord {
   pairing_token_hash: string;
   last_seen_at: string | null;
   /** Stable-id signing-key rotation state learned from the relay/peer chain. */
+  /** X25519 key announced in the signed pairing exchange for coordination E2E. */
+  e2e_public_key?: string;
+  e2e_key_id?: string;
   genesis_public_key?: string;
   key_generation?: number;
   key_id?: string;
@@ -93,6 +96,9 @@ export interface FederationPairingTokenRecord {
   relay_url: string | null;
   /** Present for INBOUND requests so approval can bind the requester key. */
   requester_public_key: string | null;
+  /** Present for INBOUND requests: requester's announced coordination E2E key. */
+  requester_e2e_public_key?: string | null;
+  requester_e2e_key_id?: string | null;
   /** Present for INBOUND requests: the requester operator that authorized it. */
   operator_id: string | null;
   operator_public_key: string | null;

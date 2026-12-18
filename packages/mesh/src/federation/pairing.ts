@@ -35,6 +35,7 @@ import { encodeBase32 } from "../protocol/ids.js";
 import { signNodePayload, verifyNodeProof, verifyNodePayload, nodeIdFromPublicKeyB64 } from "./identity.js";
 import { verifyNodeKeyRotationChain } from "./key-rotation.js";
 import type { NodeIdentity } from "./identity.js";
+import { e2eKeyIdFromPublicKeyB64 } from "./e2e.js";
 import {
   operatorIdFromPublicKeyB64,
   signOperatorPayload,
@@ -201,9 +202,18 @@ export function createPairingRequest(options: {
   expiresAt: string;
   now?: number;
   nonce?: string;
+  e2ePublicKey?: string;
+  e2eKeyId?: string;
 }): PairRequestMessage {
   const now = options.now ?? Date.now();
   const nonce = options.nonce ?? crypto.randomBytes(24).toString("base64url");
+  if ((options.e2ePublicKey === undefined) !== (options.e2eKeyId === undefined)) {
+    throw new FederationError("federation_coordination_e2e_key_mismatch", "pair.request E2E public key and key id must be paired");
+  }
+  if (options.e2ePublicKey !== undefined
+    && e2eKeyIdFromPublicKeyB64(options.e2ePublicKey) !== options.e2eKeyId) {
+    throw new FederationError("federation_coordination_e2e_key_mismatch", "pair.request E2E key id does not derive from its public key");
+  }
   const operatorFields = {
     operator_id: options.operator.operator_id,
     operator_public_key: options.operator.public_key,
@@ -217,6 +227,10 @@ export function createPairingRequest(options: {
     issued_at: new Date(now).toISOString(),
     expires_at: options.expiresAt,
     requester_public_key: options.identity.public_key,
+    ...(options.e2ePublicKey !== undefined ? {
+      requester_e2e_public_key: options.e2ePublicKey,
+      requester_e2e_key_id: options.e2eKeyId,
+    } : {}),
     ...(options.identity.key_generation > 0 || options.identity.rotation_chain.length > 0 ? {
       requester_genesis_public_key: options.identity.genesis_public_key,
       requester_key_generation: options.identity.key_generation,
@@ -251,6 +265,8 @@ export interface VerifiedPairingRequest {
   issued_at: string;
   expires_at: string;
   requester_public_key: string;
+  requester_e2e_public_key?: string;
+  requester_e2e_key_id?: string;
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
@@ -286,6 +302,19 @@ export function verifyPairingRequest(
   const hasRotation = record.requester_rotation_chain !== undefined
     || record.requester_genesis_public_key !== undefined
     || record.requester_key_generation !== undefined;
+  const hasE2e = record.requester_e2e_public_key !== undefined || record.requester_e2e_key_id !== undefined;
+  if (hasE2e) {
+    if (typeof record.requester_e2e_public_key !== "string" || typeof record.requester_e2e_key_id !== "string") {
+      return fail("federation_coordination_e2e_key_mismatch", "pair.request E2E key fields are incomplete");
+    }
+    try {
+      if (e2eKeyIdFromPublicKeyB64(record.requester_e2e_public_key) !== record.requester_e2e_key_id) {
+        return fail("federation_coordination_e2e_key_mismatch", "pair.request E2E key id does not derive from its public key");
+      }
+    } catch {
+      return fail("federation_coordination_e2e_key_mismatch", "pair.request E2E public key is invalid");
+    }
+  }
   const body: PairRequestBody = {
     workspace_id: record.workspace_id as string,
     requester_node_id: record.requester_node_id as string,
@@ -295,6 +324,10 @@ export function verifyPairingRequest(
     issued_at: record.issued_at as string,
     expires_at: record.expires_at as string,
     requester_public_key: record.requester_public_key as string,
+    ...(hasE2e ? {
+      requester_e2e_public_key: record.requester_e2e_public_key as string,
+      requester_e2e_key_id: record.requester_e2e_key_id as string,
+    } : {}),
     operator_id: record.operator_id as string,
     operator_public_key: record.operator_public_key as string,
     operator_signature: record.operator_signature as string,
@@ -388,8 +421,17 @@ export function createPairingApproval(options: {
   request: VerifiedPairingRequest;
   now?: number;
   nonce?: string;
+  e2ePublicKey?: string;
+  e2eKeyId?: string;
 }): PairApproveMessage {
   const now = options.now ?? Date.now();
+  if ((options.e2ePublicKey === undefined) !== (options.e2eKeyId === undefined)) {
+    throw new FederationError("federation_coordination_e2e_key_mismatch", "pair.approve E2E public key and key id must be paired");
+  }
+  if (options.e2ePublicKey !== undefined
+    && e2eKeyIdFromPublicKeyB64(options.e2ePublicKey) !== options.e2eKeyId) {
+    throw new FederationError("federation_coordination_e2e_key_mismatch", "pair.approve E2E key id does not derive from its public key");
+  }
   if (options.identity.node_id !== options.request.target_node_id) {
     throw new FederationError("federation_pairing_binding_mismatch", "only the target node can approve this request");
   }
@@ -408,6 +450,10 @@ export function createPairingApproval(options: {
     issued_at: new Date(now).toISOString(),
     expires_at: options.request.expires_at,
     approver_public_key: options.identity.public_key,
+    ...(options.e2ePublicKey !== undefined ? {
+      approver_e2e_public_key: options.e2ePublicKey,
+      approver_e2e_key_id: options.e2eKeyId,
+    } : {}),
     ...(options.identity.key_generation > 0 || options.identity.rotation_chain.length > 0 ? {
       approver_genesis_public_key: options.identity.genesis_public_key,
       approver_key_generation: options.identity.key_generation,
@@ -444,6 +490,8 @@ export interface VerifiedPairingApproval {
   issued_at: string;
   expires_at: string;
   approver_public_key: string;
+  approver_e2e_public_key?: string;
+  approver_e2e_key_id?: string;
   operator_id: string;
   operator_public_key: string;
   operator_signature: string;
@@ -486,6 +534,19 @@ export function verifyPairingApproval(
   const hasRotation = record.approver_rotation_chain !== undefined
     || record.approver_genesis_public_key !== undefined
     || record.approver_key_generation !== undefined;
+  const hasE2e = record.approver_e2e_public_key !== undefined || record.approver_e2e_key_id !== undefined;
+  if (hasE2e) {
+    if (typeof record.approver_e2e_public_key !== "string" || typeof record.approver_e2e_key_id !== "string") {
+      return fail("federation_coordination_e2e_key_mismatch", "pair.approve E2E key fields are incomplete");
+    }
+    try {
+      if (e2eKeyIdFromPublicKeyB64(record.approver_e2e_public_key) !== record.approver_e2e_key_id) {
+        return fail("federation_coordination_e2e_key_mismatch", "pair.approve E2E key id does not derive from its public key");
+      }
+    } catch {
+      return fail("federation_coordination_e2e_key_mismatch", "pair.approve E2E public key is invalid");
+    }
+  }
   const body: VerifiedPairingApproval = {
     workspace_id: record.workspace_id as string,
     requester_node_id: record.requester_node_id as string,
@@ -496,6 +557,10 @@ export function verifyPairingApproval(
     expires_at: record.expires_at as string,
     request_nonce: record.request_nonce as string,
     approver_public_key: record.approver_public_key as string,
+    ...(hasE2e ? {
+      approver_e2e_public_key: record.approver_e2e_public_key as string,
+      approver_e2e_key_id: record.approver_e2e_key_id as string,
+    } : {}),
     operator_id: record.operator_id as string,
     operator_public_key: record.operator_public_key as string,
     operator_signature: record.operator_signature as string,

@@ -1,8 +1,11 @@
 # Phase 7.4 durability and soak
 
 Status: fault-injection tests implemented; B and final-candidate (`8a9c86c`)
-1h and 24h soak runs are **complete with 0 errors**. Evidence:
-`evidence/federation/2026-12-17-7.4-soak/`.
+1h and 24h soak runs are **complete with 0 errors** in
+`evidence/federation/2026-12-17-7.4-soak/`; the C candidate (`be81aff`)
+instrumented 1h and 24h soak is complete with 0 errors in
+`evidence/federation/2026-12-18-7.4-soak-c/` (memory results in
+`phase-7.4-soak-memory-analysis.md`).
 
 This work is same-host loopback durability validation, not physical
 multi-machine qualification. It does not change the final-release approval

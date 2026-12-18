@@ -869,6 +869,10 @@ export class MeshRelay {
       issued_at: issuedAt,
       expires_at: expiresAt,
       requester_public_key: requesterPublicKey,
+      ...(message.requester_e2e_public_key !== undefined || message.requester_e2e_key_id !== undefined ? {
+        requester_e2e_public_key: message.requester_e2e_public_key,
+        requester_e2e_key_id: message.requester_e2e_key_id,
+      } : {}),
       operator_id: operatorId,
       operator_public_key: operatorPublicKey,
       operator_signature: operatorSignature,
@@ -1025,6 +1029,10 @@ export class MeshRelay {
       issued_at: message.issued_at,
       expires_at: message.expires_at,
       approver_public_key: approverPublicKey,
+      ...(message.approver_e2e_public_key !== undefined || message.approver_e2e_key_id !== undefined ? {
+        approver_e2e_public_key: message.approver_e2e_public_key,
+        approver_e2e_key_id: message.approver_e2e_key_id,
+      } : {}),
       operator_id: operatorId,
       operator_public_key: operatorPublicKey,
       operator_signature: operatorSignature,

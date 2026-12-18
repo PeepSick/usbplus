@@ -1,9 +1,10 @@
 # Phase 7.4.4 — real multi-machine qualification runbook
 
-Status: **prepared, NOT RUN.** No physical/independent-host evidence exists.
-The multi-machine gate is **NOT_RUN** and must not be shown as PASS until a
-bundle produced on three independent hosts validates via
-`validateFederationQualification`.
+Status: **PASS** on the independent Windows + Mac Mini + Linux VPS hosts for
+`8a9c86c` and for the C candidate `be81aff`. The multi-machine gate is PASS only
+because bundles produced on three independent hosts validate via
+`validateFederationQualification`; see section 5. This does not approve a final
+release.
 
 Same-host loopback (`check-federation-7.2.mjs` / `7.3`) and CI are **not**
 physical multi-machine evidence. Containers on one host are a separate class
@@ -249,10 +250,27 @@ configuration was changed. Qualification worker/relay processes were stopped
 after the run. The first attempt failed before qualification because the Mac was
 unreachable; the later run completed after Mac access was restored.
 
-Remaining release conditions are the final-candidate 1h+24h soak,
-relay-readable coordination metadata residual (documented), and a separate
-human release approval. This qualification PASS is not a final federation
-release approval.
+**C-candidate rerun (2026-12-18, commit `be81aff`).** A second independent-host
+run used the same Windows PC, Mac Mini and Linux VPS. It produced
+`evidence/federation/2026-12-18-7.4-multimachine/`; the validator returns PASS,
+classification `independent_hosts`, physical_multi_machine true. All eight
+required scenarios remain runtime-observed PASS, and the new
+`coordination-e2e-relay-confidentiality` scenario is also PASS: the real relay
+handled a protected coordination success and an authority-offline error path
+with a random marker, retained no marker in logs/durable state, and a
+`SIGUSR2` relay heap snapshot (7,524,553 bytes) contained no marker. The fresh
+test relay certificate had SAN IP `62.83.78.83`; the 443 preflight still saw only
+the unrelated `10.66.0.2:443` listener and no production/reverse-proxy/firewall
+or TLS configuration was changed. Temporary relay/worker processes were stopped.
+
+The final C-candidate 1h+24h soak completed on `be81aff` at
+`evidence/federation/2026-12-18-7.4-soak-c/` (0 errors; instrumented memory
+results in `phase-7.4-soak-memory-analysis.md`). The earlier `8a9c86c` D and
+soak bundles are preserved and are not counted for `be81aff`.
+
+Remaining release conditions are the separate human release approval and final
+owner review of the qualification PRs. This qualification PASS is not a final
+federation release approval.
 
 ## 6. Authority-node self-request / local dispatch evaluation
 
