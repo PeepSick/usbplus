@@ -57,7 +57,8 @@ artifact presence, and the physical multi-machine gate **PASS** (both the
 `release_approved` remains false. A prior full-gate attempt hit the recorded 7.1
 hardening `nodeA connected` flake; the check passed alone (39/39) and the full
 rerun above passed; no assertion was weakened. Full result:
-`artifacts/final-gate-c.json`.
+`evidence/federation/2026-12-18-7.4-release-gate.json` (working copy
+`artifacts/final-gate-c.json`).
 
 ## Current blockers
 
