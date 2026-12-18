@@ -311,7 +311,10 @@ inside `/mesh`. The landing page is untouched except one Footer link to `/mesh`.
    from a trimmed array.
 2. **Enriched snapshot.** `/api/mesh/state` adds `daemon` (status/version/bind/pid/uptime) and
    `audit` (the live `audit.ok`/`entries`/`last_hash` from `GET /mesh/v1/status`) beside the daemon
-   body. Missing status data is `null`, never a fabricated value.
+   body. Missing status data is `null`, never a fabricated value. The status summary is cached
+   server-side for at most 5 s so the 2 s SSE bridge stays within the daemon's 60/min operator read
+   limit; the state snapshot itself is never cached and a failed state read is still returned as a
+   failure.
 3. **SSE frame family.** Phase 1 has no `/mesh/v1/events`; `/api/mesh/stream` is a server-side
    polling bridge (2 s) that emits a full enriched snapshot as `event: state` with the daemon cursor
    in `id:`. `Last-Event-ID` is honoured: a reconnect at the cursor the browser already has does

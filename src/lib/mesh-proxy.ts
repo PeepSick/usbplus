@@ -35,6 +35,33 @@ export type MeshAuditResult =
   | { ok: true; daemon: MeshDaemonSummary | null; audit: MeshAuditSummary | null; request_id: string }
   | { ok: false; status: number; problem: MeshProblem };
 
+/**
+ * The Command Center's 2s SSE bridge reads the state every tick. The daemon's
+ * operator read limiter is 60/min, and reading state plus status on every tick
+ * would consume all 60 with no headroom. Cache only the stable status summary
+ * (daemon version/audit head) for a few seconds; the live state snapshot is
+ * never cached and an offline/failed state read is still returned as failure.
+ */
+const STATUS_CACHE_MS = 5_000;
+let statusCache:
+  | { at: number; daemon: MeshDaemonSummary | null; audit: MeshAuditSummary | null }
+  | null = null;
+
+async function readStatusSummary(): Promise<{
+  daemon: MeshDaemonSummary | null;
+  audit: MeshAuditSummary | null;
+}> {
+  const now = Date.now();
+  if (statusCache && now - statusCache.at < STATUS_CACHE_MS) {
+    return { daemon: statusCache.daemon, audit: statusCache.audit };
+  }
+  const status = await callMeshDaemon("/mesh/v1/status", 3000);
+  if (!status.ok) return { daemon: null, audit: null };
+  const summary = summarizeStatus(status.body);
+  statusCache = { at: now, ...summary };
+  return summary;
+}
+
 function failureOf(result: Extract<MeshCallResult, { ok: false }>): {
   status: number;
   problem: MeshProblem;
@@ -67,9 +94,9 @@ function failureOf(result: Extract<MeshCallResult, { ok: false }>): {
  * caller can mistake a missing answer for a known value.
  */
 export async function readMeshState(search = ""): Promise<MeshStateResult> {
-  const [state, status] = await Promise.all([
+  const [state, summary] = await Promise.all([
     callMeshDaemon(`/mesh/v1/state${search}`, 3000),
-    callMeshDaemon("/mesh/v1/status", 3000),
+    readStatusSummary(),
   ]);
   if (!state.ok) return { ok: false, ...failureOf(state) };
   if (!isMeshStateBody(state.body)) {
@@ -84,7 +111,6 @@ export async function readMeshState(search = ""): Promise<MeshStateResult> {
       },
     };
   }
-  const summary = status.ok ? summarizeStatus(status.body) : { daemon: null, audit: null };
   return {
     ok: true,
     body: {
