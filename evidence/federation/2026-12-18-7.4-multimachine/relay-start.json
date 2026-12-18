@@ -1,0 +1,7 @@
+{
+  "url": "wss://62.83.78.83:443",
+  "relay_id": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+  "host": "linux",
+  "bind_host": "62.83.78.83",
+  "port": 443
+}

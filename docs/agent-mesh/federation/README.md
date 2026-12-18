@@ -1,6 +1,6 @@
 # Phase 7.0 — federation specification (design only)
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening in progress (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate; durability/soak and coordination metadata work appended; real multi-machine gate NOT RUN, release gate BLOCKED).** Phase 6 closed at
+Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening and C coordination E2E qualify on candidate `be81aff` with independent-host D and final soak evidence; the release gate remains BLOCKED only for the separate human final-release approval.** Phase 6 closed at
 `728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
 directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
 
@@ -275,11 +275,12 @@ still NOT_RUN.
 ## 7.4 hardening — 7.4.6 release gate (appended 2026-12-14)
 
 Release-gate verification is added as a local runner and checklist. Current
-verdict is **BLOCKED** and final release is **NOT approved**: the final
-multi-machine qualification and long-duration soak are complete on `8a9c86c`,
-and node-key/authority rotation is merged (#112). Remaining blockers are the
-documented relay-readable coordination metadata residual and the separate human
-release approval. See [phase-7.4-release-gate.md](phase-7.4-release-gate.md).
+verdict is **BLOCKED only for the separate human release approval** and final
+release is **NOT approved**. The independent-host D rerun, C coordination E2E
+relay-confidentiality check and instrumented 1h+24h soak are complete on
+`be81aff`; node-key/authority rotation is merged (#112) and the coordination
+metadata residual is closed by C. See
+[phase-7.4-release-gate.md](phase-7.4-release-gate.md).
 ## 7.4 hardening — durability and soak (appended 2026-12-15)
 
 ENOSPC/torn-write fault injection now covers the authority ledger and
@@ -289,19 +290,24 @@ A local soak harness (`scripts/run-federation-7.4-soak.mjs`) keeps a real relay,
 authority ledger/coordinator and two clients alive and measures latency, RSS,
 disk, queue, replica growth and controlled restart/partition behavior. B and
 final-candidate (`8a9c86c`) 1h and 24h soak runs are complete with 0 errors;
-evidence is in `evidence/federation/2026-12-17-7.4-soak/`. The release gate
-remains BLOCKED for the coordination metadata residual and separate human
-approval. See [phase-7.4-durability.md](phase-7.4-durability.md).
+the C-candidate instrumented 1h+24h soak (`be81aff`) is complete in
+`evidence/federation/2026-12-18-7.4-soak-c/`. The older
+`evidence/federation/2026-12-17-7.4-soak/` bundle is preserved, not counted for
+the new candidate. The release gate remains BLOCKED only for separate human
+approval. See [phase-7.4-durability.md](phase-7.4-durability.md) and
+[phase-7.4-soak-memory-analysis.md](phase-7.4-soak-memory-analysis.md).
 
 ## 7.4 hardening — coordination metadata (appended 2026-12-15)
 
 Coordination metadata inventory and relay log/state minimization are recorded in
 [phase-7.4-coordination-metadata.md](phase-7.4-coordination-metadata.md): the
 relay no longer logs `action` or any payload, does not persist coordination
-frames, and a 7.3 sentinel check proves task description content is absent from
-relay logs/state. **Residual blocker remains:** the relay process can still
-read sensitive coordination payload/result fields in memory until a
-coordination E2E envelope is implemented. The release gate stays BLOCKED.
+frames, and C now protects payload/result with signed X25519/AES-GCM E2E
+envelopes. The independent-host C rerun passed a relay log/state/SIGUSR2 heap
+snapshot leakage check; see
+[phase-7.4-coordination-e2e.md](phase-7.4-coordination-e2e.md). Metadata that
+remains relay-visible (routing, action, timing, ciphertext size) is documented.
+The gate remains BLOCKED only for separate human release approval.
 
 ## 7.4 hardening — node-key and authority rotation (appended 2026-12-15)
 

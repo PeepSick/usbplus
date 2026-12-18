@@ -1,0 +1,200 @@
+{
+  "schema": "usb-mesh-federation-outbound/v1",
+  "workspace_id": "ws_01J0000000000000000000000C",
+  "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+  "next_seq": 3,
+  "last_batch_hash": "sha256:ae836b67f127c104cc35612e18da87395b5015d3dcf1cf92e00d5651219afd4c",
+  "queued": [],
+  "sent": [
+    {
+      "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+      "origin_seq": 1,
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "recipients": [
+        "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+        "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA"
+      ],
+      "sent_at": "2026-12-18T16:09:55.993Z",
+      "relay_status": "forwarded",
+      "destination_receipt": {
+        "schema": "usb-mesh-federation-receipt/v1",
+        "kind": "destination",
+        "receipt_for": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+        "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+        "workspace_id": "ws_01J0000000000000000000000C",
+        "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+        "origin_seq": 1,
+        "applied_seq": 1,
+        "recipient_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+        "protocol_version": "usb-mesh-federation/v1",
+        "created_at": "2026-12-18T16:09:57.238Z",
+        "signature": {
+          "alg": "Ed25519",
+          "key_id": "ed25519:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+          "value": "rOWW4G8m4EASGPqqGqYaN_70tY7M_lczehdETEkh17zIW3X5OXmMOLakxoI0C4ZbpuwlPE-0eWCPjedx9eZABA"
+        }
+      }
+    },
+    {
+      "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+      "origin_seq": 2,
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "recipients": [
+        "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+        "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA"
+      ],
+      "sent_at": "2026-12-18T16:09:56.055Z",
+      "relay_status": "forwarded",
+      "destination_receipt": {
+        "schema": "usb-mesh-federation-receipt/v1",
+        "kind": "destination",
+        "receipt_for": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+        "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+        "workspace_id": "ws_01J0000000000000000000000C",
+        "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+        "origin_seq": 2,
+        "applied_seq": 2,
+        "recipient_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+        "protocol_version": "usb-mesh-federation/v1",
+        "created_at": "2026-12-18T16:09:56.100Z",
+        "signature": {
+          "alg": "Ed25519",
+          "key_id": "ed25519:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+          "value": "9tsC3zQ6otwaex_NuBsSB61zOlf8eYz3zBjVCeHN27zI-U3PR47Lpa3CDdxtzVSoli9Rx1i-BgrnSxoEiyp8Aw"
+        }
+      }
+    }
+  ],
+  "destination_receipts": [
+    {
+      "schema": "usb-mesh-federation-receipt/v1",
+      "kind": "destination",
+      "receipt_for": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+      "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "origin_seq": 1,
+      "applied_seq": 1,
+      "recipient_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+      "protocol_version": "usb-mesh-federation/v1",
+      "created_at": "2026-12-18T16:09:56.039Z",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+        "value": "e-TK81G3a7dlqvzx0S-fSp_PZMRD5E8S9PrDS5mLikEvhnDbTj0JxNTgCksq1jzUJZgOQG-5cMrIF3CrfZLoAg"
+      }
+    },
+    {
+      "schema": "usb-mesh-federation-receipt/v1",
+      "kind": "destination",
+      "receipt_for": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+      "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "origin_seq": 1,
+      "applied_seq": 1,
+      "recipient_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+      "protocol_version": "usb-mesh-federation/v1",
+      "created_at": "2026-12-18T16:09:57.238Z",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+        "value": "rOWW4G8m4EASGPqqGqYaN_70tY7M_lczehdETEkh17zIW3X5OXmMOLakxoI0C4ZbpuwlPE-0eWCPjedx9eZABA"
+      }
+    },
+    {
+      "schema": "usb-mesh-federation-receipt/v1",
+      "kind": "destination",
+      "receipt_for": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+      "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "origin_seq": 2,
+      "applied_seq": 2,
+      "recipient_node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+      "protocol_version": "usb-mesh-federation/v1",
+      "created_at": "2026-12-18T16:09:57.296Z",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+        "value": "CCwn7NrXmjiO6Txdobqn_swJEK8Jixe4bGUu8ZZyxLfZqr5OXUlXAWsicDwHVklLfnIWGsVZnFEDDM_6qDmiDw"
+      }
+    },
+    {
+      "schema": "usb-mesh-federation-receipt/v1",
+      "kind": "destination",
+      "receipt_for": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+      "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "origin_seq": 2,
+      "applied_seq": 2,
+      "recipient_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+      "protocol_version": "usb-mesh-federation/v1",
+      "created_at": "2026-12-18T16:09:56.100Z",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+        "value": "9tsC3zQ6otwaex_NuBsSB61zOlf8eYz3zBjVCeHN27zI-U3PR47Lpa3CDdxtzVSoli9Rx1i-BgrnSxoEiyp8Aw"
+      }
+    }
+  ],
+  "relay_receipts": [
+    {
+      "schema": "usb-mesh-relay-receipt/v1",
+      "kind": "relay",
+      "relay_id": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+      "batch_id": "fb_01MA4YNK0F28R0WD498GPM4TT6",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "origin_seq": 1,
+      "status": "forwarded",
+      "recipients": [
+        {
+          "node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+          "state": "forwarded"
+        },
+        {
+          "node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+          "state": "forwarded"
+        }
+      ],
+      "protocol_version": "usb-mesh-federation/v1",
+      "issued_at": "2026-12-18T16:09:55.989Z",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+        "value": "Oz9wBLiDSzr2S08Y_pzvvu24ozTJy-nTY0s4BRjaomqX3xbZMjGLu3XbBqce4XpXDMyPfGB43bu2CTzVDSTlAQ"
+      }
+    },
+    {
+      "schema": "usb-mesh-relay-receipt/v1",
+      "kind": "relay",
+      "relay_id": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+      "batch_id": "fb_01MA4YNK2KGFJTTWN7PDQ2ZG1W",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+      "origin_seq": 2,
+      "status": "forwarded",
+      "recipients": [
+        {
+          "node_id": "usb-mesh-node:REURSOVLJNLIX6O6IIVCNTB6FKPOTXNRWVTUKVRPPGRRN4GZFXNA",
+          "state": "forwarded"
+        },
+        {
+          "node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+          "state": "forwarded"
+        }
+      ],
+      "protocol_version": "usb-mesh-federation/v1",
+      "issued_at": "2026-12-18T16:09:56.053Z",
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "usb-mesh-relay:VWDGRE2X6BK3JMOZJ24HIEL3DQ3QYEJBM2PFHURXFAK4U4L6JYJA",
+        "value": "6GYf7Nv9aV21PK6nUTCE4BZpRR6Wsg_FMleVcpgXv0Tnrgb7EdQWlDiON-NWIZciAEWHhNrxQQsEvp4NnMIpDg"
+      }
+    }
+  ],
+  "source_cursor": 2,
+  "updated_at": "2026-12-18T16:09:56.123Z"
+}

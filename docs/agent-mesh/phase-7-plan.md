@@ -189,25 +189,27 @@ No new SDK or feature expansion. Final release approval and physical
 multi-machine evidence remain outstanding.
 ### Phase 7.4.6 status (appended 2026-12-14)
 
-Release-gate verification script/checklist added; current verdict BLOCKED.
-Physical multi-machine qualification and final-candidate 1h+24h soak are
-complete on `8a9c86c`; node-key/authority rotation is merged (#112). Remaining
-blockers are the documented relay-readable coordination metadata residual and
-separate final release approval. Phase 8 not started.
+Release-gate verification script/checklist added; current verdict BLOCKED only
+for separate human final-release approval. Independent-host D, C coordination
+E2E relay confidentiality and the instrumented 1h+24h soak are complete on
+`be81aff`; node-key/authority rotation is merged (#112). Phase 8 not started.
 ### Phase 7.4 durability/soak status (appended 2026-12-15)
 
 ENOSPC/torn-write tests and a soak harness are implemented. Authority persist
 failure now reloads the durable ledger and cannot return a successful grant.
 B and final-candidate 1h then 24h soak runs are complete with 0 errors; evidence
-is in `evidence/federation/2026-12-17-7.4-soak/`; test flake observations are in
-the federation flaky register.
+is in `evidence/federation/2026-12-17-7.4-soak/`. The C candidate `be81aff`
+instrumented 1h+24h soak is in `evidence/federation/2026-12-18-7.4-soak-c/`;
+test flake observations are in the federation flaky register.
 
 ### Phase 7.4 coordination metadata status (appended 2026-12-15)
 
 Relay-visible metadata is inventoried; relay logs/state no longer include
 action/payload data and a 7.3 sentinel check covers task-description leakage.
-Full confidentiality from the relay process remains open (no coordination E2E
-envelope); threat-model residual is documented and gate remains BLOCKED.
+C coordination E2E payload/result encryption is implemented and qualified on
+`be81aff` (including relay log/state/heap leak tests); the minimum remaining
+relay-visible metadata is documented. Gate remains BLOCKED only for separate
+human final-release approval.
 
 ### Phase 7.4 A node-key and authority rotation status (appended 2026-12-15)
 

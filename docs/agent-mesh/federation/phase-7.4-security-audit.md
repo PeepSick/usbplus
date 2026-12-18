@@ -175,3 +175,25 @@ sentinel check covers task-description content. The audit's original finding
 remains: the relay process can still read sensitive coordination payload/result
 fields in memory; no coordination E2E envelope exists. This addendum does not
 close that blocker or approve a release.
+
+## Addendum â€” coordination E2E closure (2026-12-18, candidate `be81aff`)
+
+The prior C finding is closed on the C candidate. Coordination payloads and
+results now travel in signed `payload_e2e` / `result_e2e` X25519/HKDF/AES-GCM
+envelopes; the relay routes only routing/operation metadata and ciphertext. The
+requester uses a fresh ephemeral X25519 key per request; the authority key is
+announced through signed pairing and the operator-signed designation. Old
+plaintext requests are rejected at the wire handler, old clients receive a
+fail-closed outer response shape, missing/mismatched keys fail closed, and a
+malformed envelope cannot crash the authority or produce a grant. The
+construction, metadata inventory, compatibility and limits are in
+[phase-7.4-coordination-e2e.md](phase-7.4-coordination-e2e.md).
+
+Evidence: the 7.4 C adversarial tests (all green), 7.3 real-relay 78-check run,
+fresh CI/CodeQL on `be81aff`, new three-host D run
+`evidence/federation/2026-12-18-7.4-multimachine/` (8 required + new
+relay-confidentiality scenario, including log/state and a 7,524,553-byte relay
+heap snapshot with the marker absent), and the instrumented C soak
+`evidence/federation/2026-12-18-7.4-soak-c/`. The prior D/soak evidence for
+`8a9c86c` is preserved and not counted for the new candidate. This closes the C
+audit finding, not the separate human final-release approval.

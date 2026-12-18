@@ -1,8 +1,10 @@
 # Phase 7.4 C — coordination payload/result end-to-end confidentiality
 
-Status: **implemented on the candidate branch** (coordination payload/result E2E;
-relay-visible metadata inventory and fail-closed compatibility documented below).
-This does not approve a final federation release.
+Status: **implemented and qualified on candidate `be81aff`** (coordination
+payload/result E2E; relay-visible metadata inventory and fail-closed
+compatibility documented below). Independent-host D and final 1h+24h soak
+evidence exist for this candidate; this does not approve a final federation
+release.
 
 ## 1. Construction
 
@@ -128,7 +130,9 @@ outcome to the retry's fresh ephemeral key; no plaintext is returned on wire.
   The snapshot is taken on the real Linux relay process and removed after
   recording size/hash-absence evidence; it is a leak test, not a memory-diagnosis
   substitute. The new scenario is in addition to the eight required independent-
-  host scenarios.
+  host scenarios. It ran PASS on 2026-12-18 in
+  `evidence/federation/2026-12-18-7.4-multimachine/`; the 7,524,553-byte relay
+  heap snapshot contained no marker, and the relay log/state contained none.
 - `run-federation-7.4-soak.mjs` exercises the E2E request/response path for the
   full 1h/24h runs; its memory instrumentation is described separately in
   `phase-7.4-soak-memory-analysis.md`.

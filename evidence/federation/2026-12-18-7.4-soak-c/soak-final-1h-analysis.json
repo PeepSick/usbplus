@@ -1,0 +1,472 @@
+{
+  "schema": "usb-mesh-federation-soak-evidence/v1",
+  "tested_commit": "be81aff33cade323d839e6f81d6471a35d5a5a39",
+  "label": "c-final-release-candidate-soak-1h",
+  "topology": "same-host-loopback (NOT physical multi-machine)",
+  "protocol_version": "usb-mesh-federation/v1",
+  "started_at": "2026-12-17T04:25:04.271Z",
+  "finished_at": "2026-12-17T05:25:04.804Z",
+  "completed_duration": true,
+  "planned_duration_ms": 3600000,
+  "interval_ms": 1000,
+  "run": {
+    "iterations": 3576,
+    "events_replicated": 3576,
+    "locks_attempted": 7152,
+    "locks_acquired": 3576,
+    "lock_conflicts": 3576,
+    "tasks_completed": 59,
+    "restarts": {
+      "relay": 2,
+      "authority": 5,
+      "node": 3,
+      "partition": 1,
+      "designation_renewals": 7
+    },
+    "errors": []
+  },
+  "samples": 120,
+  "connected_all_samples": 120,
+  "final_summary_rss_bytes": 240214016,
+  "trends": {
+    "process_rss_bytes": {
+      "count": 120,
+      "first": 79822848,
+      "last": 239296512,
+      "min": 79822848,
+      "max": 331554816,
+      "avg": 205752900,
+      "p50": 210382848,
+      "p95": 290906112,
+      "p99": 303390720
+    },
+    "heap_used_bytes": {
+      "count": 120,
+      "first": 12817992,
+      "last": 104447632,
+      "min": 12817992,
+      "max": 132473464,
+      "avg": 59686697,
+      "p50": 55243432,
+      "p95": 108442440,
+      "p99": 115592808
+    },
+    "heap_total_bytes": {
+      "count": 120,
+      "first": 15220736,
+      "last": 226619392,
+      "min": 15220736,
+      "max": 259309568,
+      "avg": 174613641,
+      "p50": 188932096,
+      "p95": 232493056,
+      "p99": 238473216
+    },
+    "external_bytes": {
+      "count": 120,
+      "first": 4405994,
+      "last": 4601951,
+      "min": 4405994,
+      "max": 7744567,
+      "avg": 4995702,
+      "p50": 4788860,
+      "p95": 6302775,
+      "p99": 7147618
+    },
+    "array_buffers_bytes": {
+      "count": 120,
+      "first": 426724,
+      "last": 559343,
+      "min": 420521,
+      "max": 3702663,
+      "avg": 954081,
+      "p50": 747980,
+      "p95": 2260871,
+      "p99": 3106802
+    },
+    "heap_size_limit_bytes": {
+      "count": 120,
+      "first": 2348810240,
+      "last": 2348810240,
+      "min": 2348810240,
+      "max": 2348810240,
+      "avg": 2348810240,
+      "p50": 2348810240,
+      "p95": 2348810240,
+      "p99": 2348810240
+    },
+    "malloced_memory_bytes": {
+      "count": 120,
+      "first": 278592,
+      "last": 540736,
+      "min": 278592,
+      "max": 540736,
+      "avg": 451170,
+      "p50": 540736,
+      "p95": 540736,
+      "p99": 540736
+    },
+    "peak_malloced_memory_bytes": {
+      "count": 120,
+      "first": 744416,
+      "last": 5380256,
+      "min": 744416,
+      "max": 5380256,
+      "avg": 4637857,
+      "p50": 5380256,
+      "p95": 5380256,
+      "p99": 5380256
+    },
+    "native_contexts": {
+      "count": 120,
+      "first": 1,
+      "last": 1,
+      "min": 1,
+      "max": 1,
+      "avg": 1,
+      "p50": 1,
+      "p95": 1,
+      "p99": 1
+    },
+    "detached_contexts": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "old_space_used_bytes": {
+      "count": 120,
+      "first": 8445024,
+      "last": 20418576,
+      "min": 8445024,
+      "max": 26894208,
+      "avg": 15536499,
+      "p50": 15129248,
+      "p95": 20400048,
+      "p99": 20550432
+    },
+    "large_object_space_used_bytes": {
+      "count": 120,
+      "first": 1006288,
+      "last": 1202960,
+      "min": 1006288,
+      "max": 61127416,
+      "avg": 9682300,
+      "p50": 5254904,
+      "p95": 40898912,
+      "p99": 45879392
+    },
+    "code_space_used_bytes": {
+      "count": 120,
+      "first": 698496,
+      "last": 1898624,
+      "min": 698496,
+      "max": 1980672,
+      "avg": 1761714,
+      "p50": 1769024,
+      "p95": 1963904,
+      "p99": 1970432
+    },
+    "new_space_used_bytes": {
+      "count": 120,
+      "first": 795984,
+      "last": 13671696,
+      "min": 63464,
+      "max": 32924384,
+      "avg": 3967588,
+      "p50": 1418472,
+      "p95": 12912296,
+      "p99": 15509408
+    },
+    "gc_cycles": {
+      "count": 120,
+      "first": 8,
+      "last": 3421,
+      "min": 8,
+      "max": 3421,
+      "avg": 1898,
+      "p50": 1891,
+      "p95": 3246,
+      "p99": 3386
+    },
+    "gc_major_cycles": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "gc_total_ms": {
+      "count": 120,
+      "first": 11.988,
+      "last": 23347.738,
+      "min": 11.988,
+      "max": 23347.738,
+      "avg": 9866,
+      "p50": 8848.071,
+      "p95": 21867.716,
+      "p99": 23041.272
+    },
+    "relay_rss_bytes": {
+      "count": 120,
+      "first": 65163264,
+      "last": 77053952,
+      "min": 65163264,
+      "max": 78475264,
+      "avg": 75358276,
+      "p50": 75968512,
+      "p95": 76947456,
+      "p99": 77193216
+    },
+    "disk_bytes": {
+      "count": 120,
+      "first": 31075,
+      "last": 17306584,
+      "min": 31075,
+      "max": 17306584,
+      "avg": 9766750,
+      "p50": 9771225,
+      "p95": 16874198,
+      "p99": 17223552
+    },
+    "relay_queue": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "outbound_queued_a": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "relay_fds": {
+      "count": 120,
+      "first": 25,
+      "last": 25,
+      "min": 25,
+      "max": 25,
+      "avg": 25,
+      "p50": 25,
+      "p95": 25,
+      "p99": 25
+    },
+    "replica_b_events": {
+      "count": 120,
+      "first": 0,
+      "last": 3578,
+      "min": 0,
+      "max": 3578,
+      "avg": 1787,
+      "p50": 1768,
+      "p95": 3425,
+      "p99": 3547
+    },
+    "replica_c_events": {
+      "count": 120,
+      "first": 0,
+      "last": 3578,
+      "min": 0,
+      "max": 3578,
+      "avg": 1787,
+      "p50": 1768,
+      "p95": 3425,
+      "p99": 3547
+    },
+    "authority_locks": {
+      "count": 120,
+      "first": 0,
+      "last": 3576,
+      "min": 0,
+      "max": 3576,
+      "avg": 1786,
+      "p50": 1768,
+      "p95": 3423,
+      "p99": 3545
+    },
+    "authority_tasks": {
+      "count": 120,
+      "first": 0,
+      "last": 59,
+      "min": 0,
+      "max": 59,
+      "avg": 30,
+      "p50": 30,
+      "p95": 57,
+      "p99": 59
+    },
+    "authority_fences": {
+      "count": 120,
+      "first": 0,
+      "last": 4,
+      "min": 0,
+      "max": 4,
+      "avg": 4,
+      "p50": 4,
+      "p95": 4,
+      "p99": 4
+    },
+    "authority_seen_requests": {
+      "count": 120,
+      "first": 0,
+      "last": 512,
+      "min": 0,
+      "max": 512,
+      "avg": 494,
+      "p50": 512,
+      "p95": 512,
+      "p99": 512
+    },
+    "authority_events": {
+      "count": 120,
+      "first": 0,
+      "last": 2048,
+      "min": 0,
+      "max": 2048,
+      "avg": 1914,
+      "p50": 2048,
+      "p95": 2048,
+      "p99": 2048
+    },
+    "source_a_events": {
+      "count": 120,
+      "first": 0,
+      "last": 3578,
+      "min": 0,
+      "max": 3578,
+      "avg": 1787,
+      "p50": 1768,
+      "p95": 3425,
+      "p99": 3547
+    },
+    "source_a_event_index": {
+      "count": 120,
+      "first": 0,
+      "last": 3578,
+      "min": 0,
+      "max": 3578,
+      "avg": 1787,
+      "p50": 1768,
+      "p95": 3425,
+      "p99": 3547
+    },
+    "replica_b_index": {
+      "count": 120,
+      "first": 0,
+      "last": 3578,
+      "min": 0,
+      "max": 3578,
+      "avg": 1787,
+      "p50": 1768,
+      "p95": 3425,
+      "p99": 3547
+    },
+    "replica_c_index": {
+      "count": 120,
+      "first": 0,
+      "last": 3578,
+      "min": 0,
+      "max": 3578,
+      "avg": 1787,
+      "p50": 1768,
+      "p95": 3425,
+      "p99": 3547
+    },
+    "coordinator_b_known_tasks": {
+      "count": 120,
+      "first": 0,
+      "last": 3,
+      "min": 0,
+      "max": 8,
+      "avg": 3,
+      "p50": 3,
+      "p95": 7,
+      "p99": 8
+    },
+    "coordinator_c_known_tasks": {
+      "count": 120,
+      "first": 0,
+      "last": 3,
+      "min": 0,
+      "max": 8,
+      "avg": 3,
+      "p50": 3,
+      "p95": 7,
+      "p99": 8
+    },
+    "coordinator_b_pending": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "coordinator_c_pending": {
+      "count": 120,
+      "first": 0,
+      "last": 0,
+      "min": 0,
+      "max": 0,
+      "avg": 0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    }
+  },
+  "latency_ms": {
+    "lock": {
+      "count": 3576,
+      "p50": 89,
+      "p95": 134,
+      "p99": 149,
+      "max": 262,
+      "avg": 89
+    },
+    "task": {
+      "count": 59,
+      "p50": 287,
+      "p95": 478,
+      "p99": 488,
+      "max": 556,
+      "avg": 307
+    },
+    "replication": {
+      "count": 3576,
+      "p50": 103,
+      "p95": 116,
+      "p99": 124,
+      "max": 170,
+      "avg": 103
+    }
+  },
+  "notes": [
+    "Same-host loopback soak; this is durability/soak evidence, not physical multi-machine qualification.",
+    "RSS/disk growth includes retained replication events and bounded ledger state; inspect heapUsed, external, ArrayBuffers, GC activity and retention counters before calling a leak.",
+    "The last sample RSS and summary.final_rss_bytes can differ; both are recorded (trend last vs final_summary_rss_bytes).",
+    "No old-commit soak result is counted as PASS for a newer product commit."
+  ]
+}

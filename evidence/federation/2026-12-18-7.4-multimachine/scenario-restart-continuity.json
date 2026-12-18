@@ -1,0 +1,18 @@
+{
+  "id": "restart-continuity",
+  "passed": true,
+  "summary": "authority, relay and client were restarted; the authority refused work while down, kept fences across restart, relay reconnect succeeded, and the restarted client retained coordination state",
+  "details": {
+    "authority_down_attempt_code": "federation_authority_unavailable",
+    "fence_before": 1,
+    "persisted_fence": 1,
+    "authority_epoch_before": 1,
+    "authority_epoch_after": 1,
+    "relay_restart_epoch": 1,
+    "relay_restart_fence": 1,
+    "client_restart_fence": 1,
+    "authority_agent_started": true,
+    "authority_replication_info_after_relay_restart": 4,
+    "mac_replica_events": 3
+  }
+}

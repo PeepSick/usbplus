@@ -1,0 +1,56 @@
+{
+  "designation": {
+    "schema": "usb-mesh-coordination-authority/v1",
+    "workspace_id": "ws_01J0000000000000000000000C",
+    "authority_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "authority_public_key": "KJZXtTiTD5Gr7oXk4rhiI46IM7Eki4dOD2g5L52T9bY",
+    "epoch": 1,
+    "generation": 1,
+    "issued_at": "2026-12-18T16:09:55.558Z",
+    "expires_at": "2026-12-18T16:19:55.558Z",
+    "nonce": "authn_01MA4YNJK63MCD96M87WKH8XY2",
+    "operator_id": "usb-mesh-operator:X2SOLAQPOJ2325PZ62R5IUNGLGACIXP5VGZTSY5CHEEHMTLAH4BQ",
+    "operator_public_key": "Mqre2fYmRdtY-78j_q-k0jh3uPbiAmXemNFrHDPn2E8",
+    "authority_e2e_public_key": "TbXQJFh9hPskKyiR7LRxdDF6X-PWF7wAKbY1JYBTjT0",
+    "authority_e2e_key_id": "x25519:442BYWZ2AYB2THH54QYFOJLPXNFN4WHKNL46IZ3EYIIIWXPETFFQ",
+    "signature": "vaS_-lrwyUzqzriLdPQyel5mkGBB6cQnO7pw0US55pr5SPa0bkRuTV9y_MNiFsNYWwvHj-9gm2VF99KP_D4vCw"
+  },
+  "checkpoint": {
+    "schema": "usb-mesh-coordination-checkpoint/v1",
+    "workspace_id": "ws_01J0000000000000000000000C",
+    "authority_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "authority_public_key": "KJZXtTiTD5Gr7oXk4rhiI46IM7Eki4dOD2g5L52T9bY",
+    "authority_epoch": 1,
+    "checkpoint_seq": 1,
+    "previous_checkpoint_hash": null,
+    "fence_high_water": {},
+    "lease_generation_high_water": {},
+    "task_claim_fence_high_water": {},
+    "clock_ms": 1797610195639,
+    "issued_at": "2026-12-18T16:09:55.700Z",
+    "nonce": "cp_01MA4YNJQMQH5W40NSYE892Z8W",
+    "operator_id": "usb-mesh-operator:X2SOLAQPOJ2325PZ62R5IUNGLGACIXP5VGZTSY5CHEEHMTLAH4BQ",
+    "operator_public_key": "Mqre2fYmRdtY-78j_q-k0jh3uPbiAmXemNFrHDPn2E8",
+    "signature": "PkkRs1lnVBX7Y0GFIqjuB2F7ymlGQOnQ0zHnf0xizunhkb7q3OcFSHPCTrJj38HlBDgC43WkUhk_JTTyrGF8DA"
+  },
+  "ledger": {
+    "schema": "usb-mesh-coordination-ledger/v1",
+    "workspace_id": "ws_01J0000000000000000000000C",
+    "authority_node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "authority_epoch": 1,
+    "fences": {},
+    "lock_count": 0,
+    "task_count": 0,
+    "seen_request_count": 0,
+    "event_count": 0
+  },
+  "identity": {
+    "node_id": "usb-mesh-node:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "key_id": "ed25519:EBDSPXRWQIYJNJQAO7QVUYA7WG7MYRA3QYDTG6BRN6GHH5M6NANA",
+    "public_key": "KJZXtTiTD5Gr7oXk4rhiI46IM7Eki4dOD2g5L52T9bY",
+    "fingerprint": "204727de36823096a60077e15a601fb1becc441b86073378316f8c73f59e681a",
+    "key_generation": 0,
+    "genesis_public_key": "KJZXtTiTD5Gr7oXk4rhiI46IM7Eki4dOD2g5L52T9bY",
+    "rotation_chain": []
+  }
+}

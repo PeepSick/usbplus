@@ -1,8 +1,7 @@
 # Phase 7.4 soak memory investigation
 
-Status: **interim analysis completed; final instrumented 1h+24h soak on the C
-candidate is required before declaring the RSS question closed.** No forced GC
-or extra restart is used as a substitute for diagnosis.
+Status: **final instrumented 1h+24h soak on the C candidate completed; results
+below.** No forced GC or extra restart was used as a substitute for diagnosis.
 
 ## 1. What the previous 8a9c86c soak recorded
 
@@ -128,7 +127,71 @@ retention snapshot. `scripts/analyze-federation-soak.mjs` now emits trend stats
 for all of these series and records both the last-sample RSS and the final
 summary RSS separately.
 
-The final 1h and 24h runs must be run with this instrumentation on the C product
-candidate. Acceptance will use heapUsed/retention/cache counters and the
+The final 1h and 24h runs have now been run with this instrumentation on the C
+product candidate. Acceptance uses heapUsed/retention/cache counters and the
 instrumented retention series, not RSS alone. The existing run's evidence is
 preserved; no old-commit soak is counted for the new candidate.
+
+## 4. Final C-candidate instrumented results (`be81aff`)
+
+Evidence: `evidence/federation/2026-12-18-7.4-soak-c/`. The 1h run completed
+(3,576 iterations, 59 tasks, 0 errors); the 24h run completed (17,259
+iterations, 1,329 tasks, 0 errors, 1,331/1,331 samples with all nodes connected,
+relay/outbound queue 0). The C coordination E2E path was active for all
+lock/task requests and responses.
+
+24h whole-process memory:
+
+- RSS first sample 80.65 MB; last sample 308.72 MB; peak 504.65 MB; final
+  summary 311.08 MB. RSS is sawtoothed and the final sample is not the peak.
+- heapUsed first 14.95 MB; last 93.84 MB; peak 243.10 MB. heapTotal first
+  21.25 MB; last 229.68 MB; peak 376.46 MB.
+- External memory stayed flat (4.79 MB first, 4.79 MB last, max 8.99 MB) and
+  ArrayBuffers were 0.81 MB first / 0.75 MB last (max 4.95 MB). V8 reported
+  one native context and zero detached contexts throughout.
+- Old space grew from 8.67 MB to 50.24 MB, tracking retained events/tasks;
+  large-object space spiked and fell (max 142.84 MB, last 30.86 MB), consistent
+  with transient full-history strings/buffers rather than a monotonic retained
+  large-object leak.
+- Time milestones show no monotonic heap growth: heapUsed was 27.9 MB at 1h,
+  66.9 at 6h, 133.7 at 8h, 105.0 at 12h, 88.5 at 16h, 148.6 at 20h and 93.8 MB
+  at 24h. The peaks align with large-object-space spikes; the last heapUsed is
+  below the 8h and 20h observations, while RSS/heapTotal remained above
+  heapUsed due to committed heap pages.
+- Retained state at 24h: source A 17,267 events and index entries; replica B/C
+  17,267 events each; authority tasks 1,329 (cap 4,096); locks capped at 4,096;
+  seen requests capped at 512; audit events capped at 2,048. Coordinator
+  known-task maps peaked at 8 because coordinator instances are recreated by the
+  179 designation renewals. Relay RSS was 65.2-81.8 MB, FDs 25 and disk grew to
+  61.72 MB, matching the retained history.
+- The passive GC observer recorded 45,411 gc entries and 272,106.976 ms
+  cumulative. Kind-2 major entries were observed as 0; this classification is
+  not used as proof that no major collection occurred (the observer's major
+  classification was incomplete). No forced GC was called.
+
+### Conclusion
+
+The instrumented C run shows **retained history growth plus transient
+full-history allocation high-water**, not an unreachable-object/closure/socket
+leak:
+
+- The retained state is explainable by FileStore event history
+  (17,267 events in each of A-source, B-replica and C-replica), the authority
+  task/request/audit ledgers at their documented caps, and bounded client maps.
+- External/ArrayBuffer/native-context/detached-context counters are flat;
+  relay RSS, queue, FDs and disk do not show runaway resource growth.
+- The large RSS/heap high-water and sawtooth are consistent with the known
+  O(history) source-log reads and whole-ledger JSON persistence; the old harness
+  side of that churn (reading/parsing full replica JSONL in wait/sample) was
+  removed from the instrumented harness.
+- The FileStore event history is **not bounded by a protocol limit**. This is a
+  retained-history design decision, not a proven unreachable-object leak, but it
+  means a long-running process cannot be called memory-bounded without either
+  segmenting/bounding that history or explicitly accepting a measured
+  bytes-per-retained-event budget. No forced restart or GC is being used to hide
+  it.
+
+The previous `8a9c86c` soak remains preserved as prior-candidate evidence; it is
+not counted for `be81aff`. The C and previous 24h runs agree on event/task
+volume and disk growth (~61.7 MB) while their RSS endpoints differ, reinforcing
+that RSS is an allocator high-water signal rather than a live-object count.

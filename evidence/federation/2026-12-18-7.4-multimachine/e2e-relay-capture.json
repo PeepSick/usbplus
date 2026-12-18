@@ -1,0 +1,81 @@
+{
+  "batch_id": "fb_01MA4YPHQ2EX3M20SB7G5S2VHW",
+  "queue_entry": {
+    "recipient_node_id": "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA",
+    "workspace_id": "ws_01J0000000000000000000000C",
+    "origin_node_id": "usb-mesh-node:HUGCYQGWZZK2EFEW47XVALBPJDBU44XIZ2JFKMGDJU6ICXOM4CIQ",
+    "batch_id": "fb_01MA4YPHQ2EX3M20SB7G5S2VHW",
+    "origin_seq": 1,
+    "batch": {
+      "schema": "usb-mesh-federation-batch/v1",
+      "batch_id": "fb_01MA4YPHQ2EX3M20SB7G5S2VHW",
+      "workspace_id": "ws_01J0000000000000000000000C",
+      "origin_node_id": "usb-mesh-node:HUGCYQGWZZK2EFEW47XVALBPJDBU44XIZ2JFKMGDJU6ICXOM4CIQ",
+      "origin_seq": 1,
+      "prev_batch_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "created_at": "2026-12-18T16:10:27.426Z",
+      "protocol_version": "usb-mesh-federation/v1",
+      "recipients": [
+        "usb-mesh-node:7AVV2YC6GSUWAY3IRPK72MGHTMZCJITGU26C66HHDYA5M6G7OIJA"
+      ],
+      "events": [
+        {
+          "event_id": "evt_qual-e2e-20261218d",
+          "event": {
+            "v": 1,
+            "seq": 1,
+            "id": "evt_qual-e2e-20261218d",
+            "ts": "2026-12-18T16:10:27.408Z",
+            "workspace_id": "ws_01J0000000000000000000000C",
+            "type": "message.stored",
+            "actor": "usb-mesh:qualification",
+            "entity_id": "qual-e2e-20261218d",
+            "scope": {},
+            "payload": {
+              "message_id": "qual-e2e-20261218d",
+              "text": "encrypted qualification event"
+            },
+            "prev_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "content": {
+            "schema": "usb-mesh-federation-e2e/v1",
+            "mode": "DIRECT",
+            "workspace_id": "ws_01J0000000000000000000000C",
+            "protocol_version": "usb-mesh-federation/v1",
+            "message_id": "qual-e2e-20261218d",
+            "sender_agent_id": "usb-mesh:5E22QSM5S5XK5HDU5LREWTZMERKLZD7VVMSO6PLPGKFXCJTTQMDA",
+            "sender_key_id": "x25519:DTSU6CZ5QFLRMNUHPGGSON2FMPPBHDSLAW5H6WCN76REP27KXWTQ",
+            "sender_public_key": "eoHBLi4Ko-odytjyfZ2wG4alrz9DhadxyCdXXj0E800",
+            "content_alg": "AES-256-GCM",
+            "recipients": [
+              {
+                "agent_id": "usb-mesh:43HQBYA72JMWXDRNWCCY5LBZPUCBENCQCTZW4V727IVESQP5GWDQ",
+                "key_id": "x25519:CHD4PXZH47VCYD2SDNNNLPALU2QCQ6AUCZ4XCDOWF4UMWVSQ34PA",
+                "public_key": "J-YRdNFZdCNzqilCOrhWpo-xFEXhUddmjwHgYO9o7Dk",
+                "salt": "RXgzRxZ7vewrOj3pNcU81rJNOk1jw7B4V3C-9Mpaaz0",
+                "nonce": "zjYzbD6f04RJurMm",
+                "wrapped_key": "4a9YyKkreBQLHylQSKzbUN61mQjhefURzS7BTxrc8C4",
+                "tag": "ARlkye2u-xqgbSnLKeoSGQ"
+              }
+            ],
+            "payload_nonce": "cpfJ8eLOWPTAJKXl",
+            "ciphertext": "iTqY5eoaNAKu0pt9eZWQRl8ZYCXIHVvgAw",
+            "tag": "n69NGj5s0tXD1bGHD2SimQ"
+          }
+        }
+      ],
+      "receipt_for": null,
+      "signature": {
+        "alg": "Ed25519",
+        "key_id": "ed25519:HUGCYQGWZZK2EFEW47XVALBPJDBU44XIZ2JFKMGDJU6ICXOM4CIQ",
+        "value": "1y9f4SOr9TTmZ8ckX7UKfGA1li0ZBzddfCojdQnNhlkZzZrrvxtoOvsiF-5k2nI_9mE8K9uFdRfoND7DfP_hBg"
+      }
+    },
+    "bytes": 2199,
+    "queued_at": "2026-12-18T16:10:26.246Z",
+    "expires_at": "2026-12-19T16:10:26.246Z"
+  },
+  "plaintext_sha256": "sha256:8b832abd50b94c4e22fa4a24cd5469049b131026ce5dc19c0d4369ff4bc66f7d",
+  "plaintext_absent_from_relay": true
+}

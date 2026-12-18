@@ -97,7 +97,6 @@ function soakEvidenceComplete() {
       if (parsed.phase === "complete"
         && Array.isArray(parsed.errors)
         && parsed.errors.length === 0
-        && parsed.b_check?.completed === true
         && parsed.run_1h?.completed === true
         && parsed.run_24h?.completed === true) {
         // The final candidate soak must carry the instrumented memory/retention

@@ -35,33 +35,44 @@ The runner performs:
    token values, pairing-code values, `operator_token` values).
 4. Physical multi-machine gate: validates every
    `evidence/federation/*multimachine*/evidence.json` through
-   `validateFederationQualification`. The 2026-12-15 independent-host bundle is
-   `PASS` (`independent_hosts`, `physical_multi_machine: true`).
-5. Open-blocker scan: rotation implementation presence, the documented metadata
-   residual, soak evidence and the separate final approval.
+   `validateFederationQualification`. The 2026-12-15 and 2026-12-18
+   independent-host bundles are both `PASS` (`independent_hosts`,
+   `physical_multi_machine: true`); the 2026-12-18 run is the C-candidate rerun.
+5. Open-blocker scan: node-key/authority rotation presence, C coordination E2E
+   relay-confidentiality evidence, instrumented C soak evidence, physical gate
+   and the separate final approval.
 6. Separate final release approval is always required and is not implied by a
    READY_FOR_APPROVAL internal verdict.
 
 ## Latest full run
 
-Full run on 2026-12-15 (Mac checkout of product commit `8a9c86c` with the D
-evidence copied in): all heavy checks passed — 7.1 (81/81), 7.1 hardening
-(38/38), 7.2 (49/49), 7.3 (77/77), 19-suite adversarial (131 tests, 0 skipped),
-vectors/schemas (19/19), check-mesh-6 (84/84), evidence integrity (5 bundles,
-28 files), evidence secret scan, artifact presence, and the physical
-multi-machine gate **PASS**. The verdict remains **BLOCKED** for the blockers
-below. A PASS of these checks does not approve a release.
+Full run on 2026-12-18 (Windows checkout of C candidate `be81aff`, with the C
+soak and independent-host evidence in `evidence/federation/`): all heavy checks
+passed — 7.1 (80/80), 7.1 hardening (39/39), 7.2 (49/49), 7.3 (78/78), 19-suite
+adversarial (134 tests, 0 skipped), vectors/schemas (19/19), check-mesh-6
+(84/84), evidence integrity (8 bundles, 67 files), evidence secret scan,
+artifact presence, and the physical multi-machine gate **PASS** (both the
+`8a9c86c` and `be81aff` independent-host bundles validate). Verdict:
+**BLOCKED only for the separate human final-release approval**.
+`release_approved` remains false. A prior full-gate attempt hit the recorded 7.1
+hardening `nodeA connected` flake; the check passed alone (39/39) and the full
+rerun above passed; no assertion was weakened. Full result:
+`artifacts/final-gate-c.json`.
 
 ## Current blockers
 
-1. **Coordination metadata confidentiality** is open: coordination frames are
-   signed but readable by the relay process. DIRECT content remains E2E-only.
-2. **Final release approval** is a separate human decision; this gate does not
+1. **Final release approval** is a separate human decision; this gate does not
    grant it.
 
-The physical multi-machine, node-key/authority rotation and long-duration soak
-blockers are closed on `8a9c86c`. B 1h+24h and final-candidate `8a9c86c` 1h+24h
-all completed with 0 errors; see `evidence/federation/2026-12-17-7.4-soak/`.
+The physical multi-machine, node-key/authority rotation, coordination
+confidentiality and long-duration soak blockers are closed on the C candidate
+`be81aff`. C coordination E2E and its independent-host relay log/state/SIGUSR2
+heap test are evidenced in `evidence/federation/2026-12-18-7.4-multimachine/`;
+the instrumented final 1h+24h soak is in
+`evidence/federation/2026-12-18-7.4-soak-c/`; older `8a9c86c` evidence remains
+preserved and is not counted for the new candidate. The gate still reports
+BLOCKED because it never grants the separate human approval; no final release
+has been approved.
 
 ## Advisory/enforced boundary checks
 
@@ -73,18 +84,13 @@ all completed with 0 errors; see `evidence/federation/2026-12-17-7.4-soak/`.
 - No claim of global exactly-once, global ordering, automatic failover,
   quorum/consensus, or general filesystem/process protection is permitted.
 - Physical multi-machine qualification is shown as PASS only because the
-  2026-12-15 real independent-host bundle validates; loopback/CI evidence is
-  still never accepted for it.
+  2026-12-15 and 2026-12-18 real independent-host bundles validate; loopback/CI
+  evidence is still never accepted for it.
 
 ## What would unblock
 
-- Run the required independent-host scenarios (Windows/Linux/macOS + WSS relay)
-  with the runbook, collect real host attestations/scenario evidence, and
-  validate the resulting bundle to PASS.
-- Implement and test node-key rotation (or get explicit risk acceptance).
-- Address coordination metadata confidentiality (or get explicit risk
-  acceptance).
-- Run ENOSPC and long-duration soak validation (or document a concrete accepted
-  limit).
-- Re-run this gate and obtain separate approval for the final federation
-  release. Phase 8 must remain unstarted.
+- Review and merge the C implementation and final-qualification evidence PRs,
+  then obtain a fresh, separate owner approval for the final federation release.
+- Keep previous evidence intact and keep the release commit/evidence mapping
+  recorded.
+- Final release approval is still required; Phase 8 must remain unstarted.
