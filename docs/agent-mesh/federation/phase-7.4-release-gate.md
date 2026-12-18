@@ -67,7 +67,9 @@ rerun above passed; no assertion was weakened. Full result:
 
 The physical multi-machine, node-key/authority rotation, coordination
 confidentiality and long-duration soak blockers are closed on the C candidate
-`be81aff`. C coordination E2E and its independent-host relay log/state/SIGUSR2
+`be81aff`. Final delivery PR: `#115` (product runtime `be81aff` plus the final
+D/soak evidence and this gate); the product-only draft `#114` was closed as
+superseded so the required fresh CI/CodeQL can run on the final head. C coordination E2E and its independent-host relay log/state/SIGUSR2
 heap test are evidenced in `evidence/federation/2026-12-18-7.4-multimachine/`;
 the instrumented final 1h+24h soak is in
 `evidence/federation/2026-12-18-7.4-soak-c/`; older `8a9c86c` evidence remains
