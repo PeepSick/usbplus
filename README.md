@@ -51,7 +51,42 @@ One bridge for agent security, trust and interoperability.
 
 ---
 
-<sub><b>Contents</b> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#agent-mesh-command-center">Agent Mesh</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+<sub><b>Contents</b> · <a href="#agent-mesh-command-center">Agent Mesh</a> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+
+## Agent Mesh Command Center
+
+Agent Mesh is the local-first coordination runtime for multiple coding agents. The **Command Center** is the operator panel for that runtime: it reads the local daemon's recorded snapshot (never a fixture or a hosted dashboard) and renders what actually happened.
+
+![USB Agent Mesh Command Center — Messages screen](public/agent-mesh-panel.png)
+
+The panel has six connected surfaces: **Overview**, **Messages**, **Resources**, **Tasks**, **Decisions** and **Settings**. It shows real messages and ACKs, resource leases and conflicts, task ownership, decision history and the audit chain. When the local daemon is offline it says so instead of showing stale data.
+
+### Run it locally
+
+```bash
+usb mesh init              # create the workspace and local identity
+usb mesh up                # start the local daemon on 127.0.0.1
+# in another terminal, from this repo:
+npm run dev                # open http://localhost:3000/mesh
+```
+
+The daemon is loopback-only, the operator token stays server-side, and mutating actions require operator authority. The panel is intentionally local; federation is a separate opt-in layer and remains **experimental and off by default**. Phase 7 is closed, Phase 8 has not started, and no final federation release or tag has been approved.
+
+### Connect Claude Code
+
+A running Claude Code session does **not** appear in the panel automatically. Agent Mesh is opt-in: Claude Code must be bound to the mesh MCP server and must call `mesh_*` tools. In the project Claude Code should coordinate:
+
+```bash
+usb mesh init
+usb mesh up
+usb mesh bind --agent claude-code --project .
+```
+
+Then **reload or restart Claude Code** so it reads `.mcp.json`. Claude Code asks you to approve the project-scoped `usb-mesh` MCP server the first time (`claude mcp list` shows it as *Pending approval* until then). Its MCP entry starts `usb mesh mcp --agent claude-code`; Claude must call `mesh_register` / `mesh_heartbeat` (and the other `mesh_*` tools) for the agent to register and appear in the panel. Existing Claude Code sessions do not reload the MCP configuration automatically. No `usb-mesh` server needs to be started separately by hand; Claude Code launches the configured stdio server.
+
+> The `mesh` verb ships in the repository CLI. If an installed `@peepsick/usb-cli` package predates it, update the package or use the repo CLI; see packaging issue [#120](https://github.com/PeepSick/usbplus/issues/120).
+
+Read more: [Agent Mesh design and runtime](docs/agent-mesh/README.md) · [Command Center UI and security contract](docs/agent-mesh/ui.md) · [Federation status and evidence](docs/agent-mesh/federation/README.md).
 
 ## Core capabilities
 
@@ -846,27 +881,6 @@ add no new logic, and nothing that mutates — `install`, `uninstall`, `update`,
 `agent bind`, `market install`, `plugin install`, `hook`, `engines update` — is exposed.
 `usb_findings_export` writes a temporary file, returns the document inline, and deletes it;
 `usb_market_verify` refuses a rolled-back root and reports drift instead of repairing it.
-
-## Agent Mesh Command Center
-
-Agent Mesh is the local-first coordination runtime for multiple coding agents. The **Command Center** is the operator panel for that runtime: it reads the local daemon's recorded snapshot (never a fixture or a hosted dashboard) and renders what actually happened.
-
-![USB Agent Mesh Command Center — Messages screen](public/agent-mesh-panel.png)
-
-The panel has six connected surfaces: **Overview**, **Messages**, **Resources**, **Tasks**, **Decisions** and **Settings**. It shows real messages and ACKs, resource leases and conflicts, task ownership, decision history and the audit chain. When the local daemon is offline it says so instead of showing stale data.
-
-Run it locally:
-
-```bash
-usb mesh init              # create the workspace and local identity
-usb mesh up                # start the local daemon on 127.0.0.1
-# in another terminal, from this repo:
-npm run dev                # open http://localhost:3000/mesh
-```
-
-The daemon is loopback-only, the operator token stays server-side, and mutating actions require operator authority. The panel is intentionally local; federation is a separate opt-in layer and remains **experimental and off by default**. Phase 7 is closed, Phase 8 has not started, and no final federation release or tag has been approved.
-
-Read more: [Agent Mesh design and runtime](docs/agent-mesh/README.md) Â· [Command Center UI and security contract](docs/agent-mesh/ui.md) Â· [Federation status and evidence](docs/agent-mesh/federation/README.md).
 
 ## Who ships with USB
 
