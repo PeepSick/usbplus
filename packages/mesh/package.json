@@ -1,7 +1,7 @@
 {
   "name": "@peepsick/usb-mesh",
   "version": "0.5.0",
-  "description": "USB Agent Mesh core runtime (phases 1-4 core, phases 6-7 adapters and federation): protocol envelopes, Ed25519 agent identity, append-only FileStore, local daemon with presence/heartbeat and a SHA-256 audit chain, direct/team messaging with acknowledgement/retry/dead-letter, confined per-agent workspaces with managed transfers, resource locks with leases/fencing and operator-resolvable conflicts, a task registry with a dependency DAG and audited handoff, append-only decisions with operator-managed, non-executing Councils, the signed usb-mesh-adapter/v1 contract with capability negotiation, and federation 7.1-7.3 (relay, pairing/revocation, replicated events/E2E, and a single operator-designated lock/task authority with advisory fencing). No vendor agent support is claimed without an evidence bundle; no automatic authority failover is claimed.",
+  "description": "USB Agent Mesh core runtime: protocol envelopes, Ed25519 identity, append-only FileStore, local daemon with presence/heartbeat and audit chain, messaging/ACKs, resources/locks/leases/fencing, tasks/decisions/Councils, adapter manifests, and Phase 7 federation 7.0-7.4 (relay, pairing/revocation, replicated events/E2E, coordination authority, rotation, durability/soak and independent-host qualification; Phase 7 is closed and federation remains experimental and off by default). No final federation release or tag is approved; no vendor agent support is claimed without an evidence bundle.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

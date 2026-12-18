@@ -1,18 +1,6 @@
 # @peepsick/usb-mesh
 
-USB Agent Mesh core runtime. **Phases 1–4 core + phase 6 adapter contract**:
-protocol envelopes, Ed25519 agent identity, an append-only `FileStore`, a loopback
-daemon with presence/heartbeat, a SHA-256 audit chain, the phase-2 communication
-engine (direct/team/task/broadcast/supervisor messages, inboxes,
-acknowledgements, retry/backoff, dead-lettering, history paging, the `mesh_*`
-MCP surface), phase-3 coordination (confined per-agent workspaces, managed
-transfers, resource locks with leases/fencing and operator-resolvable conflict
-records), phase-4 orchestration (task registry with a dependency DAG, audited
-handoff, append-only decisions and operator-managed Councils) and phase-6
-adapters: the three-state capability contract, signed `usb-mesh-adapter/v1`
-manifests, handshake negotiation against the daemon/MCP surface, the honest
-matrix and the evidence-bundle verifier. The phase-5 Command Center UI lives in
-the app, not this package.
+USB Agent Mesh core runtime. **Phases 1-7 implemented; Phase 7 is closed**: protocol envelopes, Ed25519 agent identity, an append-only FileStore, a loopback daemon with presence/heartbeat, a SHA-256 audit chain, phase-2 messaging, phase-3 coordination (workspaces, transfers, locks/leases/fencing, conflicts), phase-4 orchestration (tasks, decisions, Councils), phase-5 Command Center UI in the app, phase-6 adapters, and Phase 7 federation 7.0-7.4 (relay, pairing/revocation, replicated events/E2E, coordination authority, rotation, durability/soak and independent-host qualification). Federation remains experimental and off by default; no final federation release or tag is approved.
 
 > **Families A, B, C and D each have one real-runtime bundle (4/4) — that is *not*
 > capability parity.** `evidence/<adapter>/2026-12-14/` holds signed
@@ -74,14 +62,14 @@ discovery/event/audit files.
 
 ## What does not exist yet
 
-- `/mesh` Command Center UI, including the task board and decision registry screens (in the app, not this package).
+- `/mesh` Command Center UI lives in the USB+ web app, not this npm package; it reads this daemon's loopback state.
 - Vendor *model* integration inside the package: the family-A rows are config bindings plus an MCP server, and families B/C are generic adapter processes (`ws-adapter`, `poll-adapter`) — no vendor SDK is embedded and none is required.
 - Push for family C: `poll-adapter` is HTTP polling only; it deliberately reports `events.subscribe` `unsupported`.
 - Trust-level gating of BROADCAST: registration cannot reach `VERIFIED` until the operator
   trust route is called (phase 3 adds that route, but phase-2 broadcast behaviour is unchanged).
 - Process supervision, kill or remediation actions — locks are **advisory** and grant no
   execution authority.
-- A Postgres backend (phase 7).
+- A Postgres backend (not implemented; the runtime uses the append-only FileStore).
 
 Phase-3 limits, stated so the lock model is not over-read: a lock cannot bind a tool that does
 not speak the mesh; the `EXCLUSIVE` "heartbeat within 30 s" precondition is not enforced yet;
