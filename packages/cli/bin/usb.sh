@@ -2409,6 +2409,11 @@ usb_mesh_entry() {
   [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   candidate="$USB_SELF_DIR/../../mesh/bin/usb-mesh.mjs"
   [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  # npm package layout: @peepsick/usb-mesh is a dependency of @peepsick/usb-cli.
+  candidate="$USB_SELF_DIR/../node_modules/@peepsick/usb-mesh/bin/usb-mesh.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  candidate="$USB_SELF_DIR/../../usb-mesh/bin/usb-mesh.mjs"
+  [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   return 1
 }
 
@@ -2420,7 +2425,7 @@ cmd_mesh() {
   local entry
   if ! entry=$(usb_mesh_entry); then
     err "the USB Agent Mesh package is not installed next to this CLI"
-    err "  (expected packages/mesh/bin/usb-mesh.mjs; set USB_MESH_BIN to override)"
+    err "  (expected @peepsick/usb-mesh or packages/mesh; set USB_MESH_BIN to override)"
     exit 2
   fi
   node "$entry" "$@"

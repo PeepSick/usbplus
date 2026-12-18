@@ -21,6 +21,19 @@ curl -fsSL https://usbplus.peepsicklabs.com/usb -o /usr/local/bin/usb && chmod +
 
 ## Usage
 
+### Agent Mesh (local coordination + Command Center)
+
+USB includes an opt-in, local-first Agent Mesh for coordinating multiple coding agents. It is loopback-only and creates no federation state by default.
+
+```bash
+usb mesh init                         # workspace, operator token, local identity
+usb mesh up                           # run the local daemon on 127.0.0.1
+usb mesh bind --agent claude-code --project .   # write .mcp.json
+# in the USB+ web app: npm run dev, then open http://localhost:3000/mesh
+```
+
+The bind entry starts `usb mesh mcp --agent claude-code`. Reload/restart Claude Code and approve the project-scoped `usb-mesh` MCP server; the agent appears in the Command Center after Claude calls a `mesh_*` tool (for example `mesh_register` / `mesh_heartbeat`). The MCP server exposes 23 `mesh_*` tools. Federation is an experimental Phase 7 layer and remains off by default; no final federation release is approved. See the [Agent Mesh documentation](https://github.com/PeepSick/usbplus/blob/main/docs/agent-mesh/README.md).
+
 ### Skill Management
 
 ```bash

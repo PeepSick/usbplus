@@ -19,6 +19,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Agent Mesh federation 7.3 — distributed locks and tasks.** A single operator-designated lock/task authority per workspace owns a durable lease/fence ledger and task state machine; the relay routes signed coordination frames only. Includes take/assign/claim/ack/progress/complete/fail/cancel/handoff/reconcile, operator-scoped destructive actions, revocation fencing, fail-closed authority outages, split-brain/partition handling, reconnect reconciliation, and explicit `enforcement: "advisory"` labelling for every lock. Local WRITE/EXCLUSIVE locks are refused while a valid designation exists so local-only mode cannot bypass the federated namespace. No automatic failover, quorum, global ordering or exactly-once claim. (`@peepsick/usb-mesh` 0.5.0, `@peepsick/usb-mesh-relay` 0.2.0)
 - **Evidence and tests.** `scripts/check-federation-7.3.mjs` (61 loopback runtime checks), `federation-coordination` adversarial suite in the 13-suite runner, and `evidence/federation/2026-12-14-7.3/` with checksums.
 
+## [1.3.1] — 2026-12-18
+
+CLI packaging release (`@peepsick/usb-cli` 1.3.1) and first npm publish of `@peepsick/usb-mesh` 0.5.0.
+
+### Added
+- **Agent Mesh CLI/MCP packaging.** `@peepsick/usb-cli` now depends on `@peepsick/usb-mesh` 0.5.0, and the CLI locates the mesh runtime in both global/hoisted and nested npm layouts. A clean `npm install -g @peepsick/usb-cli` now provides `usb mesh init|up|bind|mcp` (previously the published CLI tarball had no mesh runtime).
+- **Agent Mesh Command Center + Claude Code quickstart** at the top of the README: local daemon/panel commands, `usb mesh bind --agent claude-code --project .`, the `.mcp.json` approval/reload requirement, and the `mesh_*` tool-call requirement.
+- Packaging follow-up linked to issue #120.
+
 ## [1.3.0] — 2026-12-08
 
 CLI package release (`@peepsick/usb-cli`). The served catalog stays at 1.2.0.
