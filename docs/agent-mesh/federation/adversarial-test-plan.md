@@ -162,7 +162,7 @@ clients):
 Real multi-machine S4 checks remain a separate release exercise; same-host loopback is
 not presented as physical multi-machine evidence. See
 [phase-7.3-authority.md](phase-7.3-authority.md) for the authority model and residual
-risks. 7.4 is not started.
+risks. Phase 7.4 and the C qualification are complete; Phase 7 is closed.
 ## Phase 7.4.1 adversarial coverage (appended 2026-12-14)
 
 - New 14th suite `federation-checkpoint`: fresh-client bootstrap refusal, valid
@@ -199,8 +199,7 @@ risks. 7.4 is not started.
   evidence in normal mode, fewer than three/distinct hosts, missing OS coverage,
   loopback/plaintext relay, missing/FAIL/not-runtime-observed scenarios, missing
   evidence refs and secret-containing bundles.
-- 7.4.4 is preparation only: the physical multi-machine gate is NOT_RUN and no
-  real evidence bundle exists yet.
+- 7.4.4 preparation is superseded by the 2026-12-15 (`8a9c86c`) and 2026-12-18 (`be81aff`) independent-host PASS bundles.
 ## Phase 7.4 durability suite (appended 2026-12-15)
 
 - 18th suite `federation-durability`: test-only ENOSPC/torn-write injection

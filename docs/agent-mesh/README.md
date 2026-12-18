@@ -7,9 +7,7 @@ the same files, take the same ports, run the same tests and never see each other
 Agent Mesh gives them one coordination runtime: identity, presence, messaging, shared
 resource leases, tasks, decisions and an operator Command Center.
 
-Status: **design frozen, implementation not started.** This directory is the design PR.
-No runtime code exists yet; the plan maps every later PR to a phase and an acceptance
-gate from the product requirements.
+Status: **phases 1-7 implemented; Phase 7 closed; federation is experimental and off by default; Phase 8 not started.** This directory began as the design record and now indexes the implemented runtime and its phase evidence.
 
 ## Read in this order
 
@@ -25,8 +23,8 @@ gate from the product requirements.
 | [security-validation-plan.md](security-validation-plan.md) | Adversarial-security inventory, OpenBot reference/gap analysis, Command Center IA, PR A–F plan |
 | [baseline-freeze.md](baseline-freeze.md) | Frozen AEL adversarial baseline: hashes, verification, ownership boundary (PR A) |
 | [phase-6-audit.md](phase-6-audit.md) | Phase 6 closing audit: 4/4 families with evidence, capability honesty, fixes, residual risks |
-| [phase-7-plan.md](phase-7-plan.md) | Phase 7 distributed/multi-machine architecture proposal — **plan only, not approved** |
-| [federation/](federation/README.md) | **Phase 7.0 specification + 7.1/7.2/7.3 implementation notes; 7.4 hardening in progress** (7.4.1 authority recovery, 7.4.2 resource enforcement, 7.4.3 security audit, 7.4.4 multi-machine preparation, 7.4.5 standardization, 7.4.6 release gate, durability/soak work, coordination metadata work): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model |
+| [phase-7-plan.md](phase-7-plan.md) | Phase 7 closure record: implementation, qualification and final-gate status (Phase 7 closed 2026-12-18) |
+| [federation/](federation/README.md) | **Phase 7 closed** (7.0-7.4 implemented; federation experimental, off by default): protocol, threat model, state machines, failure semantics, key lifecycle, compatibility, adversarial plan, authority model and qualification evidence |
 
 Design records (ADR): [0001 package boundary](adr/ADR-0001-package-boundary.md) ·
 [0002 storage](adr/ADR-0002-storage.md) · [0003 transport](adr/ADR-0003-transport.md) ·
@@ -80,7 +78,7 @@ usb-mesh daemon (one per workspace, 127.0.0.1)
 | 4 | task registry, assignment, dependencies, handoff, decisions | three agents on dependent tasks |
 | 5 | Command Center UI | operator sees and controls the real runtime |
 | 6 | universal adapter ecosystem | four agent families verified in real runtimes |
-| 7 | distributed mesh & hardening | designed, not shipped in v1 |
+| 7 | distributed mesh & hardening | experimental, off by default; qualified, not final released |
 
 Every phase ships as its own PR with an offline suite (`scripts/check-mesh-<phase>.mjs`)
 wired into the existing `cli` CI job. See [plan.md](plan.md) for gates and evidence rules.
@@ -89,84 +87,16 @@ wired into the existing `cli` CI job. See [plan.md](plan.md) for gates and evide
 
 Model training or provider APIs; reading agents' internal reasoning; forcing agent
 behaviour; full feature parity across vendors; removing human approval; a visual-only
-simulation; multi-machine coordination (designed for, deferred).
+simulation. Multi-machine federation was subsequently built as the opt-in Phase 7
+layer; it remains experimental, off by default, and does not change local v1 behavior.
 
-## Current federation implementation status (appended 2026-12-14)
+## Current federation status (updated 2026-12-18)
 
-Phases 7.1, 7.2 and 7.3 are implemented. Phase 7.3 adds an explicit single
-workspace lock/task authority with signed requests/responses, durable monotonic fencing,
-lease/task-claim state machines, operator-scoped destructive actions, revocation and
-fail-closed partition behavior. The relay remains transport only; there is no automatic
-authority failover, quorum, global ordering or exactly-once claim. Distributed locks are
-labelled advisory unless a real resource adapter enforces the fence. See
-[federation/phase-7.3-authority.md](federation/phase-7.3-authority.md). Phase 7.4 is not
-started; earlier phase-accurate "not started" lines remain as history.
-## Phase 7.4 progress (appended 2026-12-14)
+Phase 7 is closed. Federation is experimental and off by default; local-only mesh remains unchanged and fully usable. It is not a final released product; no final federation release or tag has been approved, and Phase 8 has not started.
 
-Phase 7.4 hardening is in progress, not a final release. 7.4.1 adds operator-signed
-authority checkpoints, safe fresh-client bootstrap, checkpoint-chain/epoch continuity,
-a deletion/corruption-resistant local latch and an explicit local-only downgrade.
-See [federation/phase-7.4-authority-recovery.md](federation/phase-7.4-authority-recovery.md).
-Phase 8 is not started; final federation release requires separate approval.
-## Phase 7.4.2 — resource enforcement (appended 2026-12-14)
-
-The 7.4.2 PR adds operator-registered enforced fencing with a signed grant token
-and a reference fenced KV adapter for `custom:` resources. Default and all
-filesystem/process resources remain advisory. See
-[federation/phase-7.4-resource-enforcement.md](federation/phase-7.4-resource-enforcement.md).
-Phase 8 and final federation release are not approved.
-## Phase 7.4.3 — security audit and durability (appended 2026-12-14)
-
-Security audit of 7.0-7.4.2 is recorded in
-[federation/phase-7.4-security-audit.md](federation/phase-7.4-security-audit.md),
-with flaky-test register in
-[federation/phase-7.4-flaky-tests.md](federation/phase-7.4-flaky-tests.md).
-Open blockers include node-key rotation (unimplemented), relay-readable
-coordination metadata, no ENOSPC/soak run and no physical multi-machine
-evidence. Final release is not approved; Phase 8 is not started.
-## Phase 7.4.4 — multi-machine qualification preparation (appended 2026-12-14)
-
-The multi-machine runbook and validator are prepared, but the physical/independent
-host gate is **NOT RUN** pending Windows/macOS/Linux host access. See
-[federation/phase-7.4-multimachine-qualification.md](federation/phase-7.4-multimachine-qualification.md).
-No loopback/container/fixture bundle can produce gate PASS. Final release is not
-approved; Phase 8 is not started.
-## Phase 7.4.5 — standardization readiness (appended 2026-12-14)
-
-The public specification package lives in
-[federation/spec/](federation/spec/README.md): versioned protocol spec, JSON
-Schemas, language-independent vectors, conformance requirements, compatibility/
-RFC process and security disclosure. No new SDKs or feature expansion. Final
-federation release is not approved; physical multi-machine gate remains NOT_RUN.
-## Phase 7.4.6 — release gate (appended 2026-12-14)
-
-The local release-gate runner and checklist report **BLOCKED** and explicitly
-keep final release approval separate. Physical multi-machine evidence is still
-NOT_RUN; node-key rotation, coordination metadata confidentiality and
-ENOSPC/soak remain open. See
-[federation/phase-7.4-release-gate.md](federation/phase-7.4-release-gate.md).
-## Phase 7.4 durability/soak work (appended 2026-12-15)
-
-ENOSPC/torn-write injection and authority no-false-grant recovery tests are
-added (18th adversarial suite); a loopback soak harness samples latency, RSS,
-disk/queue growth and controlled relay/authority/node/partition events. The 1h
-and 24h soak results are still outstanding; final release remains unapproved.
-See [federation/phase-7.4-durability.md](federation/phase-7.4-durability.md).
-
-## Phase 7.4 coordination metadata work (appended 2026-12-15)
-
-Metadata inventory and relay log/state minimization are implemented (7.3 check
-now includes a payload-secret sentinel check). Sensitive coordination frames
-remain relay-readable in memory; no coordination E2E envelope exists yet. See
-[federation/phase-7.4-coordination-metadata.md](federation/phase-7.4-coordination-metadata.md).
-Release gate remains BLOCKED.
-
-## Phase 7.4 A — node-key and authority rotation (appended 2026-12-15)
-
-Stable-node-id rotation now spans key files, relay high-water/`key.rotate`,
-rotated pairing, chain-aware batches/receipts/coordination/revocation, E2E
-compatibility, the rotate-node CLI, and chain-aware authority designation/
-checkpoint/response verification with operator-signed epoch rotation and
-fence/token preservation. Multi-host authority restart/partition and
-mixed-version qualification remain open; the release gate stays BLOCKED. See
-[federation/phase-7.4-node-key-rotation.md](federation/phase-7.4-node-key-rotation.md).
+- 7.0 specification, 7.1 relay/pairing/revocation, 7.2 replicated events/E2E, 7.3 authority/locks/tasks, and 7.4 hardening (node/authority rotation, checkpoints, resource enforcement, security audit, multi-machine qualification, durability/soak, coordination E2E, release gate) are implemented and qualified on the C candidate `be81aff`.
+- Independent-host D PASS on Windows + Mac Mini + Linux VPS (2026-12-15 and C rerun 2026-12-18): all eight required scenarios plus the C relay confidentiality scenario. Evidence is in `evidence/federation/2026-12-15-7.4-multimachine/` and `evidence/federation/2026-12-18-7.4-multimachine/`.
+- B and C final 1h+24h soak evidence is preserved in `evidence/federation/2026-12-17-7.4-soak/` and `evidence/federation/2026-12-18-7.4-soak-c/`.
+- Owner accepted the final qualification results on 2026-12-18 and approved merging PR #115. Final federation release/tag remains separate and is not granted; federation stays experimental and off by default.
+- Known capacity/retention gaps and current limits are documented in [federation/capacity-limits.md](federation/capacity-limits.md); follow-up work is issue #116 (FileStore retention, incremental event reading, completed-task archiving).
+- Historical phase-specific status appendices were removed from this design index; detailed records remain in [federation/README.md](federation/README.md) and the phase documents linked there.

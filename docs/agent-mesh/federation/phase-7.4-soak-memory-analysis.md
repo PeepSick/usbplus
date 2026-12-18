@@ -195,3 +195,7 @@ The previous `8a9c86c` soak remains preserved as prior-candidate evidence; it is
 not counted for `be81aff`. The C and previous 24h runs agree on event/task
 volume and disk growth (~61.7 MB) while their RSS endpoints differ, reinforcing
 that RSS is an allocator high-water signal rather than a live-object count.
+Explicit follow-up scope for FileStore retention, incremental event reading and
+completed-task archiving is owner issue
+[#116](https://github.com/PeepSick/usbplus/issues/116); the current capacity
+baseline is in [capacity-limits.md](capacity-limits.md).

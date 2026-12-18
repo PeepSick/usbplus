@@ -1,8 +1,6 @@
 # USB Agent Mesh — phased delivery plan
 
-Status: **design only.** One phase = one mergeable PR (D10). This document fixes the phase
-boundaries, the acceptance gate each PR must clear, the offline suite that proves it, and the
-evidence rules that stop a mock from being reported as agent support.
+Status: **phases 1-7 implemented; Phase 7 closed; federation remains experimental and off by default; Phase 8 not started.** One phase = one mergeable PR (D10). This document records the phase boundaries, acceptance gates, offline suites and evidence rules.
 
 Requirements come from the PRD (§7 UI, §13 phases, §14 testing, §16 definition of done) and
 the frozen decisions D1–D11 in [design-brief.md](design-brief.md). Acceptance gates are quoted
@@ -25,8 +23,8 @@ marked as plan evidence, not PRD text.
 4. **No mock reported as real.** Any suite output that involves simulated clients says
    `simulated` in the assertion name and the summary line. Capability claims follow the
    evidence bar in [adapters.md](adapters.md); "unsupported" is a valid, documented result.
-5. **Offline.** No suite in any phase touches the network or another machine. Phase 7 is the
-   only phase allowed to relax that, and it is deferred.
+5. **Offline.** No suite in phases 1-6 touches the network or another machine. Phase 7 has
+   separate opt-in federation suites; federation remains experimental and off by default.
 
 ## Phase → PR
 
@@ -38,7 +36,7 @@ marked as plan evidence, not PRD text.
 | 4 | `feat(mesh): tasks, dependencies, handoff, decisions` | task registry, assignment, dependency graph, decisions | none |
 | 5 | `feat(mesh): Command Center UI` | `/mesh` screens, `/api/mesh/*`, supervisor panel | none — renders whatever the daemon reports |
 | 6 | `feat(mesh): adapter ecosystem` | adapters for four families + evidence matrix | **first phase that may claim real support** |
-| 7 | deferred | distributed mesh, multi-machine trust | not in v1 |
+| 7 | closed (experimental, off by default) | distributed mesh, multi-machine trust | qualified opt-in federation; not a final release |
 
 ## Phase 1 — Core runtime, identity, presence, event log
 
@@ -312,21 +310,18 @@ Deliberately deferred: publishing the `/adapter` + `/testing` subpath exports (t
 the package index for now) and any long-poll / server-sent-events transport (a poll adapter that
 wants push should use family B).
 
-## Phase 7 — Distributed mesh (deferred, not in v1)
+## Phase 7 — Distributed mesh (closed, experimental, off by default)
 
-**PRD §13 gate (verbatim):** "Aynı proje üzerinde farklı makinelerde çalışan ajanlar
-yetkilendirilmiş ortak koordinasyon sağlayabilmelidir." — *Agents on different machines working
-on the same project must be able to coordinate with authorization.*
-
-Deferred for v1. No phase-7 PR is opened, no `scripts/check-mesh-7.mjs` exists yet, and the
-local defaults must not be weakened to prepare for it. Reopening requires, in one design first:
-transport authentication between peers, workspace boundaries that survive a remote join,
-encrypted transport, replay protection across machines, and a PostgresStore that has passed its
-own suite. It may not alter local-only behaviour or trust levels.
-
-**Must not be built early:** multi-machine discovery, remote workspaces, node-to-node sockets,
-a hosted/cloud broker, cross-workspace messaging, "share this workspace" links, or a second
-persistence backend before phase 7 exists.
+Phase 7 is closed. The opt-in federation implementation (relay, pairing/revocation,
+replicated events/E2E, single coordination authority, node/authority rotation,
+checkpoints, resource fencing, durability/soak, coordination E2E and independent-host
+qualification) is documented in [federation/README.md](federation/README.md). It is
+experimental and off by default: no federation state or socket exists until an operator
+initializes and starts it, and local-only behavior is unchanged. There is no automatic
+failover, quorum/consensus or global exactly-once claim. No final federation release or tag
+has been approved; Phase 8 has not started. Current capacity limits and the open
+FileStore-retention follow-up are in
+[federation/capacity-limits.md](federation/capacity-limits.md) and issue #116.
 
 ## PR sequencing and parallelism
 
@@ -402,14 +397,15 @@ done (D10); a capability row without a real run stays `degraded` or `unsupported
 
 New AI model; access to agents' internal reasoning; forcing agent behaviour; vendor API
 dependency; full feature parity per agent; removing human approval; a visual simulation;
-multi-machine coordination (deferred to phase 7, designed for but not shipped). Mesh never
+Phase 7 multi-machine federation is implemented separately and remains experimental/off by
+default; local-only v1 behavior is unchanged. Mesh never
 gains execution or remediation authority, and never replaces the existing MCP surface, plugin
 contract or trust chain (D11).
 
 ## Phase 7.1 status (appended 2026-12-14)
 
 Phase 7.1 — self-hosted relay, persistent node identity, operator pairing and revocation — is
-implemented earlier. **7.3 (cross-node locks/tasks) is implemented** (see phase-7.3-authority.md); 7.2 (event replication/receipts/cursors + E2E DIRECT) is appended below.
+implemented earlier. **7.3 (cross-node locks/tasks) and 7.4 (hardening/qualification) are implemented; Phase 7 is closed** (see phase-7.3-authority.md and federation/README.md); 7.2 (event replication/receipts/cursors + E2E DIRECT) is appended below.
 
 - Node side: `packages/mesh/src/federation/{identity,state,pairing,client,node,revocation,protocol,paths}.ts`.
 - Relay: new standalone ESM package `packages/mesh-relay/` (`usb-mesh-relay` bin, `ws` only),
@@ -434,7 +430,7 @@ implemented earlier. **7.3 (cross-node locks/tasks) is implemented** (see phase-
 ## Phase 7.2 status (appended 2026-12-14)
 
 Phase 7.2 - replicated events, receipts, durable origin cursors and E2E DIRECT/TEAM/BROADCAST -
-is implemented. **Phase 7.3 (cross-node locks/tasks with fencing) is implemented**; phase 7.4 is not started.
+is implemented. **Phase 7.3 and 7.4 are implemented and Phase 7 is closed; federation remains experimental and off by default.**
 
 - Batch/receipts: `packages/mesh/src/federation/batch.ts` (canonical Ed25519 signed batch,
   origin seq + prev-batch-hash chain, destination and relay receipts).
@@ -456,4 +452,4 @@ is implemented. **Phase 7.3 (cross-node locks/tasks with fencing) is implemented
   relay-capture proof; same-host loopback retained; no keys/tokens/plaintext).
 - Guarantees: per-origin ordering only, at-least-once delivery with idempotent event apply.
   No global order, no exactly-once claim.
-- 7.3 implemented: distributed locks/tasks, fencing and conflict handling use the single 7.3 authority; 7.4 is not started.
+- 7.3 implemented: distributed locks/tasks, fencing and conflict handling use the single 7.3 authority. Phase 7.4 and the independent-host/final soak qualification are complete; Phase 7 is closed and federation remains experimental/off by default.

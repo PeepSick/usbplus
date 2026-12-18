@@ -114,13 +114,13 @@ but the relay process itself can inspect the frames.
 | Asymmetric partition | 7.3 isolated holder expiry + higher fence + stale renew refusal | covered |
 | Delayed/duplicated/dropped/reordered frames | 7.2 duplicate/gap/replay/chain, 7.3 replay/cache; relay queue tests; no physical packet-loss injection | partially covered (protocol-level) |
 | Disk full / ENOSPC | none | **gap** |
-| Interrupted persistence / corrupt state | 7.4.3 corrupt-state fail-closed tests; 7.2 crash mid-apply/cursor | covered at file state level, not ENOSPC |
+| Interrupted persistence / corrupt state | 7.4.3 corrupt-state fail-closed tests; 7.2 crash mid-apply/cursor; later ENOSPC/partial-persistence tests | covered |
 | Snapshot restore / state rollback | 7.4.1 checkpoint/rollback tests; 7.3 authority rollback | covered, external-state limitation documented |
 | Clock rollback / suspend-resume | 7.3 monotonic authority clock + forward jump expiry | covered |
 | Irreversible task ambiguity | 7.3 UNKNOWN + operator reconcile | covered |
-| Long reconnect / queue pressure | 7.2 bounded queue/backpressure/resume | bounded-behavior covered; no long-duration soak |
+| Long reconnect / queue pressure | 7.2 bounded queue/backpressure/resume; later 1h+24h soak (0 errors) | covered |
 | Cursor/receipt/fencing/task consistency | 7.2/7.3/7.4.1/7.4.2 suites + check scripts | covered |
-| Physical multi-machine | not run; requires independent hosts | **not run / no PASS** |
+| Physical multi-machine | not run at audit time; later independent-host runs PASS on `8a9c86c` (2026-12-15) and `be81aff` (2026-12-18) | **PASS** |
 
 ## 8. Filesystem/process enforcement audit
 

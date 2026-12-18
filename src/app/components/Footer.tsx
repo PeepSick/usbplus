@@ -144,7 +144,11 @@ export function Footer() {
           </div>
         </div>
 
-        <div className="mt-12 flex flex-col items-center gap-2 border-t border-white/5 pt-6 text-center text-xs text-slate-500 sm:flex-row sm:justify-between">
+        <div className="mt-10 rounded-xl border border-white/5 bg-white/[0.02] px-4 py-3 text-center text-xs text-slate-500">
+          Agent Mesh: Phase 7 closed · federation is experimental and off by default · Phase 8 not started
+        </div>
+
+        <div className="mt-6 flex flex-col items-center gap-2 border-t border-white/5 pt-6 text-center text-xs text-slate-500 sm:flex-row sm:justify-between">
           <span>
             Built in public · Universal Systems Bridge is a PeepSick Labs
             product — operated by Peepsick Limited (UK).

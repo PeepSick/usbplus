@@ -67,14 +67,17 @@ rerun above passed; no assertion was weakened. Full result:
 
 The physical multi-machine, node-key/authority rotation, coordination
 confidentiality and long-duration soak blockers are closed on the C candidate
-`be81aff`. Final delivery PR: `#115` (product runtime `be81aff` plus the final
-D/soak evidence and this gate); the product-only draft `#114` was closed as
-superseded so the required fresh CI/CodeQL can run on the final head. C coordination E2E and its independent-host relay log/state/SIGUSR2
+`be81aff`. Final delivery PR `#115` (product runtime `be81aff` plus D/soak
+evidence and this gate) passed fresh final-head 3-OS CI + CodeQL and was merged
+as `c304e8e4778a005b1b7b538bd4252256fd67d9d7` after the owner accepted the
+final qualification results. The product-only draft `#114` was closed as
+superseded. C coordination E2E and its independent-host relay log/state/SIGUSR2
 heap test are evidenced in `evidence/federation/2026-12-18-7.4-multimachine/`;
 the instrumented final 1h+24h soak is in
 `evidence/federation/2026-12-18-7.4-soak-c/`; older `8a9c86c` evidence remains
-preserved and is not counted for the new candidate. The gate still reports
-BLOCKED because it never grants the separate human approval; no final release
+preserved and is not counted for the new candidate. Phase 7 is closed; federation
+remains experimental and off by default. The gate still reports BLOCKED because
+it never grants the separate final-release approval; no final release or tag
 has been approved.
 
 ## Advisory/enforced boundary checks
@@ -92,8 +95,15 @@ has been approved.
 
 ## What would unblock
 
-- Review and merge the C implementation and final-qualification evidence PRs,
-  then obtain a fresh, separate owner approval for the final federation release.
+- The C implementation and final-qualification evidence are merged (#115), and
+  the owner accepted the final qualification results. Obtain separate approval
+  for any final federation release; no tag/release is implied by qualification
+  acceptance.
 - Keep previous evidence intact and keep the release commit/evidence mapping
   recorded.
-- Final release approval is still required; Phase 8 must remain unstarted.
+- Final release approval is still required; Phase 7 is closed and Phase 8 must
+  remain unstarted. Federation stays experimental and off by default.
+- FileStore retention, incremental event reading and completed-task archiving
+  are tracked in owner issue
+  [#116](https://github.com/PeepSick/usbplus/issues/116); current capacity
+  limits are in [capacity-limits.md](capacity-limits.md).
