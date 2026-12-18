@@ -82,7 +82,7 @@ usb mesh up
 usb mesh bind --agent claude-code --project .
 ```
 
-Then **reload or restart Claude Code** so it reads `.mcp.json`. Its MCP entry starts `usb mesh mcp --agent claude-code`; Claude must call `mesh_register` / `mesh_heartbeat` (and the other `mesh_*` tools) for the agent to register and appear in the panel. Existing Claude Code sessions do not reload the MCP configuration automatically. No `usb-mesh` server needs to be started separately by hand; Claude Code launches the configured stdio server.
+Then **reload or restart Claude Code** so it reads `.mcp.json`. Claude Code asks you to approve the project-scoped `usb-mesh` MCP server the first time (`claude mcp list` shows it as *Pending approval* until then). Its MCP entry starts `usb mesh mcp --agent claude-code`; Claude must call `mesh_register` / `mesh_heartbeat` (and the other `mesh_*` tools) for the agent to register and appear in the panel. Existing Claude Code sessions do not reload the MCP configuration automatically. No `usb-mesh` server needs to be started separately by hand; Claude Code launches the configured stdio server.
 
 > The `mesh` verb ships in the repository CLI. If an installed `@peepsick/usb-cli` package predates it, update the package or use the repo CLI; see packaging issue [#120](https://github.com/PeepSick/usbplus/issues/120).
 
