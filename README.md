@@ -11,6 +11,7 @@ USB+ helps developers discover, inspect, verify and connect AI capabilities acro
 - **Plugin Lifecycle** — Validated installation, integrity verification and controlled removal.
 - **Skills Ecosystem** — One portable skill format across 16 targets.
 - **GUARDIAN Adapter** — Findings exported as evidence; GUARDIAN imports it and binds its own approvals to the finding. USB never remediates.
+- **USB Context Bridge** — powered by [ContextAnything](https://contextanything.com): local-first project memory, checkpoints and model-independent context handoff. A standalone product at the ecosystem boundary.
 
 One bridge for agent security, trust and interoperability.
 
@@ -51,7 +52,7 @@ One bridge for agent security, trust and interoperability.
 
 ---
 
-<sub><b>Contents</b> · <a href="#agent-mesh-command-center">Agent Mesh</a> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+<sub><b>Contents</b> · <a href="#agent-mesh-command-center">Agent Mesh</a> · <a href="#usb-context-bridge">Context Bridge</a> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
 
 ## Agent Mesh Command Center
 
@@ -88,6 +89,42 @@ Then **reload or restart Claude Code** so it reads `.mcp.json`. Claude Code asks
 
 Read more: [Agent Mesh design and runtime](docs/agent-mesh/README.md) · [Command Center UI and security contract](docs/agent-mesh/ui.md) · [Federation status and evidence](docs/agent-mesh/federation/README.md).
 
+<a id="usb-context-bridge"></a>
+
+## USB Context Bridge — powered by ContextAnything
+
+**ContextAnything** is an independent product and package. **USB Context Bridge** is its USB+ ecosystem component: the local-first project-memory and model-independent context-handoff layer. It is not a USB+ package, fork, or second copy of the product.
+
+- **Tagline:** *Switch Anything. Continue Everything.*
+- **Website:** [contextanything.com](https://contextanything.com)
+- **Repository:** [PeepSick/context-anything](https://github.com/PeepSick/context-anything)
+- **npm:** [`@peepsick/context-anything`](https://www.npmjs.com/package/@peepsick/context-anything)
+- **Install:** `npm install -g @peepsick/context-anything`
+
+ContextAnything records **structured project memory** — objective, tasks, next steps, decisions, rules, checkpoints, blockers and bounded Git state — then produces checkpoints and handoffs an agent, IDE, CLI, or MCP client can resume. It provides project-scoped stdio MCP tools (`usb_context_*`), a CLI, prompt/Markdown/JSON export, and a local HTTP/dashboard surface. Continuity depends on what was explicitly recorded: it does not extract hidden model memory or ingest proprietary chats. Context budgets are character/byte limits, not measured token budgets; no verified token-savings or cost-savings claim is made here.
+
+**Boundary:** USB+ CLI/SDK/Trust Layer owns discovery, verification, installation, marketplace and evidence; Agent Mesh owns local agent coordination, identity, messages/ACKs, leases, tasks and audit; GUARDIAN owns approval, policy and remediation. ContextAnything owns the context store, checkpoints, handoff/resume and its own MCP surface. It does not provide distributed leases, federation, agent orchestration, remote execution, remediation, or a second trust authority.
+
+**Current integration status:** the optional host contract is documented in [ContextAnything's CONTRACT.md](https://github.com/PeepSick/context-anything/blob/master/usb-context-bridge/CONTRACT.md). **No USB+ runtime adapter, CLI command, MCP tool or automatic Agent Mesh handoff is wired to ContextAnything yet.** That is a contract boundary, not a shipped end-to-end integration. ContextAnything remains standalone and fully usable without USB+.
+
+```mermaid
+flowchart LR
+    subgraph USBPlus["USB+ ecosystem"]
+        CLI["USB+ CLI / SDK / Trust Layer"]
+        MESH["Agent Mesh"]
+        GUARD["GUARDIAN adapter"]
+        BRIDGE["USB Context Bridge"]
+    end
+    CA["ContextAnything (standalone)<br/>local project memory · checkpoints<br/>handoff/resume · CLI · MCP"]
+    AGENTS["Agent sessions / IDE / MCP clients"]
+    CLI --> AGENTS
+    MESH <--> AGENTS
+    BRIDGE -. "optional contract only" .-> CA
+    CA <--> AGENTS
+```
+
+Full boundary and public-scope notes: [USB Context Bridge](docs/usb-context-bridge.md). ContextAnything Pro/private research scope is not included in this public integration description.
+
 ## Core capabilities
 
 | Capability | What it does | Detail |
@@ -99,6 +136,7 @@ Read more: [Agent Mesh design and runtime](docs/agent-mesh/README.md) · [Comman
 | **Plugin Lifecycle** | Validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory. Installed is not runnable. | [Plugins](#plugins) |
 | **Skills Ecosystem** | One portable skill format delivered across 16 runtime targets, with the same contract checks applied before install. | [Supported targets](#supported-targets) |
 | **Agent Mesh Command Center** | Local-first coordination for multiple coding agents: messages/ACKs, resource leases, tasks, decisions and a live audit chain. The operator panel reads only the local daemon on `127.0.0.1`; federation is experimental and off by default. | [Agent Mesh Command Center](#agent-mesh-command-center) |
+| **USB Context Bridge** | Powered by the independent ContextAnything product: local-first project memory, checkpoints, handoff/resume, project-scoped MCP and model-independent context transfer. Optional contract only; not wired into the USB+ runtime. | [USB Context Bridge](#usb-context-bridge) |
 
 ## Six agent integrations
 
@@ -964,7 +1002,7 @@ bundles, provenance, drift, rollback), the plugin lifecycle, **twelve MCP tools*
 them read-only Trust tools), and the 529-skill / 16-target skills ecosystem underneath.
 The **GUARDIAN adapter** ships stages 1–2: USB
 exports `usb-findings/v1` evidence and GUARDIAN binds its own approvals to the finding
-via `evidence_ref` — remediation never leaves GUARDIAN.
+via `evidence_ref` — remediation never leaves GUARDIAN. **USB Context Bridge** documents the optional contract with the independent ContextAnything product; no USB+ runtime adapter or automatic Agent Mesh handoff is wired yet.
 **Lineage:** the project shipped v0.x as Universal Skill Bridge; that line is frozen
 and stays online at [PeepSick/usb](https://github.com/PeepSick/usb) for existing
 installs.
@@ -1048,6 +1086,7 @@ Limited**, a company registered in the United Kingdom — building in public.
 | Layer | Role |
 |---|---|
 | **USB+** | Bridges capabilities — discover, verify, install (this project) |
+| **ContextAnything** | USB Context Bridge — local-first project memory, checkpoints and model-independent context handoff (standalone product) |
 | **Foundry** | Builds agents (multi-agent orchestration & cognitive runtime) |
 | **Leosis** | Powers intelligence (OpenAI-compatible LLM provider) |
 
