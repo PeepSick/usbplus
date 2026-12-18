@@ -69,6 +69,30 @@ exports `usb-findings/v1`, a human imports it through GUARDIAN's UI, GUARDIAN de
 Proposals are `{type, target}` only, `command.run` is out of scope, and `evidence_ref`
 joins GUARDIAN's payload hash so an approval binds the operation and the finding.
 
+## Component boundary: USB Context Bridge (ContextAnything)
+
+**USB Context Bridge — powered by ContextAnything** is the USB+ ecosystem component for the independent [ContextAnything](https://contextanything.com) product. ContextAnything remains a standalone repository and package (`@peepsick/context-anything`); USB+ does not copy, fork or re-package its context engine.
+
+| Surface | Owns | Does not own |
+|---|---|---|
+| **USB+ CLI / SDK / Trust Layer** | Discovery, verification, installation, marketplace, agent binding and evidence export. | Project memory or cross-session context handoff. |
+| **Agent Mesh** | Local agent identity, presence, messages/ACKs, leases, tasks, decisions and audit. | ContextAnything's project-memory store or resume engine. |
+| **GUARDIAN adapter** | Evidence handoff (`usb-findings/v1`); approval, policy and remediation stay in GUARDIAN. | Context persistence or coordination. |
+| **USB Context Bridge (ContextAnything)** | Recorded project memory, checkpoints, handoff/resume, local context store, project-scoped MCP (`usb_context_*`), CLI/export surfaces. | Distributed leases, federation, agent orchestration, remote execution, remediation or a second trust authority. |
+
+```mermaid
+flowchart LR
+    USB["USB+ CLI / SDK / Trust Layer"] --> AGENTS["Agent sessions / IDE / MCP clients"]
+    MESH["Agent Mesh"] <--> AGENTS
+    GUARD["GUARDIAN adapter"] -.-> GUARDIAN["GUARDIAN<br/>approval · policy · recovery"]
+    BRIDGE["USB Context Bridge"] -. "optional contract only" .-> CA["ContextAnything (standalone)<br/>local project memory · checkpoints · handoff/resume"]
+    CA <--> AGENTS
+```
+
+**Current integration status:** the optional host contract is documented by ContextAnything in [`CONTRACT.md`](https://github.com/PeepSick/context-anything/blob/master/usb-context-bridge/CONTRACT.md). It covers discovery, approved context retrieval, checkpoint requests and verifying `integrity.digest` (`sha256-canonical-v1`) before forwarding context into Agent Mesh handoffs. **No USB+ runtime adapter, CLI command, MCP tool or automatic Agent Mesh handoff is wired to ContextAnything yet.** The dashed edge is a boundary/contract, not a shipped integration.
+
+ContextAnything provides local-first structured project memory, explicit checkpoints, model-independent handoff/resume, project-scoped stdio MCP, CLI/prompt/JSON export and a loopback HTTP/dashboard surface in its own package. Its compatibility matrix is evidence-backed; protocol/MCP configuration tests do not prove a real-client end-to-end handoff. Context budgets are characters/bytes, not measured token budgets, and no unverified token-savings claim is made here. ContextAnything remains usable without USB+, and USB+ remains usable without ContextAnything. Pro/private research scope is not part of this public boundary. See [USB Context Bridge](usb-context-bridge.md) for the full public description.
+
 ## Guard rails carried over from the security work
 
 - Trust chain first: installs verify a signed bundle before anything runs.
