@@ -398,7 +398,7 @@ DIRECT/TEAM/BROADCAST). 7.3 (cross-node locks/tasks) is implemented in section 1
   `scripts/run-mesh-adversarial.mjs` (12 suites, strict PASS/FAIL/INCOMPLETE, no skips).
 - Evidence: `evidence/federation/2026-12-14-7.2/` (same-host loopback label retained; no
   keys/tokens/plaintext).
-- 7.3 is implemented in section 12; phase 7.4 is not started.
+- 7.3 is implemented in section 12; 7.4 and the C qualification are complete; Phase 7 is closed.
 ## 12. Implementation notes - phase 7.3 (appended 2026-12-14)
 
 7.3 adds explicit signed coordination frames; the relay routes them but never signs them.
@@ -456,8 +456,7 @@ task registry vocabulary is unchanged). Stable error codes added in 7.3 include
 `federation_task_fence_stale`, `federation_permission_required`,
 `federation_fence_unenforceable`.
 
-**7.4 is not started.** 7.3 is same-host loopback evidence, not physical multi-machine
-validation; no automatic failover, quorum, global ordering or exactly-once claim exists.
+**Phase 7.4 and C are complete; Phase 7 is closed.** 7.3 was same-host loopback evidence, not physical multi-machine validation; no automatic failover, quorum, global ordering or exactly-once claim exists.
 ### 12.4 Phase 7.4.1 authority checkpoint extension
 
 `usb-mesh-coordination-checkpoint/v1` is an operator-signed statement of

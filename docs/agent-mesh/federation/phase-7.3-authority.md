@@ -1,6 +1,6 @@
 # Phase 7.3 — distributed locks and tasks: authority model
 
-Status: **implemented as an independent PR; phase 7.4 is not started.**
+Status: **implemented; Phase 7.4 and the C qualification are complete; Phase 7 is closed.**
 
 This document records the authority model and the safety argument for
 `usb-mesh-federation/v1` phase 7.3. It is additive to the 7.0 specification and

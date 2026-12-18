@@ -14,6 +14,8 @@ USB+ helps developers discover, inspect, verify and connect AI capabilities acro
 
 One bridge for agent security, trust and interoperability.
 
+> **Agent Mesh / federation status:** Phase 7 is closed. Multi-machine federation is experimental and off by default — no federation state, relay socket or network call exists until an operator initializes it. No final federation release or tag has been approved, and Phase 8 has not started. See [Agent Mesh docs](docs/agent-mesh/README.md).
+
 <p align="center">
   <img src="public/usblg.png" alt="USB+ — Universal Systems Bridge" width="600">
 </p>

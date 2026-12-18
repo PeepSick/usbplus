@@ -188,8 +188,9 @@ runs are distinct classes. Gate PASS is allowed only for a bundle with three
 distinct non-loopback hosts covering Windows/macOS/Linux, a WSS relay, all
 required scenarios runtime-observed PASS with evidence refs, no secret flags and
 no fixture marker. A loopback/container/fixture/incomplete bundle MUST be
-reported as NOT_RUN, never PASS. Physical qualification is **NOT RUN** as of
-this specification package.
+reported as NOT_RUN, never PASS. Physical qualification was not run at the time
+of this initial specification package; subsequent independent-host qualification
+PASS bundles are recorded under `evidence/federation/`.
 
 ## 9. Version negotiation and compatibility
 

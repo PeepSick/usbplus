@@ -1,8 +1,7 @@
-# Phase 7.0 — federation specification (design only)
+# Phase 7.0 - federation specification and implementation record
 
-Status: **specification complete; phases 7.1, 7.2 and 7.3 implemented; phase 7.4 hardening and C coordination E2E qualify on candidate `be81aff` with independent-host D and final soak evidence; the release gate remains BLOCKED only for the separate human final-release approval.** Phase 6 closed at
-`728f60b`; Phase 7 Option A (self-hosted relay hub) was approved as the direction. This
-directory defines 7.0 only. **7.1 implementation starts only after this spec is reviewed.**
+Status: **Phase 7 closed 2026-12-18.** The 7.0-7.4 federation implementation and final qualification on C candidate `be81aff` are complete and the owner accepted the results. Federation remains **experimental and off by default**; no final federation release or tag has been approved, and Phase 8 has not started. The release gate's only remaining blocker is the separate final-release approval. Current capacity limits and retention follow-up are in [capacity-limits.md](capacity-limits.md) and issue #116.
+
 
 ## Documents
 
@@ -15,6 +14,7 @@ directory defines 7.0 only. **7.1 implementation starts only after this spec is 
 | [key-lifecycle.md](key-lifecycle.md) | node keys, E2E keys, pairing codes, rotation, revocation, recovery |
 | [compatibility.md](compatibility.md) | modes, protocol versions, capability matrix, local-only guarantees |
 | [adversarial-test-plan.md](adversarial-test-plan.md) | 7.1+ security suites and evidence bar |
+| [capacity-limits.md](capacity-limits.md) | Current capacity limits, unbounded FileStore retention and retention follow-up (issue #116) |
 
 ## Non-negotiable boundaries (from the approval)
 
@@ -35,7 +35,7 @@ job exists until 7.1 is approved.
 
 ## Implementation status — phase 7.1 (appended 2026-12-14)
 
-**7.1 was implemented first; 7.2 and 7.3 are appended below; phase 7.4 hardening is in progress (7.4.1-7.4.6 plus durability/soak and coordination metadata work appended).** The normative text above is unchanged.
+**7.1 was implemented first; 7.2, 7.3 and 7.4 are appended below. Phase 7.4 and C are complete and Phase 7 is closed; federation remains experimental and off by default.** The normative text above is unchanged.
 Only this scope exists today:
 
 | 7.1 deliverable | Location |
@@ -78,7 +78,7 @@ Implementation notes that matter to the spec above:
 **Historical 7.1 boundary:** 7.2 event replication/receipts/cursors and 7.3 cross-node
 locks/tasks with fencing were not part of the 7.1 change. **7.2 is now implemented** (see the
 appended 7.2 and 7.3 sections); **7.3 is implemented** with code, CLI authority commands and tests.
-Phase 7.4 is not started.
+Phase 7.4 and the C qualification are complete; Phase 7 is closed.
 
 ### 7.1 residual risks (recorded, not hidden)
 
@@ -219,10 +219,10 @@ Design facts and boundaries:
   entire local-first mode without a designation are unchanged.
 
 Historical statements in sections 9-11 that say 7.3 was not started are retained as
-phase-accurate history. Current code and tests implement 7.3; phase 7.4 is not started.
+phase-accurate history. Current code and tests implement 7.3 and 7.4; Phase 7 is closed.
 ## 7.4 hardening — 7.4.1 authority recovery (appended 2026-12-14)
 
-Phase 7.4 is in progress; phase 8 and the final federation release are not approved.
+Phase 7.4 and C are complete; Phase 7 is closed. Phase 8 and the final federation release are not approved; federation remains experimental and off by default.
 7.4.1 adds operator-signed authority checkpoints, safe bootstrap for fresh clients,
 checkpoint-chain/epoch continuity, a designation latch that resists file deletion
 or corruption, and an explicit `federation authority clear --confirm` local-only
@@ -245,16 +245,14 @@ replay/rollback/forgery, workspace isolation, relay/compromised-node boundaries,
 metadata confidentiality, bounded state and chaos/durability. It found and fixed
 corrupt-state reset paths (authority ledger, client high-water, replication
 cursors/outbound, E2E trust/nonce) that now fail closed with
-`federation_state_corrupt`. Open blockers: node key rotation unimplemented,
-coordination metadata readable by the relay, no ENOSPC/long-soak run, and no
-physical multi-machine evidence. See
+`federation_state_corrupt`. At the time of this audit, open blockers were node-key rotation, relay-readable coordination metadata, ENOSPC/long-duration soak and physical multi-machine evidence; all were subsequently closed by the 7.4/C qualification. Final release remains unapproved. See
 [phase-7.4-security-audit.md](phase-7.4-security-audit.md) and
 [phase-7.4-flaky-tests.md](phase-7.4-flaky-tests.md). Final federation release is
 not approved.
 ## 7.4 hardening — 7.4.4 multi-machine qualification preparation (appended 2026-12-14)
 
 The 7.4.4 runbook and evidence validator are prepared; **physical/independent-host
-qualification is NOT RUN**. Same-host loopback, single-host containers, fixtures,
+qualification is PASS** (2026-12-15 and C rerun 2026-12-18). Same-host loopback, single-host containers, fixtures,
 incomplete scenarios and secret-containing bundles never validate to PASS. The
 validator requires three distinct non-loopback hosts with Windows/Linux/macOS
 coverage, WSS relay, all required scenarios runtime-observed PASS and no secret
@@ -270,13 +268,12 @@ language-independent canonical/signature/batch/coordination/E2E vectors,
 conformance profiles, version/compatibility policy, RFC/change process and
 security disclosure procedure. `scripts/check-federation-vectors.mjs` validates
 the committed vectors and schemas. No new language SDKs or feature expansion;
-final release remains unapproved and physical multi-machine qualification is
-still NOT_RUN.
+final release remains unapproved; physical multi-machine qualification is PASS.
 ## 7.4 hardening — 7.4.6 release gate (appended 2026-12-14)
 
 Release-gate verification is added as a local runner and checklist. Current
-verdict is **BLOCKED only for the separate human release approval** and final
-release is **NOT approved**. The independent-host D rerun, C coordination E2E
+verdict is **BLOCKED only for the separate final-release approval** and final
+release is **NOT approved**. The owner accepted final qualification and merged PR #115; federation remains experimental and off by default. The independent-host D rerun, C coordination E2E
 relay-confidentiality check and instrumented 1h+24h soak are complete on
 `be81aff`; node-key/authority rotation is merged (#112) and the coordination
 metadata residual is closed by C. See
@@ -316,6 +313,4 @@ relay high-water/`key.rotate`, rotated pairing, chain-aware batches, receipts,
 coordination and revocation, E2E compatibility, rotate-node CLI, and
 operator-signed authority epoch rotation with checkpoint-chain continuity,
 fence/token preservation and a stale-process fail-closed guard. Compromised
-authority replacement remains a separate procedure. Real multi-host authority
-restart/partition and mixed-version qualification remain open; the gate stays
-BLOCKED. See [phase-7.4-node-key-rotation.md](phase-7.4-node-key-rotation.md).
+authority replacement remains a separate procedure. Independent-host authority restart/partition, D qualification and final soak are complete on `be81aff`; the gate is blocked only for separate final-release approval. See [phase-7.4-node-key-rotation.md](phase-7.4-node-key-rotation.md).

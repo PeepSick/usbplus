@@ -1,9 +1,6 @@
-# Phase 7 — distributed / multi-machine architecture (plan only)
+# Phase 7 - distributed / multi-machine architecture (closed)
 
-Status: **design proposal. No implementation approved or started.** Phase 6 closed at
-`bd8147d`; this document defines how USB Agent Mesh could coordinate agents on different
-machines without weakening the local-first security model. It requires explicit approval
-before any code lands.
+Status: **Phase 7 closed 2026-12-18.** Implementation and final qualification are complete on C candidate `be81aff`; federation remains experimental and off by default. No final federation release or tag has been approved, and Phase 8 has not started. The design sections below are retained as the original proposal; the closure record is at the end.
 
 ## 1. Goal and non-goals
 
@@ -132,89 +129,36 @@ Approve or reject option **A (relay hub)** and the phase boundaries above. Until
 Phase 7 code, dependency, or CI job is added; the local First-Center remains the shipped
 product.
 
-## Implementation status (appended 2026-12-14)
+## Implementation and closure status (updated 2026-12-18)
 
-Phase 7.1 and 7.2 from the delivery table above are implemented. **7.3 (cross-node
-tasks/locks with fencing + conflicts) is not started.** 7.4 hardening is not started; the
-7.2 E2E/rate-limit/store-and-forward work landed early as part of the 7.2 scope. The 7.2
-acceptance gate is met on loopback with at-least-once/idempotent semantics: the plan's
-"exactly once" wording is intentionally not claimed - the implementation provides
-per-origin ordering and idempotent event-id application, with no global order and no
-exactly-once guarantee. See `docs/agent-mesh/federation/README.md` and
-`evidence/federation/2026-12-14-7.2/`.
-## Phase 7.3 implementation status (appended 2026-12-14)
+Phase 7 is **closed**. Implementation and final qualification are complete on
+C candidate `be81aff`; federation remains **experimental and off by default**.
+Local-only mesh behavior is unchanged, no final federation release or tag has
+been approved, and Phase 8 has not started.
 
-Phase 7.3 (cross-node tasks/locks with fencing and conflicts) is implemented as an
-independent PR. The authority is a single operator-designated node per workspace; the
-relay is transport only; there is no automatic failover, quorum or global ordering claim.
-The design rationale, state machines, limits and residual risks are in
-`docs/agent-mesh/federation/phase-7.3-authority.md`; implementation notes are appended to
-the federation protocol/state-machine/failure/threat/compatibility/adversarial documents.
-
-Acceptance evidence: `scripts/check-federation-7.3.mjs` (61 checks at 7.3 time,
-now 76 after 7.4.1/7.4.2 additions; same-host loopback),
-`packages/mesh/tests/adversarial/federation-coordination.test.ts` (13 tests at 7.3
-time; the adversarial runner now requires 19 suites with 0 skips), and the evidence bundle under
-`evidence/federation/2026-12-14-7.3/`. Distributed locks are explicitly advisory until a
-real resource adapter enforces the fence.
-
-Phase 7.4 hardening is in progress: 7.4.1 authority recovery is implemented. The older "7.3 not started" wording in section 11 is retained
-as the status at the time of the 7.1/7.2 appends.
-### Phase 7.4.2 status (appended 2026-12-14)
-
-7.4.2 resource enforcement is implemented as a stacked independent PR: advisory
-vs enforced grant distinction, operator-signed enforcement registry, signed
-grant tokens, reference fenced KV adapter for `custom:` resources, TOCTOU
-serialization, and filesystem alias assessment (filesystem/process resources
-remain advisory). Phase 7.4.3+ remain in progress; no final release approval.
-### Phase 7.4.3 status (appended 2026-12-14)
-
-Security audit and durability review is implemented as a stacked independent PR.
-Corrupt-state reset paths now fail closed (16th adversarial suite); the audit
-records remaining blockers (node-key rotation, coordination metadata
-confidentiality, ENOSPC/soak, physical multi-machine evidence). No final release
-approval.
-### Phase 7.4.4 status (appended 2026-12-14)
-
-Multi-machine qualification preparation is implemented as a stacked independent
-PR: runbook, host/scenario evidence schema, validator and NOT_RUN marker. Real
-qualification is not run and cannot pass without independent Windows/macOS/Linux
-host access; no paid infrastructure. The multi-machine gate remains NOT_RUN.
-### Phase 7.4.5 status (appended 2026-12-14)
-
-Standardization readiness is implemented as a stacked independent PR:
-versioned public spec, wire schemas, deterministic vectors and a vector checker,
-conformance, version compatibility, change/RFC process and security disclosure.
-No new SDK or feature expansion. Final release approval and physical
-multi-machine evidence remain outstanding.
-### Phase 7.4.6 status (appended 2026-12-14)
-
-Release-gate verification script/checklist added; current verdict BLOCKED only
-for separate human final-release approval. Independent-host D, C coordination
-E2E relay confidentiality and the instrumented 1h+24h soak are complete on
-`be81aff`; node-key/authority rotation is merged (#112). Phase 8 not started.
-### Phase 7.4 durability/soak status (appended 2026-12-15)
-
-ENOSPC/torn-write tests and a soak harness are implemented. Authority persist
-failure now reloads the durable ledger and cannot return a successful grant.
-B and final-candidate 1h then 24h soak runs are complete with 0 errors; evidence
-is in `evidence/federation/2026-12-17-7.4-soak/`. The C candidate `be81aff`
-instrumented 1h+24h soak is in `evidence/federation/2026-12-18-7.4-soak-c/`;
-test flake observations are in the federation flaky register.
-
-### Phase 7.4 coordination metadata status (appended 2026-12-15)
-
-Relay-visible metadata is inventoried; relay logs/state no longer include
-action/payload data and a 7.3 sentinel check covers task-description leakage.
-C coordination E2E payload/result encryption is implemented and qualified on
-`be81aff` (including relay log/state/heap leak tests); the minimum remaining
-relay-visible metadata is documented. Gate remains BLOCKED only for separate
-human final-release approval.
-
-### Phase 7.4 A node-key and authority rotation status (appended 2026-12-15)
-
-Stable-node-id rotation is implemented across key files, relay high-water,
-pairing, batches/receipts/coordination/revocation, E2E, CLI and chain-aware
-authority designation/checkpoint/response verification with operator-signed
-epoch rotation and fence/token preservation. Real multi-host authority restart/
-partition and mixed-version qualification remain open; gate remains BLOCKED.
+- 7.0 public spec/schemas/vectors, 7.1 relay + node identity/pairing/revocation,
+  7.2 replicated events/receipts/E2E, 7.3 single coordination authority/locks/
+  tasks, and 7.4 hardening (node/authority rotation, checkpoints, resource
+  enforcement, security audit, multi-machine qualification, durability/soak,
+  coordination E2E, release gate) are implemented and represented in the
+  corresponding federation documents.
+- Independent-host D passed on Windows + Mac Mini + Linux VPS on 2026-12-15
+  (`8a9c86c`) and again on 2026-12-18 (`be81aff`, run `20261218d`). The C rerun
+  adds `coordination-e2e-relay-confidentiality` with relay log/state and
+  `SIGUSR2` heap-snapshot checks. Evidence:
+  `evidence/federation/2026-12-15-7.4-multimachine/` and
+  `evidence/federation/2026-12-18-7.4-multimachine/`.
+- Final C 1h+24h soak on `be81aff` completed with 0 errors and instrumented
+  memory/retention samples: `evidence/federation/2026-12-18-7.4-soak-c/`.
+  Previous `8a9c86c` soak evidence is preserved and not counted for `be81aff`.
+- Owner accepted the final qualification results on 2026-12-18 and approved
+  merging PR #115. The release gate's only remaining blocker is the separate
+  human final-release approval; `release_approved` remains false and no tag has
+  been created.
+- Current capacity limits and the known unbounded/progressive items are in
+  [federation/capacity-limits.md](federation/capacity-limits.md). Follow-up
+  work for FileStore retention, incremental event reading and completed-task
+  archiving is owner issue #116.
+- Earlier per-subphase “in progress / not started” status appendices were
+  historical snapshots and have been superseded by this closure record. Detailed
+  evidence and post-mortems remain under [federation/](federation/README.md).

@@ -1,8 +1,6 @@
-# Phase 7.4 A — node signing-key rotation (in progress)
+# Phase 7.4 A — node signing-key rotation (closed/qualified)
 
-Status: **foundation implemented; relay/peer/CLI integration and full
-restart/partition qualification are still outstanding. This does not close the
-node-key rotation release blocker.**
+Status: **implemented and qualified on candidate `be81aff`; Phase 7 is closed.** Relay/peer/CLI integration, independent-host restart/partition coverage and the C qualification evidence are complete. Federation remains experimental and off by default; no final federation release or tag is approved.
 
 ## 1. Chosen identity model
 
