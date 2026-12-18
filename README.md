@@ -43,7 +43,7 @@ One bridge for agent security, trust and interoperability.
 </p>
 
 <p align="center">
-  <sub>v1.3.0 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · GUARDIAN adapter (evidence in, remediation out) · 12 MCP tools · MIT</sub>
+  <sub>v1.3.1 · 529 skills · 16 runtime targets · Scanner · Trust Layer (<code>secscan</code>, <code>mcprobe</code>, <code>verify</code>/<code>lock</code>/<code>diff</code>) · 6 agent surfaces · Marketplace (signed, offline-verifiable) · GUARDIAN adapter (evidence in, remediation out) · 12 MCP tools · MIT</sub>
 </p>
 
 <p align="center">
@@ -107,7 +107,31 @@ ContextAnything records **structured project memory** — objective, tasks, next
 
 **Current integration status:** the optional host contract is documented in [ContextAnything's CONTRACT.md](https://github.com/PeepSick/context-anything/blob/master/usb-context-bridge/CONTRACT.md). **No USB+ runtime adapter, CLI command, MCP tool or automatic Agent Mesh handoff is wired to ContextAnything yet.** That is a contract boundary, not a shipped end-to-end integration. ContextAnything remains standalone and fully usable without USB+.
 
-```mermaid
+``### Try ContextAnything
+
+ContextAnything runs on its own; USB+ does not bundle it. Install the package, then record and resume project context:
+
+```bash
+npm install -g @peepsick/context-anything
+context-anything doctor
+
+# in your project directory
+context-anything init --id my-app --name "My App" --repo .
+context-anything checkpoint my-app --agent claude-code --done "Implemented the first task" --next "Add tests"
+context-anything resume my-app --format prompt --max-chars 12000
+```
+
+For a supported MCP client, review the generated config first and then apply it; tools are exposed as `usb_context_*` by ContextAnything's stdio server. A local dashboard is also available:
+
+```bash
+context-anything setup claude-code --dry-run
+context-anything setup claude-code --apply
+context-anything dashboard
+```
+
+`setup` changes project/platform configuration and platform compatibility is evidence-backed; automatic lifecycle hooks are not implemented. `--max-chars` is a character budget, not a measured token limit.
+
+`mermaid
 flowchart LR
     subgraph USBPlus["USB+ ecosystem"]
         CLI["USB+ CLI / SDK / Trust Layer"]
@@ -994,7 +1018,7 @@ PR; a second workflow repeats the live-site checks daily on a schedule.
 
 ### Status
 
-**v1.3.0** — current release. Universal Systems Bridge: the Repository Scanner, the
+**v1.3.1** — current release. Universal Systems Bridge: the Repository Scanner, the
 Trust Layer (`secscan` contract verification, `mcprobe` runtime observation, MCP
 server), agent binding on six surfaces (Claude Code, Cursor, VS Code, Codex, Gemini
 CLI, OpenCode), the verified Marketplace (signed roots and publisher manifests, offline
@@ -1120,4 +1144,4 @@ collaboration, please contact PeepSick.
 
 Commercial inquiries: [levent@peepsick.com](mailto:levent@peepsick.com)
 
-<sub>USB · Universal Systems Bridge v1.3.0 · Building in public · Operated by Peepsick Limited (UK) · 2026</sub>
+<sub>USB · Universal Systems Bridge v1.3.1 · Building in public · Operated by Peepsick Limited (UK) · 2026</sub>

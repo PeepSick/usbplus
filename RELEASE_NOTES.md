@@ -1,3 +1,20 @@
+# Release Notes — USB v1.3.1
+
+**Release date:** 2026-12-19
+
+## What's new in v1.3.1
+
+**Agent Mesh from a clean npm install, plus the USB Context Bridge ecosystem boundary.**
+
+- **Agent Mesh package availability.** `@peepsick/usb-cli` 1.3.1 now depends on `@peepsick/usb-mesh` 0.5.0. `usb mesh init|up|bind|mcp` is packaged and resolves the mesh runtime in global and nested npm layouts; previously the published CLI tarball had no mesh runtime.
+- **Agent Mesh quickstart.** The README documents the local Command Center, Claude Code MCP binding, the MCP approval/reload step and the `mesh_*` tool requirement.
+- **USB Context Bridge — powered by ContextAnything.** Adds the ecosystem component description, responsibility boundaries, contract-only integration status, common usage commands and public links to the independent [ContextAnything](https://contextanything.com) product, repository and npm package. No ContextAnything code was copied or forked and no USB+ runtime adapter is claimed.
+- **Landing site.** Adds the ContextAnything / USB Context Bridge product card and official website/repository links.
+- **npm:** `@peepsick/usb-cli` 1.3.1; `@peepsick/usb-mesh` 0.5.0; catalog remains 1.3.0.
+- **Federation posture:** Phase 7 is closed; federation remains experimental and off by default. This release does not claim a final federation release or tag.
+
+Full release: <https://github.com/PeepSick/usbplus/releases/tag/v1.3.1>
+
 # Release Notes — USB v1.3.0
 
 **Release date:** 2026-12-08

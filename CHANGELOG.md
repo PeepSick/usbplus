@@ -27,6 +27,8 @@ CLI packaging release (`@peepsick/usb-cli` 1.3.1) and first npm publish of `@pee
 - **Agent Mesh CLI/MCP packaging.** `@peepsick/usb-cli` now depends on `@peepsick/usb-mesh` 0.5.0, and the CLI locates the mesh runtime in both global/hoisted and nested npm layouts. A clean `npm install -g @peepsick/usb-cli` now provides `usb mesh init|up|bind|mcp` (previously the published CLI tarball had no mesh runtime).
 - **Agent Mesh Command Center + Claude Code quickstart** at the top of the README: local daemon/panel commands, `usb mesh bind --agent claude-code --project .`, the `.mcp.json` approval/reload requirement, and the `mesh_*` tool-call requirement.
 - Packaging follow-up linked to issue #120.
+- **USB Context Bridge ecosystem placement.** Documents ContextAnything as the standalone product behind USB Context Bridge, with responsibility boundaries, a contract-only integration status and public usage commands; adds the product card and official links to the USB+ landing. No ContextAnything runtime code was copied or forked; no automatic USB+ runtime or Agent Mesh adapter is claimed.
+- **Version/**release metadata: root project version, README, landing site and release notes aligned to 1.3.1; catalog remains 1.3.0.
 
 ## [1.3.0] — 2026-12-08
 

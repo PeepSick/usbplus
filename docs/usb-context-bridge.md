@@ -129,6 +129,11 @@ context-anything doctor
 context-anything init --id my-app --name "My App" --repo .
 context-anything checkpoint my-app --agent claude-code --next "Continue the next task"
 context-anything resume my-app --format prompt --max-chars 12000
+
+# optional MCP setup for a supported client; review dry-run first
+context-anything setup claude-code --dry-run
+context-anything setup claude-code --apply
+context-anything dashboard
 ```
 
 Product and platform documentation live with the independent product:
