@@ -51,7 +51,7 @@ One bridge for agent security, trust and interoperability.
 
 ---
 
-<sub><b>Contents</b> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
+<sub><b>Contents</b> · <a href="#core-capabilities">Core capabilities</a> · <a href="#six-agent-integrations">Agent integrations</a> · <a href="#repository-and-mcp-security">Repository &amp; MCP security</a> · <a href="#verified-marketplace">Marketplace</a> · <a href="#plugin-lifecycle">Plugins</a> · <a href="#skills-ecosystem">Skills</a> · <a href="#quickstart">Quickstart</a> · <a href="#cli-reference">CLI</a> · <a href="#api">API</a> · <a href="#agent-mesh-command-center">Agent Mesh</a> · <a href="#local-development">Local dev</a> · <a href="#contributing">Contributing</a></sub>
 
 ## Core capabilities
 
@@ -63,6 +63,7 @@ One bridge for agent security, trust and interoperability.
 | **Verified Marketplace** | Signed roots and publisher manifests, offline bundle verification, provenance, drift reporting and rollback protection. Install delegates to the existing writers; it never runs an artifact. | [Verified Marketplace](#verified-marketplace) |
 | **Plugin Lifecycle** | Validate before writing, install atomically, re-verify the recorded sha256, remove only that plugin's directory. Installed is not runnable. | [Plugins](#plugins) |
 | **Skills Ecosystem** | One portable skill format delivered across 16 runtime targets, with the same contract checks applied before install. | [Supported targets](#supported-targets) |
+| **Agent Mesh Command Center** | Local-first coordination for multiple coding agents: messages/ACKs, resource leases, tasks, decisions and a live audit chain. The operator panel reads only the local daemon on `127.0.0.1`; federation is experimental and off by default. | [Agent Mesh Command Center](#agent-mesh-command-center) |
 
 ## Six agent integrations
 
@@ -845,6 +846,27 @@ add no new logic, and nothing that mutates — `install`, `uninstall`, `update`,
 `agent bind`, `market install`, `plugin install`, `hook`, `engines update` — is exposed.
 `usb_findings_export` writes a temporary file, returns the document inline, and deletes it;
 `usb_market_verify` refuses a rolled-back root and reports drift instead of repairing it.
+
+## Agent Mesh Command Center
+
+Agent Mesh is the local-first coordination runtime for multiple coding agents. The **Command Center** is the operator panel for that runtime: it reads the local daemon's recorded snapshot (never a fixture or a hosted dashboard) and renders what actually happened.
+
+![USB Agent Mesh Command Center — Messages screen](public/agent-mesh-panel.png)
+
+The panel has six connected surfaces: **Overview**, **Messages**, **Resources**, **Tasks**, **Decisions** and **Settings**. It shows real messages and ACKs, resource leases and conflicts, task ownership, decision history and the audit chain. When the local daemon is offline it says so instead of showing stale data.
+
+Run it locally:
+
+```bash
+usb mesh init              # create the workspace and local identity
+usb mesh up                # start the local daemon on 127.0.0.1
+# in another terminal, from this repo:
+npm run dev                # open http://localhost:3000/mesh
+```
+
+The daemon is loopback-only, the operator token stays server-side, and mutating actions require operator authority. The panel is intentionally local; federation is a separate opt-in layer and remains **experimental and off by default**. Phase 7 is closed, Phase 8 has not started, and no final federation release or tag has been approved.
+
+Read more: [Agent Mesh design and runtime](docs/agent-mesh/README.md) Â· [Command Center UI and security contract](docs/agent-mesh/ui.md) Â· [Federation status and evidence](docs/agent-mesh/federation/README.md).
 
 ## Who ships with USB
 
