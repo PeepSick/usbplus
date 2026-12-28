@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
@@ -130,20 +131,31 @@ def main() -> int:
 
     for page in ENTRY_PAGES:
         url = urljoin(BASE_URL, page)
-        html = curl_body(url)
-        if not html:
-            print(f"❌ FAILED — could not even fetch the entry page: {url}")
+        before = len(refs)
+        html_received = False
+        # A transient Cloudflare interstitial must not turn one bad fetch into
+        # a false failure, but three empty responses still fail the check.
+        for attempt in range(3):
+            html = curl_body(url)
+            if html:
+                html_received = True
+                parser = ReferenceExtractor()
+                parser.feed(html)
+                for ref in parser.refs:
+                    add("link", ref)
+
+                for literal in API_LITERAL_RE.findall(html):
+                    clean = clean_literal(literal)
+                    if clean:
+                        add("api", clean)
+            if len(refs) > before:
+                break
+            if attempt < 2:
+                time.sleep(2)
+
+        if not html_received:
+            print(f"FAILED: could not fetch the entry page: {url}")
             return 1
-
-        parser = ReferenceExtractor()
-        parser.feed(html)
-        for ref in parser.refs:
-            add("link", ref)
-
-        for literal in API_LITERAL_RE.findall(html):
-            clean = clean_literal(literal)
-            if clean:
-                add("api", clean)
 
     anchors = sum(1 for kind, _ in refs if kind == "link")
     assets = sum(1 for kind, _ in refs if kind == "asset")
