@@ -36,6 +36,14 @@ updates:
       # A major bump requires an icon migration, not a routine dependabot PR.
       - dependency-name: "lucide-react"
         update-types: ["version-update:semver-major"]
+      # Root TypeScript 7 conflicts with the current eslint-config-next peer
+      # range (<6.1); this needs a coordinated toolchain migration.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # USB+ targets Node 22. Do not adopt Node 26 type declarations while
+      # the runtime and CI matrix remain Node 22.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: "/packages/cli"
