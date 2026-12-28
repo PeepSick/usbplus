@@ -5,4 +5,4 @@
 # (`@server.list_tools()`, `@server.call_tool()`), so usb.sh and usb-mcp.py
 # refuse to start outside this range by design. Widening it is a code
 # migration, not a dependency bump.
-mcp>=1.26.0,<2.0.0
+mcp>=1.30.0,<2.0.0
