@@ -61,6 +61,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Build scanner declarations (SDK re-exports them)
+        run: node node_modules/typescript/bin/tsc -p packages/scanner/tsconfig.json
+
       - name: Served CLI copies match packages/cli/bin/usb.sh
         run: node scripts/sync-cli.mjs --check
 

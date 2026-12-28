@@ -31,6 +31,11 @@ updates:
       root-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # lucide-react 1.x removed the `Github` export this app still imports.
+      # A major bump requires an icon migration, not a routine dependabot PR.
+      - dependency-name: "lucide-react"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: "/packages/cli"
@@ -80,3 +85,4 @@ updates:
       # routine dependency update. Remove this entry when the migration lands.
       - dependency-name: "mcp"
         update-types: ["version-update:semver-major"]
+        versions: [">=2.0.0"]
